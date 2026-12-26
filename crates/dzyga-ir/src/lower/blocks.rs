@@ -701,7 +701,7 @@ impl Builder<'_> {
         };
         let types = self.lambda_params(lambda, place);
         let opened = self.open_lambda(&lambda.body, &[], wants, span);
-        self.f.passes = self.cx.misses_in(place.raises.iter().copied());
+        self.f.passes = self.cx.misses_in(&place.raises);
         let params = &lambda.params;
         for param in params {
             let (start, end) = (param.span.start, param.span.start + param.name.len());
@@ -730,7 +730,7 @@ impl Builder<'_> {
         let name = format!("<lambda{}>", index + 1);
         let (func, cells, mut function) = self.close_lambda(opened, name, params.len(), span);
         function.wanted_params = wanted;
-        let (named, raised) = (function.passes, self.cx.misses_in(raises.iter().copied()));
+        let (named, raised) = (function.passes, self.cx.misses_in(&raises));
         function.passes = Misses::of(|miss| named.has(miss) || raised.has(miss));
         let ty = if self.is_dynamic {
             told()

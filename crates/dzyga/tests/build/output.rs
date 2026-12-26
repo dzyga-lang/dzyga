@@ -8,7 +8,7 @@ fn own_panic_keeps_the_output() {
     let (code, output, errors) = same("own_panic", source);
     assert_eq!((code, &*output), (Some(1), "a\n"));
     assert!(
-        errors.starts_with("a.dzg:3:3: panic: too small: 3\n"),
+        errors.starts_with("a.dzg:3:3: PanicError: too small: 3\n"),
         "{errors}"
     );
 }
@@ -38,4 +38,32 @@ fn closed_output() {
     assert_eq!(compiled, into_closed(command(&folder, &["run", "a.dzg"])));
     assert_eq!(compiled.0, Some(1));
     assert!(compiled.2.starts_with("dzyga: "), "{}", compiled.2);
+}
+
+#[test]
+fn names_of_errors() {
+    let start = "def deep(n : Int) : Int\n  deep(n + 1) + 1\nend\ndef half(n : Int) : Int\n  \
+                 requires n > 0\n  ensures result > 1\n  n / 2\nend\nitems = [1, 2]\n\
+                 none = items.size - 2\n";
+    for (i, (code, name)) in [
+        ("puts 1 / none", "ZeroDivisionError"),
+        ("puts 1.5 % none", "ZeroDivisionError"),
+        ("puts 9223372036854775807 + items[0]", "OverflowError"),
+        ("puts 1e300 * (1e300 + none)", "OverflowError"),
+        ("puts 1 << (none - 1)", "MathError"),
+        ("puts items[none + 5]", "IndexError"),
+        ("puts deep(none)", "RecursionError"),
+        ("puts half(none)", "RequiresError"),
+        ("puts half(2)", "EnsuresError"),
+        ("for n in items\n  items << n\nend", "ChangedWhileReadError"),
+        ("panic \"stop #{none}\"", "PanicError"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (code_, _, errors) = same(&format!("names_{i}"), &format!("{start}{code}"));
+        assert_eq!(code_, Some(1), "{code}");
+        assert!(errors.contains(&format!(": {name}: ")), "{errors}");
+        assert!(!errors.contains("panic: "), "{errors}");
+    }
 }

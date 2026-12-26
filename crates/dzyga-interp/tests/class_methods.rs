@@ -86,13 +86,13 @@ fn call_on_an_object() {
     check_panic(
         &format!("{USER}user = User.guest\nuser.guest"),
         "user.guest",
-        "`User` has no method `guest`, it is a method of the class itself: `User.guest`",
+        "NoMethodError: `User` has no method `guest`, it is a method of the class itself: `User.guest`",
     );
     // A `private` one still cannot be called from outside.
     check_panic(
         &format!("{USER}User.guest.create"),
         "User.guest.create",
-        "`User` has no method `create`",
+        "NoMethodError: `User` has no method `create`",
     );
 }
 

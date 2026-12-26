@@ -51,6 +51,8 @@ pub struct Program {
     pub root: Root,
     /// `ActorDown` and `ActorTimeout` of the language, if the program has actors.
     pub misses: [Option<ClassId>; 2],
+    /// `CodeError` of the language and its heirs from the library, if the program can catch them.
+    pub code_errors: Vec<ClassId>,
     /// `Duration` of the language, if the program uses it.
     pub duration: Option<ClassId>,
     /// Whether types are checked in every file of the program.
@@ -496,6 +498,14 @@ pub enum Miss {
 
 impl Miss {
     pub const ALL: [Self; 2] = [Self::Down, Self::Late];
+
+    /// The name of its error.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Down => "ActorDown",
+            Self::Late => "ActorTimeout",
+        }
+    }
 }
 
 /// Some of the reasons.
@@ -541,6 +551,23 @@ impl Program {
     pub fn miss_of(&self, class: ClassId) -> Option<Miss> {
         let mut all = Miss::ALL.into_iter();
         all.find(|miss| self.miss_class(*miss) == Some(class))
+    }
+
+    /// The error in the code with this name. `None` if the program cannot catch it.
+    pub fn code_class(&self, name: &str) -> Option<ClassId> {
+        let mut all = self.code_errors.iter().copied();
+        all.find(|id| &*self.classes[*id].name == name)
+    }
+
+    /// Whether this is an error in the code: `CodeError` or its heir.
+    pub fn is_code_error(&self, class: ClassId) -> bool {
+        let parent = self.code_errors.first();
+        parent.is_some_and(|parent| self.inherits(class, *parent))
+    }
+
+    /// Whether a region that catches these errors catches this one too.
+    pub fn catches(&self, caught: Option<&[ClassId]>, error: ClassId) -> bool {
+        caught.is_none_or(|all| all.iter().any(|one| self.inherits(error, *one)))
     }
 }
 
@@ -1598,9 +1625,9 @@ pub struct Region {
     /// How many iterations of this call were started before the region. The rest are ended on the
     /// jump.
     pub walks: usize,
-    /// Which errors about actors of the language this `rescue` catches. Then the fall of an actor
-    /// that is called here, or its silence, does not stop the one who waits.
-    pub catches: Misses,
+    /// Which errors this `rescue` catches, `None` is any. The handler also gets other errors that
+    /// were raised, but not errors in the code or about actors.
+    pub catches: Option<Rc<[ClassId]>>,
 }
 
 /// What the region catches and which block to go to after that.
@@ -1777,6 +1804,17 @@ pub enum TimerSource {
     /// The name of a hidden method of the actor.
     Method(Rc<str>),
     Lambda(VarId),
+}
+
+/// The error of `InstrKind::Wrong`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wrong {
+    /// `CallError`.
+    Call,
+    /// `NoMethodError`.
+    Method,
+    /// `TypeError`.
+    Type,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2124,6 +2162,8 @@ pub enum InstrKind {
     },
     /// Stops the program with this ready string.
     Panic(VarId),
+    /// The code itself is wrong here, and this is known only now. The ready string tells why.
+    Wrong(VarId, Wrong),
     /// Stops the program: the condition of the contract is false. The place is the contract itself.
     Broken(ContractKind),
     /// All `requires` are fine, the method starts now.
@@ -2413,6 +2453,7 @@ impl InstrKind {
             | Self::Ready(value)
             | Self::Raised(value)
             | Self::Panic(value)
+            | Self::Wrong(value, _)
             | Self::ReadFile(value)
             | Self::EnvVar(value)
             | Self::ToJson(value)
@@ -2612,6 +2653,7 @@ impl InstrKind {
             | Self::Ready(value)
             | Self::Raised(value)
             | Self::Panic(value)
+            | Self::Wrong(value, _)
             | Self::ReadFile(value)
             | Self::EnvVar(value)
             | Self::ToJson(value)

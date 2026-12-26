@@ -224,7 +224,7 @@ fn wrong_calls_in_a_dynamic_file() {
     for (code, place, word) in cases {
         let source = format!("{start}{code}\n");
         let ran = run_program(&dynamic(&source), &source, "");
-        stops(ran, &source, "", place, &["panic", word]);
+        stops(ran, &source, "", place, &["Error: ", word]);
     }
 }
 
@@ -277,8 +277,13 @@ fn error_that_nobody_catches() {
 
 #[test]
 fn broken_requires() {
-    let code = "f = acc.async.withdraw(-1)\nputs \"sent\"\nputs (f.await rescue 0)";
-    check_stops(code, "sent\n", "acc.async.withdraw(-1)", &["sum > 0"]);
+    let code = "f = acc.async.withdraw(-1)\nputs \"sent\"\nputs try f.await";
+    let words = &["RequiresError: ", "sum > 0"];
+    check_stops(code, "sent\n", "acc.async.withdraw(-1)", words);
+    // It is not a fall of the actor.
+    let code = "f = acc.async.withdraw(-1)\nbegin\n  try f.await\nrescue ActorDown\n  puts 1\n\
+                rescue RequiresError\n  puts 2\nrescue NotEnoughMoney\n  puts 3\nend";
+    check(code, "2\n");
 }
 
 #[test]
@@ -308,7 +313,12 @@ fn caught_fall() {
 #[test]
 fn fall_that_nobody_catches() {
     let code = "f = calc.async.div(0)\nputs f.await";
-    check_stops(code, "", "10 / n", &["panic: division by zero"]);
+    check_stops(
+        code,
+        "",
+        "10 / n",
+        &["ActorDown: Calc is down: division by zero"],
+    );
 }
 
 #[test]
@@ -446,7 +456,11 @@ fn many_messages() {
 fn full_queue_of_the_sender_itself() {
     let code = "actor A\n  def go\n    i = 0\n    while i < 2000\n      i += 1\n      \
                 self.async.step\n    end\n  end\n  def step\n    nil\n  end\nend\nA.spawn.go";
-    check_stops(code, "", "self.async.step", &["actor `A`", "1000"]);
+    let words = &["ActorDown: ", "actor `A`", "1000"];
+    let name = "DeadlockError\n    puts \"caught\"\n  end\n  def step";
+    let caught = code.replace("end\n  def step", &format!("rescue {name}"));
+    check(&caught, "caught\n");
+    check_stops(code, "", "self.async.step", words);
 }
 
 /// Messages that an actor sends to itself do not hold an ordinary call.

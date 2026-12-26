@@ -94,23 +94,23 @@ fn fields_are_closed() {
     panics(
         "e = NotFound.new(id: 7)\ne.id = 8",
         "e.id",
-        "field `id` of error `NotFound` cannot be changed: errors never change",
+        "ReadOnlyError: field `id` of error `NotFound` cannot be changed: errors never change",
     );
     panics(
         "e = NotFound.new(id: 7)\ne.message = \"no\"",
         "e.message",
-        "field `message` of error `NotFound` cannot be changed: errors never change",
+        "ReadOnlyError: field `message` of error `NotFound` cannot be changed: errors never change",
     );
     panics(
         "e = NotFound.new(id: 7)\ne.code",
         "e.code",
-        "`NotFound` has no method `code`",
+        "NoMethodError: `NotFound` has no method `code`",
     );
 }
 
 #[test]
 fn structs_inside_are_closed() {
-    let message = "field `x` of struct `Point` cannot be changed: the struct is in an error, \
+    let message = "ReadOnlyError: field `x` of struct `Point` cannot be changed: the struct is in an error, \
                    and errors never change";
     let new = "e = Holder.new(item: Point.new(x: 1))\n";
     panics(&format!("{new}e.item.x = 5"), "e.item.x", message);
@@ -185,7 +185,7 @@ fn name_and_fields() {
     panics(
         "case Invalid.new(field: \"name\")\nin nil then 1\nend",
         "case",
-        "no `in` branch matched in `case`: Invalid(field: \"name\", message: \"Invalid\")",
+        "MatchError: no `in` branch matched in `case`: Invalid(field: \"name\", message: \"Invalid\")",
     );
 }
 
@@ -251,14 +251,14 @@ fn long_chain() {
 #[test]
 fn deep_chains() {
     let code = |last: &str| format!("{CHAIN}a = chain(100_000)\nb = chain(100_000)\n{last}");
-    let message = "errors nested too deep";
+    let message = "RecursionError: errors nested too deep";
     panics(&code("a == b"), "a == b", message);
     panics(&code("a.hash"), "a.hash", message);
     // In the text for `panic` there is only the name instead of such a chain.
     panics(
         &code("case a\nin nil then 1\nend"),
         "case",
-        "no `in` branch matched in `case`: `Step`",
+        "MatchError: no `in` branch matched in `case`: `Step`",
     );
     shows(&code("puts a"), "Step\n");
 }

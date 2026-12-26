@@ -76,7 +76,7 @@ fn check_panic(lib: &str, main: &str, output: &str, code: &str, parts: &[&str]) 
         panic!("{main}: {:?}", launch(lib, main));
     };
     assert_eq!((&*printed, &*place), (output, code), "{main}: {message}");
-    assert!(message.starts_with("panic: "), "{message}");
+    assert!(message.contains("Error: "), "{message}");
     for part in parts {
         assert!(message.contains(part), "{main}: {message}");
     }
@@ -821,7 +821,7 @@ fn wrong_value_never_gets_into_ordinary_code() {
     ] {
         match launch(lib, &format!("# dynamic\n{main}")) {
             End::Output(output, Some((_, message)))
-                if message.starts_with("panic: ") && !output.contains("BAD") => {}
+                if message.contains("Error: ") && !output.contains("BAD") => {}
             end => wrong.push(format!("{place}: {end:?}")),
         }
     }
@@ -1887,7 +1887,7 @@ fn value_of_a_dynamic_file_has_a_mixin() {
     let End::Output(_, Some((_, message))) = end else {
         panic!("{end:?}");
     };
-    assert_eq!(message, "panic: expected Shape, got Int 5");
+    assert_eq!(message, "TypeError: expected Shape, got Int 5");
 }
 
 // Actors
@@ -2118,14 +2118,14 @@ end
 
 #[test]
 fn wrong_argument_of_a_message_is_not_a_fall() {
-    let main = "# dynamic\ncalc = Calc.spawn\ncalc.div(\"a\") rescue 0";
+    let main = "# dynamic\ncalc = Calc.spawn\ncalc.div(\"a\")";
     let End::Output(_, Some((code, message))) = launch(CALC, main) else {
         panic!("it has not stopped");
     };
     assert_eq!(code, "calc.div(\"a\")");
     assert!(message.contains("Int"), "{message}");
     // The same for a value of a field.
-    let main = "# dynamic\na = Calc.spawn(n: \"a\") rescue nil\nputs 1";
+    let main = "# dynamic\na = Calc.spawn(n: \"a\")\nputs 1";
     let End::Output(out, Some((code, _))) = launch(CALC, main) else {
         panic!("it has not stopped");
     };

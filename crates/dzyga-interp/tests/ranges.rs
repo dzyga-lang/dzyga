@@ -48,7 +48,7 @@ fn bound_is_not_an_integer() {
         ("x = 1..nil", "nil", "nil"),
         ("x = nil..", "nil", "nil"),
     ] {
-        let message = format!("the bound of a range is `{ty}`, expected `Int`");
+        let message = format!("TypeError: the bound of a range is `{ty}`, expected `Int`");
         check_panic(code, place, &message);
     }
 }
@@ -85,11 +85,11 @@ fn comparing_ranges() {
     check_panic(
         "(1..3) == [1, 2, 3]",
         "(1..3) == [1, 2, 3]",
-        "`==` does not work with `Range` and `Array`",
+        "TypeError: `==` does not work with `Range` and `Array`",
     );
     for op in ["<", "<=", ">", ">=", "<=>"] {
         let code = format!("(1..3) {op} (1..4)");
-        let message = format!("`{op}` does not work with `Range` and `Range`");
+        let message = format!("TypeError: `{op}` does not work with `Range` and `Range`");
         check_panic(&code, &code, &message);
     }
 }
@@ -211,7 +211,7 @@ fn search_in_a_range() {
     check_panic(
         "(1..3).include?(\"a\")",
         "(1..3).include?(\"a\")",
-        "`include?` looks for a number in `Range`, found `String`",
+        "TypeError: `include?` looks for a number in `Range`, found `String`",
     );
 }
 
@@ -259,7 +259,7 @@ fn endless_range() {
     check_dynamic("puts (1...).map { |n| break n if n > 3 }", "4\n");
     for name in ["size", "sum", "to_a"] {
         let code = format!("(1..).{name}");
-        let message = format!("`{name}`: range `1..` has no end");
+        let message = format!("CallError: `{name}`: range `1..` has no end");
         check_panic(&code, &code, &message);
     }
 }
@@ -273,7 +273,7 @@ fn numbers_have_run_out() {
     ] {
         let (out, panic) = execute(&code);
         assert_eq!(out, format!("{MAX}\n"));
-        let expected = (place.unwrap_or(&code), format!("panic: {overflow}"));
+        let expected = (place.unwrap_or(&code), format!("OverflowError: {overflow}"));
         assert_eq!(panic, Some(expected));
     }
 }
@@ -285,25 +285,34 @@ fn wrong_calls() {
     for (code, message) in [
         (
             "(1..3).sort_in_place",
-            "`Range` has no method `sort_in_place`",
+            "NoMethodError: `Range` has no method `sort_in_place`",
         ),
-        ("(1..3).map", "method `map` needs a block"),
+        ("(1..3).map", "CallError: method `map` needs a block"),
         (
             "(1..3).size { |n| n }",
-            "method `size` does not take a block",
+            "CallError: method `size` does not take a block",
         ),
         (
             "(1..3).each { |a, b| puts a }",
-            "the block for `each` must have one parameter, got: 2",
+            "CallError: the block for `each` must have one parameter, got: 2",
         ),
-        ("(1..3).size(1)", "method `size` takes no arguments"),
-        ("(1..3).include?", "method `include?` takes one argument"),
+        (
+            "(1..3).size(1)",
+            "CallError: method `size` takes no arguments",
+        ),
+        (
+            "(1..3).include?",
+            "CallError: method `include?` takes one argument",
+        ),
         (
             "(1..3).each(1) { |n| n }",
-            "method `each` takes no arguments",
+            "CallError: method `each` takes no arguments",
         ),
-        ("(1..3) + 1", "`+` does not work with `Range` and `Int`"),
-        ("-(1..3)", "`-` does not work with `Range`"),
+        (
+            "(1..3) + 1",
+            "TypeError: `+` does not work with `Range` and `Int`",
+        ),
+        ("-(1..3)", "TypeError: `-` does not work with `Range`"),
     ] {
         check_panic(code, code, message);
     }
@@ -318,19 +327,29 @@ fn wrong_calls() {
 #[test]
 fn index_of_a_range() {
     for (code, message) in [
-        ("r[0]", "`[]` does not work with `Range`"),
-        ("r[0..1]", "`[]` does not work with `Range`"),
-        ("r << 4", "`<<` does not work with `Range` and `Int`"),
+        ("r[0]", "TypeError: `[]` does not work with `Range`"),
+        ("r[0..1]", "TypeError: `[]` does not work with `Range`"),
+        (
+            "r << 4",
+            "TypeError: `<<` does not work with `Range` and `Int`",
+        ),
     ] {
         check_panic(&format!("r = 1..3\n{code}"), code, message);
     }
     let (_, panic) = execute("r = 1..3\nr[0] = 5");
-    assert_eq!(panic.unwrap().1, "panic: `[]=` does not work with `Range`");
+    assert_eq!(
+        panic.unwrap().1,
+        "TypeError: `[]=` does not work with `Range`"
+    );
 }
 
 #[test]
 fn method_after_a_range_without_brackets() {
-    check_panic("1..3.size", "3.size", "`Int` has no method `size`");
+    check_panic(
+        "1..3.size",
+        "3.size",
+        "NoMethodError: `Int` has no method `size`",
+    );
 }
 
 // Without a start
@@ -360,7 +379,7 @@ fn range_without_a_start() {
     check_panic(
         "x = (..5).include?(\"a\")",
         "(..5).include?(\"a\")",
-        "`include?` looks for a number in `Range`, found `String`",
+        "TypeError: `include?` looks for a number in `Range`, found `String`",
     );
 }
 
@@ -373,13 +392,13 @@ fn nothing_to_start_from() {
             execute(&code),
             (
                 String::new(),
-                Some((code.as_str(), format!("panic: {walk}")))
+                Some((code.as_str(), format!("CallError: {walk}")))
             )
         );
     }
     for name in ["size", "sum", "to_a"] {
         let code = format!("(..5).{name}");
-        let message = format!("`{name}`: range `..5` has no start");
+        let message = format!("CallError: `{name}`: range `..5` has no start");
         check_panic(&format!("x = {code}"), &code, &message);
     }
     for (source, place) in [
@@ -387,16 +406,16 @@ fn nothing_to_start_from() {
         ("r = ..5\nfor n in r\n  puts n\nend", "r"),
         ("for a, b in ..5\n  puts a\nend", "..5"),
     ] {
-        let expected = (String::new(), Some((place, format!("panic: {walk}"))));
+        let expected = (String::new(), Some((place, format!("CallError: {walk}"))));
         assert_eq!(execute(source), expected);
     }
     check_panic(
         "puts(*(..5))",
         "*(..5)",
-        "range `..5` has no start, it cannot be spread with `*`",
+        "CallError: range `..5` has no start, it cannot be spread with `*`",
     );
     for (bound, name) in [("2.5", "Float"), ("nil", "nil")] {
-        let message = format!("the bound of a range is `{name}`, expected `Int`");
+        let message = format!("TypeError: the bound of a range is `{name}`, expected `Int`");
         check_panic(&format!("x = ..{bound}"), bound, &message);
         check_panic(&format!("for n in ..{bound}\nend"), bound, &message);
     }

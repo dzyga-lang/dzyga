@@ -9,10 +9,12 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 
 use dzyga_ir::{ASYNC, AWAIT, Bang, Miss, Program, WITHIN};
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::{Error, Span};
 
 use crate::actors::{self, State};
 use crate::falls::Record;
+use crate::fault::{Broken, Fault};
 use crate::renew::Moved;
 use crate::run::{Called, Exit, Frame, MethodCall, no_args, no_block};
 use crate::steps::Steps;
@@ -30,9 +32,9 @@ pub enum Answer {
     /// An error of the program.
     Raise(Value),
     /// The message was wrong: the actor has not fallen.
-    Panic(Error),
-    /// There is no answer. The text is for `ActorDown` or `ActorTimeout`.
-    Miss(Miss, Error, String),
+    Panic(Broken),
+    /// There is no answer.
+    Miss(Miss, Broken),
 }
 
 /// `Future(T)`
@@ -97,7 +99,10 @@ impl Future {
                 span: error.place.expect("`raise` has recorded the place"),
                 message: error.title(program),
             },
-            Some(Answer::Panic(error) | Answer::Miss(_, error, _)) => error.clone(),
+            Some(Answer::Panic(broken) | Answer::Miss(_, broken)) => Error {
+                span: broken.span,
+                message: broken.reason().into(),
+            },
             _ => return None,
         };
         Some(Record::new("async failed", self.title(program), error))
@@ -218,10 +223,13 @@ pub struct Post {
 }
 
 /// A call of a method of `acc.within(...)`.
-fn limited(program: &Program, address: &Address, call: MethodCall) -> Result<Called, String> {
+fn limited(program: &Program, address: &Address, call: MethodCall) -> Result<Called, Fault> {
     let actor = &address.actor;
     if call.name == WITHIN {
-        return Err("there is already a `within` before it".into());
+        return Err(Fault::new(
+            ErrorKind::Call,
+            "there is already a `within` before it",
+        ));
     }
     if call.name == ASYNC {
         let address = Address {
@@ -233,7 +241,10 @@ fn limited(program: &Program, address: &Address, call: MethodCall) -> Result<Cal
         return Ok(Called::Value(Value::Post(Rc::new(address))));
     }
     if actor.state() == Some(State::Running) {
-        return Err(actors::busy(program, actor));
+        return Err(Fault::new(
+            ErrorKind::Deadlock,
+            actors::busy(program, actor),
+        ));
     }
     let receiver = Value::Object(actor.clone());
     let call = MethodCall {
@@ -253,19 +264,25 @@ fn limited(program: &Program, address: &Address, call: MethodCall) -> Result<Cal
 }
 
 /// A call of a method of `acc.async` or `acc.within(...)`.
-pub fn post(program: &Program, address: &Address, call: MethodCall) -> Result<Called, String> {
+pub fn post(program: &Program, address: &Address, call: MethodCall) -> Result<Called, Fault> {
     if !address.is_async {
         return limited(program, address, call);
     }
     let actor = &address.actor;
     let name: Rc<str> = call.name.into();
     if call.bang {
-        return Err(format!(
-            "there is no answer yet, `!` goes after `await`: `acc.async.{name}(...).await!`"
+        return Err(Fault::new(
+            ErrorKind::Call,
+            format!(
+                "there is no answer yet, `!` goes after `await`: `acc.async.{name}(...).await!`"
+            ),
         ));
     }
     if matches!(&*name, ASYNC | WITHIN) {
-        return Err("there must be a method after `async`: `acc.async.name(...)`".into());
+        return Err(Fault::new(
+            ErrorKind::Call,
+            "there must be a method after `async`: `acc.async.name(...)`",
+        ));
     }
     let receiver = Value::Object(actor.clone());
     let call = MethodCall {
@@ -285,7 +302,10 @@ pub fn post(program: &Program, address: &Address, call: MethodCall) -> Result<Ca
             };
             Ok(Called::Frame(Box::new(Frame::steps(Steps::Post(post)))))
         }
-        _ => Err(format!("not supported yet: `{name}` after `async`")),
+        _ => Err(Fault::new(
+            ErrorKind::NoMethod,
+            format!("not supported yet: `{name}` after `async`"),
+        )),
     }
 }
 
@@ -294,15 +314,15 @@ pub fn on_future(
     program: &Program,
     future: &Rc<Future>,
     call: MethodCall,
-) -> Result<Called, String> {
+) -> Result<Called, Fault> {
     match call.name {
         AWAIT => {
             call.check_bang(future.bang, program)?;
             if !call.args.is_empty() {
-                return Err(no_args(AWAIT));
+                return Err(Fault::new(ErrorKind::Call, no_args(AWAIT)));
             }
             if call.block.is_some() {
-                return Err(no_block(AWAIT));
+                return Err(Fault::new(ErrorKind::Call, no_block(AWAIT)));
             }
             let wait = Steps::Wait(Wait {
                 future: future.clone(),
@@ -311,8 +331,9 @@ pub fn on_future(
             Ok(Called::Frame(Box::new(Frame::steps(wait))))
         }
         "to_s" => call.into_text(program),
-        name => Err(format!(
-            "`Future` has no method `{name}`, wait for the answer first: `f.await.{name}`"
+        name => Err(Fault::new(
+            ErrorKind::NoMethod,
+            format!("`Future` has no method `{name}`, wait for the answer first: `f.await.{name}`"),
         )),
     }
 }
@@ -367,11 +388,7 @@ impl Mail {
             while queue(&future.actor).take().is_some() {}
             let name = &program.classes[future.actor.class].name;
             let text = format!("{name} takes no messages after `exit`");
-            let error = Error {
-                span: future.span,
-                message: format!("panic: {text}"),
-            };
-            future.set(Answer::Miss(Miss::Down, error, text));
+            future.set(missed(&future, text));
             false
         });
     }
@@ -418,11 +435,8 @@ pub fn stopped(program: &Program, future: &Future) -> Answer {
 
 /// The answer to a message that the actor will not take.
 pub fn missed(future: &Future, text: String) -> Answer {
-    let error = Error {
-        span: future.span,
-        message: format!("panic: {text}"),
-    };
-    Answer::Miss(Miss::Down, error, text)
+    let broken = Broken::miss(Miss::Down, future.span, text, None);
+    Answer::Miss(Miss::Down, broken)
 }
 
 impl Future {
@@ -464,11 +478,15 @@ impl Future {
     }
 }
 
-/// What the exit of a message leaves in its `Future`.
+/// What the exit of a message leaves in its `Future`. This is a copy: the one who catches the exit
+/// can change the error, and `await` gives it again.
 pub fn answer_of(exit: &Exit) -> Option<Answer> {
     match exit {
-        Exit::Raise(error, _) => Some(Answer::Raise(error.clone())),
-        Exit::Panic(error, _) => Some(Answer::Panic(error.clone())),
+        Exit::Raise(error, _) => {
+            let error = actors::copy(error).expect("the actor has already copied it once");
+            Some(Answer::Raise(error))
+        }
+        Exit::Panic(broken, _) => Some(Answer::Panic(broken.clone().copied())),
         _ => None,
     }
 }

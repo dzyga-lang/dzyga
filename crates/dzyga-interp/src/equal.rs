@@ -4,7 +4,9 @@
 use std::rc::Rc;
 
 use dzyga_ir::{BinaryOp, Program};
+use dzyga_runtime::error_kind::ErrorKind;
 
+use crate::fault::Fault;
 use crate::keys::{self, Action, check_type};
 use crate::ops::mismatch;
 use crate::run::{Called, Frame, Step};
@@ -17,7 +19,7 @@ struct Comparison {
     /// What else to check with program code, in reverse order.
     calls: Vec<Check>,
     /// The result if all of this is equal.
-    end: Result<bool, String>,
+    end: Result<bool, Fault>,
 }
 
 enum Check {
@@ -34,7 +36,7 @@ enum Check {
         strict: bool,
     },
     /// How the comparison of nested values ended when everything before it is equal.
-    End(Result<bool, String>),
+    End(Result<bool, Fault>),
 }
 
 /// Looks for the first value equal to `wanted`.
@@ -54,7 +56,7 @@ pub fn equal(
     op: BinaryOp,
     left: &Value,
     right: &Value,
-) -> Result<Called, String> {
+) -> Result<Called, Fault> {
     let now = compare(program, op, left, right, 0, true);
     if now.calls.is_empty() {
         return now.end.map(|same| found(op, same));
@@ -63,7 +65,7 @@ pub fn equal(
 }
 
 /// `array.include?(wanted)`
-pub fn include(program: &Program, array: &Array, wanted: &Value) -> Result<Called, String> {
+pub fn include(program: &Program, array: &Array, wanted: &Value) -> Result<Called, Fault> {
     let op = BinaryOp::Eq;
     let items = array.items.borrow();
     for (i, item) in items.iter().enumerate() {
@@ -71,7 +73,7 @@ pub fn include(program: &Program, array: &Array, wanted: &Value) -> Result<Calle
         if !now.calls.is_empty() {
             // An own `==` can change the array, so we remember the rest.
             let rest = items[i + 1..].iter().rev().map(Value::copy);
-            let rest = rest.collect::<Result<_, String>>()?;
+            let rest = rest.collect::<Result<_, Fault>>()?;
             return Ok(Search::frame(now, rest, wanted, op));
         }
         if now.end? {
@@ -83,7 +85,7 @@ pub fn include(program: &Program, array: &Array, wanted: &Value) -> Result<Calle
 
 /// Whether two keys with the same `hash` are equal. Keys that cannot be compared are just different
 /// here: otherwise `panic` would depend on whether the `hash` matched by accident.
-pub fn same_key(program: &Program, left: &Value, right: &Value) -> Result<Called, String> {
+pub fn same_key(program: &Program, left: &Value, right: &Value) -> Result<Called, Fault> {
     let op = BinaryOp::Eq;
     let now = compare(program, op, left, right, 0, false);
     if now.calls.is_empty() {
@@ -101,7 +103,7 @@ fn same(left: &Value, right: &Value) -> bool {
 }
 
 /// The built-in `==` of an object or a struct, even if it has its own.
-pub fn plain(program: &Program, left: &Value, right: &Value) -> Result<Called, String> {
+pub fn plain(program: &Program, left: &Value, right: &Value) -> Result<Called, Fault> {
     let op = BinaryOp::Eq;
     let (Value::Struct(a), Value::Struct(b)) = (left.inner(), right.inner()) else {
         return Ok(found(op, same(left, right)));
@@ -137,7 +139,7 @@ impl Search {
     }
 
     /// `value` is the result of the previous call.
-    pub fn next(&mut self, program: &Program, value: &Value) -> Result<Step, String> {
+    pub fn next(&mut self, program: &Program, value: &Value) -> Result<Step, Fault> {
         if std::mem::take(&mut self.waits) {
             let check = self.now.calls.pop().expect("this was just being checked");
             self.checked(program, check, value)?;
@@ -188,14 +190,17 @@ impl Search {
     }
 
     /// Takes the result of this check into account.
-    fn checked(&mut self, program: &Program, check: Check, result: &Value) -> Result<(), String> {
+    fn checked(&mut self, program: &Program, check: Check, result: &Value) -> Result<(), Fault> {
         let same = match (check, result) {
             (Check::Own(..), Value::Bool(same)) => *same,
             (Check::Own(left, _), _) => {
                 let object = left.object().expect("only an object has its own `==`");
                 let class = program.classes[object.class].title();
                 let ty = result.type_name();
-                return Err(format!("`==` of {class} returned `{ty}`, expected `Bool`"));
+                return Err(Fault::new(
+                    ErrorKind::Type,
+                    format!("`==` of {class} returned `{ty}`, expected `Bool`"),
+                ));
             }
             (
                 Check::Entry {
@@ -242,7 +247,7 @@ fn collect(
     program: &Program,
     op: BinaryOp,
     strict: bool,
-    look: impl FnOnce(&mut Pairs) -> Result<bool, String>,
+    look: impl FnOnce(&mut Pairs) -> Result<bool, Fault>,
 ) -> Comparison {
     let mut pairs = Pairs {
         program,
@@ -270,7 +275,7 @@ struct Pairs<'a> {
 impl Pairs<'_> {
     /// Whether the values are equal if every own `==` returns `true`. `depth` is how many
     /// collections, structs, variants and tuples are already around.
-    fn equal(&mut self, left: &Value, right: &Value, depth: usize) -> Result<bool, String> {
+    fn equal(&mut self, left: &Value, right: &Value, depth: usize) -> Result<bool, Fault> {
         match (left.inner(), right.inner()) {
             (Value::Nil, Value::Nil) => Ok(true),
             (Value::Nil, _) | (_, Value::Nil) => Ok(false),
@@ -312,7 +317,7 @@ impl Pairs<'_> {
                     return self.own_structs(left, right);
                 }
                 if depth >= MAX_NESTING {
-                    return Err(DEEP_STRUCTS.into());
+                    return Err(Fault::new(ErrorKind::Recursion, DEEP_STRUCTS));
                 }
                 self.fields(a, b, depth)
             }
@@ -344,13 +349,13 @@ impl Pairs<'_> {
             }
             (Value::Variant(variant), Value::Symbol(name))
             | (Value::Symbol(name), Value::Variant(variant)) => self.symbol(variant, name),
-            _ if self.strict => Err(mismatch(self.op, left, right)),
+            _ if self.strict => Err(Fault::new(ErrorKind::Type, mismatch(self.op, left, right))),
             _ => Ok(false),
         }
     }
 
     /// Whether these values are equal in pairs. A different number of values means "not equal".
-    fn all(&mut self, left: &[Value], right: &[Value], depth: usize) -> Result<bool, String> {
+    fn all(&mut self, left: &[Value], right: &[Value], depth: usize) -> Result<bool, Fault> {
         if left.len() != right.len() {
             return Ok(false);
         }
@@ -362,13 +367,16 @@ impl Pairs<'_> {
         Ok(true)
     }
 
-    fn different_tuples(&self, left: usize, right: usize) -> Result<bool, String> {
+    fn different_tuples(&self, left: usize, right: usize) -> Result<bool, Fault> {
         if !self.strict {
             return Ok(false);
         }
         let op = self.op.text();
-        Err(format!(
-            "`{op}` does not work: the tuple on the left has parts: {left}, on the right: {right}"
+        Err(Fault::new(
+            ErrorKind::Type,
+            format!(
+                "`{op}` does not work: the tuple on the left has parts: {left}, on the right: {right}"
+            ),
         ))
     }
 
@@ -385,14 +393,14 @@ impl Pairs<'_> {
         }
     }
 
-    fn own_structs(&mut self, left: &Value, right: &Value) -> Result<bool, String> {
+    fn own_structs(&mut self, left: &Value, right: &Value) -> Result<bool, Fault> {
         let lock = Some(Lock::Operator("==".into()));
         let check = Check::Own(left.copy()?.at(lock), right.copy()?);
         self.calls.push(check);
         Ok(true)
     }
 
-    fn fields(&mut self, a: &Object, b: &Object, depth: usize) -> Result<bool, String> {
+    fn fields(&mut self, a: &Object, b: &Object, depth: usize) -> Result<bool, Fault> {
         for id in 0..self.program.classes[a.class].fields.len() {
             let (a, b) = (a.get(id, self.program)?, b.get(id, self.program)?);
             if !self.equal(&a, &b, depth + 1)? {
@@ -402,16 +410,16 @@ impl Pairs<'_> {
         Ok(true)
     }
 
-    fn symbol(&self, variant: &Variant, name: &str) -> Result<bool, String> {
+    fn symbol(&self, variant: &Variant, name: &str) -> Result<bool, Fault> {
         match self.program.enums[variant.of].compared(name) {
             Ok(id) => Ok(id == variant.variant),
-            Err(reason) if self.strict => Err(reason),
+            Err(reason) if self.strict => Err(Fault::new(ErrorKind::Type, reason)),
             Err(_) => Ok(false),
         }
     }
 
     /// Whether `b` has all the keys from `a` with the same values.
-    fn tables(&mut self, a: &Table, b: &Rc<Table>, depth: usize) -> Result<bool, String> {
+    fn tables(&mut self, a: &Table, b: &Rc<Table>, depth: usize) -> Result<bool, Fault> {
         if a.size() != b.size() {
             return Ok(false);
         }
@@ -425,7 +433,7 @@ impl Pairs<'_> {
                     Other::Later => true,
                 };
             }
-            Ok::<(), String>(())
+            Ok::<(), Fault>(())
         })?;
         Ok(same)
     }
@@ -437,7 +445,7 @@ impl Pairs<'_> {
         value: &Value,
         table: &Rc<Table>,
         depth: usize,
-    ) -> Result<Other, String> {
+    ) -> Result<Other, Fault> {
         if let Err(reason) = check_type(self.program, table, key) {
             return if self.strict {
                 Err(reason)

@@ -33,7 +33,7 @@ cargo test
 cargo run -- run examples/hello.dzg
 ```
 
-The command itself: `dzyga run file.dzg args`. The program gets the arguments in `ARGS`. The exit code is 0 if the program reached the end, the one you give to `exit`, 1 on an error in the program or a `panic`, 2 if the command is called incorrectly.
+The command itself: `dzyga run file.dzg args`. The program gets the arguments in `ARGS`. The exit code is 0 if the program reached the end, the one you give to `exit`, 1 on an error in the program, 2 if the command is called incorrectly.
 
 `dzyga run --watch file.dzg args` watches the project files. After a change in the bodies of methods the program goes on with the new code and keeps its state, after other changes it runs again. If the change has an error, it is shown and the old program keeps running. Stop: Ctrl+C.
 
@@ -137,7 +137,7 @@ def text(payment : Payment) : String
 ^^^
 ```
 
-A function names in `raises` the errors that can leave it. A call that can raise needs `try` before it, which lets the error go further, or `rescue` after it, which catches the error. A `try` or a `rescue` with nothing to do is an error too.
+A function names in `raises` the errors that can leave it. A call that can raise needs `try` before it, which lets the error go further, or `rescue` after it, which catches the error. A `try` with nothing to do is an error too, and so is a `rescue` of an error that the code cannot raise.
 
 ```ruby
 error NotFound
@@ -156,6 +156,26 @@ puts find(1)
 a.dzg:10:6: `find` can raise `NotFound`: write `try` before the call or `rescue` after it
 puts find(1)
      ^^^^^^^
+```
+
+Errors in the code itself have names too: `ZeroDivisionError`, `IndexError`, `TypeError`, `PanicError` for `panic "text"`. Their parent is `CodeError`. Nobody has to write them in `raises`, and `rescue` catches them, see `examples/code_errors.dzg`:
+
+```ruby
+items = [1, 2]
+begin
+  puts items[5]
+rescue e : IndexError
+  puts e.message
+end
+puts (1 / 0 rescue 0)
+```
+
+If nobody catches an error, the program stops:
+
+```
+a.dzg:1:6: ZeroDivisionError: division by zero
+puts 1 / 0
+     ^^^^^
 ```
 
 Errors can have a common parent, the fields of the parent come first. `rescue` and `raises` with the parent are for its heirs too, see `examples/error_groups.dzg`:
@@ -229,7 +249,7 @@ show(5)
      ^
 ```
 
-A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `panic`, and parameters need no types. In a project with a `Spinfile` ordinary files can use such a file, for example `lib/math.dzg`:
+A file whose first line is `# dynamic` is not checked at all. There a wrong type is a `TypeError` while the program runs, and parameters need no types. In a project with a `Spinfile` ordinary files can use such a file, for example `lib/math.dzg`:
 
 ```ruby
 # dynamic
@@ -245,9 +265,9 @@ sum = (try add(1, 2)).as(Int)
 puts sum + 1    # 4
 ```
 
-If the value has another type, `.as` is a `panic`: `expected Int, got String "a"`. When a dynamic file calls a function from an ordinary one, the arguments are checked in the same way, so a wrong value never gets into checked code.
+If the value has another type, `.as` raises `TypeError`: `expected Int, got String "a"`. When a dynamic file calls a function from an ordinary one, the arguments are checked in the same way, so a wrong value never gets into checked code.
 
-Arrays, `Hash` and `Set` remember what can lie in them. A string does not get into `Array(Int)` even in a dynamic file: `items << "a"` is a `panic` there. An array made in a dynamic file has the type `Array(Dynamic)` and does not fit `Array(Int)`. `.to` checks every element and makes a copy. For example, `lib/load.dzg` has a function without types:
+Arrays, `Hash` and `Set` remember what can lie in them. A string does not get into `Array(Int)` even in a dynamic file: `items << "a"` raises `TypeError` there. An array made in a dynamic file has the type `Array(Dynamic)` and does not fit `Array(Int)`. `.to` checks every element and makes a copy. For example, `lib/load.dzg` has a function without types:
 
 ```ruby
 # dynamic
@@ -261,7 +281,7 @@ numbers = (try load).to(Array(Int))
 puts numbers.sum    # 6
 ```
 
-If something does not fit, the text of the `panic` tells where it is: `element 1: expected Int, got String "a"`.
+If something does not fit, the text of the error tells where it is: `element 1: expected Int, got String "a"`.
 
 In a dynamic file a method can be called by a name from a variable, and `respond_to?` tells whether there is such a method:
 
@@ -272,7 +292,7 @@ for name in [:upcase, :size, :nope]
 end
 ```
 
-It prints `DZYGA` and `5`. `send` works as a call through a dot: a `private` method stays closed, and a wrong name is a `panic`. There is no `send` in ordinary files.
+It prints `DZYGA` and `5`. `send` works as a call through a dot: a `private` method stays closed, and a wrong name raises `NoMethodError`. There is no `send` in ordinary files.
 
 ## Compiling a program
 
@@ -283,7 +303,7 @@ cargo run -- build examples/numbers.dzg
 
 `dzyga build [--only-requires] [-o PATH] FILE.dzg` makes an executable file, by default in the current folder. It does not need `dzyga` or the source to run. The build itself needs `clang` 15 or newer: `xcode-select --install` on macOS, the package `clang` on Linux. To use another one, write its path in `DZYGA_CLANG`. The tests of this repository need it too.
 
-The compiled program works the same as in `dzyga run`: the same output, the same `panic`, the same limit of recursion. Speed next to Rust is in [bench](bench/README.md).
+The compiled program works the same as in `dzyga run`: the same output, the same errors, the same limit of recursion. Speed next to Rust is in [bench](bench/README.md).
 
 With `--only-requires` the program checks `requires`, but not `ensures` and `invariant`: this is for code where these checks cost too much. A mistake in a condition is still an error of the build.
 

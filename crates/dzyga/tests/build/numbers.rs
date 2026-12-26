@@ -222,7 +222,7 @@ fn branch_that_leaves() {
                   if y > 5\n    return 5\n  else\n    return y\n  end\nend\nputs f(1), g(9), g(2), f(0)";
     let (code, output, errors) = same("leaves", source);
     assert_eq!((code, &*output), (Some(1), ""), "{errors}");
-    assert!(errors.starts_with("a.dzg:2:28: panic: "), "{errors}");
+    assert!(errors.starts_with("a.dzg:2:28: PanicError: "), "{errors}");
 }
 
 #[test]

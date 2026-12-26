@@ -319,7 +319,7 @@ end
             &format!("{common}puts {code}"),
         );
         assert_eq!(code, Some(1));
-        assert!(errors.contains("panic: "), "{errors}");
+        assert!(errors.contains("Error: "), "{errors}");
     }
 }
 

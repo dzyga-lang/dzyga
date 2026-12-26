@@ -4,7 +4,9 @@
 use dzyga_ir::{
     ClassId, Method, Package, Program, Target, closed_extension, extension_method, is_extended,
 };
+use dzyga_runtime::error_kind::ErrorKind;
 
+use crate::fault::Fault;
 use crate::run::{Called, Frame, MethodCall, accept, needs_block, no_block};
 use crate::steps::{Steps, arrange};
 use crate::value::Value;
@@ -65,18 +67,18 @@ pub fn closed(program: &Program, call: &MethodCall) -> Option<String> {
 }
 
 /// Calls the method that `find` gave.
-pub fn call(program: &Program, method: &Method, call: MethodCall) -> Result<Called, String> {
+pub fn call(program: &Program, method: &Method, call: MethodCall) -> Result<Called, Fault> {
     if let Some(message) = method.closed(&program.classes, call.package) {
-        return Err(message);
+        return Err(Fault::new(ErrorKind::NoMethod, message));
     }
     call.check_bang(method.bang, program)?;
     let title = format!("`{}` of `{}`", call.name, call.receiver.type_name());
     let rest = arrange(program, &method.params, &title, call.args, call.written)?;
     if method.block && call.block.is_none() {
-        return Err(needs_block(call.name));
+        return Err(Fault::new(ErrorKind::Call, needs_block(call.name)));
     }
     if !method.block && call.block.is_some() {
-        return Err(no_block(call.name));
+        return Err(Fault::new(ErrorKind::Call, no_block(call.name)));
     }
     let steps = Steps::Method {
         func: method.func,

@@ -531,7 +531,7 @@ fn endless_loops_stop() {
     terminal.press(CTRL_C);
     // Between two calls of the block it is the whole `loop`.
     terminal.next("(console 2):2:");
-    terminal.next(": panic: stopped by Ctrl+C");
+    terminal.next(": stopped by Ctrl+C");
     check(&mut terminal, "x > 1\r", "=> true\ndzyga 4>");
     let codes = [
         "Log.info(\"go\")\nloop { }",
@@ -544,7 +544,7 @@ fn endless_loops_stop() {
         start(&mut terminal, code);
         terminal.press(CTRL_C);
         terminal.next(&format!("(console {}):", at + 4));
-        terminal.next("panic: stopped by Ctrl+C");
+        terminal.next("stopped by Ctrl+C");
         terminal.ends(&format!("dzyga {}>", at + 5));
     }
     close(terminal);
@@ -564,7 +564,7 @@ fn ctrl_c_runs_finally() {
     start(&mut terminal, code);
     terminal.press(CTRL_C);
     terminal.next("closed\r\n");
-    terminal.next("panic: stopped by Ctrl+C");
+    terminal.next("stopped by Ctrl+C");
     check(&mut terminal, "1\r", "=> 1\ndzyga 4>");
     assert!(!terminal.screen().contains("\ncaught"));
     close(terminal);
@@ -583,7 +583,7 @@ fn ctrl_c_in_an_actor() {
     );
     start(&mut terminal, "x = a.spin rescue 5\nputs \"caught\"");
     terminal.press(CTRL_C);
-    terminal.next("panic: stopped by Ctrl+C");
+    terminal.next("stopped by Ctrl+C");
     // The actor has started again.
     check(&mut terminal, "a.one\r", "=> 1\ndzyga 4>");
     assert!(!terminal.screen().contains("\ncaught"));
@@ -601,7 +601,7 @@ fn ctrl_c_in_gets() {
     assert!(
         terminal
             .screen()
-            .contains("(console 1):1:12: panic: stopped by Ctrl+C")
+            .contains("(console 1):1:12: stopped by Ctrl+C")
     );
     check(&mut terminal, "1\r", "=> 1\ndzyga 3>");
     close(terminal);
@@ -795,7 +795,7 @@ fn stop_in_the_console() {
     check(&mut terminal, "f(5)\r", "debug 1>");
     start(&mut terminal, "Log.info(\"go\")\nloop { }");
     terminal.press(CTRL_C);
-    terminal.next("panic: stopped by Ctrl+C");
+    terminal.next("stopped by Ctrl+C");
     terminal.ends("debug 2>");
     check(&mut terminal, "continue\r", "=> 6\ndzyga 3>");
     close(terminal);

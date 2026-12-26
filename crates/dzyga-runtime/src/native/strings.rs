@@ -10,6 +10,7 @@ use std::ptr::null_mut;
 use std::sync::Arc;
 
 use super::{Site, numbers, output, panic, range};
+use crate::error_kind::ErrorKind;
 use crate::heap::{Heap, Object, Shape};
 use crate::strings::{at, chars, index, pad, quoted, repeat, size, slice, split, strip};
 use crate::strings::{parse_float, parse_int};
@@ -140,8 +141,8 @@ unsafe fn open<'a>(heap: *mut Heap) -> &'a mut Heap {
     }
 }
 
-fn check<T>(site: &Site, result: Result<T, String>) -> T {
-    result.unwrap_or_else(|reason| panic(site, &reason))
+fn check<T>(site: &Site, kind: ErrorKind, result: Result<T, String>) -> T {
+    result.unwrap_or_else(|reason| panic(site, kind, &reason))
 }
 
 // The rules are the same for all the functions below: `heap` is the heap of the program, strings
@@ -359,7 +360,10 @@ pub unsafe extern "C" fn dzyga_string_pad(
     // SAFETY: the caller promises this.
     unsafe {
         let fill = if fill.is_null() { " " } else { get(fill) };
-        new(open(heap), &check(site, pad(get(text), name, width, fill)))
+        new(
+            open(heap),
+            &check(site, ErrorKind::Call, pad(get(text), name, width, fill)),
+        )
     }
 }
 
@@ -375,7 +379,12 @@ pub unsafe extern "C" fn dzyga_string_repeat(
     count: i64,
 ) -> *mut Head {
     // SAFETY: the caller promises this.
-    unsafe { new(open(heap), &check(site, repeat(get(text), count))) }
+    unsafe {
+        new(
+            open(heap),
+            &check(site, ErrorKind::Call, repeat(get(text), count)),
+        )
+    }
 }
 
 /// `text[index]`
@@ -390,7 +399,12 @@ pub unsafe extern "C" fn dzyga_string_at(
     index: i64,
 ) -> *mut Head {
     // SAFETY: the caller promises this.
-    unsafe { new(open(heap), check(site, at(get(text), index))) }
+    unsafe {
+        new(
+            open(heap),
+            check(site, ErrorKind::Index, at(get(text), index)),
+        )
+    }
 }
 
 /// `text[start..end]`
@@ -408,7 +422,12 @@ pub unsafe extern "C" fn dzyga_string_slice(
 ) -> *mut Head {
     let part = range(start, end, kind);
     // SAFETY: the caller promises this.
-    unsafe { new(open(heap), check(site, slice(get(text), &part))) }
+    unsafe {
+        new(
+            open(heap),
+            check(site, ErrorKind::Index, slice(get(text), &part)),
+        )
+    }
 }
 
 /// # Safety

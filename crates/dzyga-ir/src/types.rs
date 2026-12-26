@@ -790,6 +790,7 @@ impl Known<'_> {
             InstrKind::Symbol(_) => Ty::Symbol,
             InstrKind::Range { .. } => Ty::Range,
             InstrKind::Panic(_)
+            | InstrKind::Wrong(..)
             | InstrKind::NoBranch { .. }
             | InstrKind::Unexpected { .. }
             | InstrKind::Broken(_) => Ty::Never,

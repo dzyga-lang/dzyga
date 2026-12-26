@@ -145,7 +145,7 @@ fn symbols_through_a_dot() {
     ] {
         shows(&format!("{ORDER}{code}"), expected);
     }
-    let missing = "`enum Status` has no variant `okk`";
+    let missing = "TypeError: `enum Status` has no variant `okk`";
     for code in [
         "order.mark(:okk)",
         "order.status = :okk",
@@ -187,26 +187,26 @@ puts waiting == nil, Payment.failed(\"a\") == :pending",
 enum E\n  a(v : A)\nend\nputs E.a(A.new(n: 1)) == E.a(A.new(n: 1)), E.a(A.new(n: 1)) == E.a(A.new(n: 2))",
         "true\nfalse\n",
     );
-    let data = "variant `paid` has data, it cannot be compared with a symbol. \
+    let data = "TypeError: variant `paid` has data, it cannot be compared with a symbol. \
                 Check it with the branch `in :paid(_)`";
     for (code, message) in [
         ("Payment.paid(100) == :paid", data),
         ("waiting == :paid", data),
         (
             "waiting == :pendng",
-            "`enum Payment` has no variant `pendng`",
+            "TypeError: `enum Payment` has no variant `pendng`",
         ),
         (
             "waiting == Status.ok",
-            "`==` does not work with `Payment` and `Status`",
+            "TypeError: `==` does not work with `Payment` and `Status`",
         ),
         (
             "waiting == 5",
-            "`==` does not work with `Payment` and `Int`",
+            "TypeError: `==` does not work with `Payment` and `Int`",
         ),
         (
             "Status.ok < Status.error",
-            "`<` does not work with `Status` and `Status`",
+            "TypeError: `<` does not work with `Status` and `Status`",
         ),
     ] {
         panics(code, code, message);
@@ -220,17 +220,17 @@ fn data_is_closed() {
         (
             "payment.sum",
             "payment.sum",
-            "`Payment` has no method `sum`, get the data of a variant with an `in` branch",
+            "NoMethodError: `Payment` has no method `sum`, get the data of a variant with an `in` branch",
         ),
         (
             "payment.sum = 5",
             "payment.sum",
-            "`Payment` has no field `sum`: it is an `enum`, it cannot be changed",
+            "NoMethodError: `Payment` has no field `sum`: it is an `enum`, it cannot be changed",
         ),
         (
             "payment.sum.abs",
             "payment.sum",
-            "`Payment` has no method `sum`, get the data of a variant with an `in` branch",
+            "NoMethodError: `Payment` has no method `sum`, get the data of a variant with an `in` branch",
         ),
     ] {
         panics(&format!("{payment}{code}"), place, message);
@@ -253,7 +253,7 @@ case many\n  in :many(all) then all << 2\n  in :dot(_) then puts 0\nend\nputs it
 fn long_chain() {
     let chain = "t : Tree = :leaf\nu : Tree = :leaf\nfor _ in 1..100_000
   t = Tree.node(:leaf, t)\n  u = Tree.node(:leaf, u)\nend\n";
-    let deep = "variants nested too deep";
+    let deep = "RecursionError: variants nested too deep";
     shows(&format!("{chain}puts 1"), "1\n");
     panics(&format!("{chain}puts t"), "puts t", deep);
     panics(&format!("{chain}t == u"), "t == u", deep);
@@ -269,7 +269,7 @@ enum Owner\n  one(user : User)\n  card(card : Card)\nend\nu = User.new(name: \"A
         "BOSS = Owner.card(Card.new(user: u))",
         "BOSS = [Owner.one(u)]",
     ] {
-        let message = "constant `BOSS` cannot hold an object of class `User`";
+        let message = "TypeError: constant `BOSS` cannot hold an object of class `User`";
         check_panic(&format!("{owner}{code}"), code, message);
     }
     // One variant is in several places, but we visit it once.

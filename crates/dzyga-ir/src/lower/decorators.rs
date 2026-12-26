@@ -738,7 +738,8 @@ impl Builder<'_> {
             BlockArg::Value { value, span }
         });
         let signature = self.seen(&wrapped.name, &wrapped.signature);
-        self.f.call_place = Ty::Unknown;
+        // Only the place can tell `T` in `def none : Array(T) forall T`.
+        self.f.call_place = signature.result;
         let name = wrapped.name.clone();
         self.call_function(&name, &signature, object, &args, block.as_ref(), span)
     }

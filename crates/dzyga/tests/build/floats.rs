@@ -183,7 +183,7 @@ fn output_between_float_operations() {
                   puts b\nend\nshow(1.0, 1e200)";
     let (code, output, errors) = same("between", source);
     assert_eq!((code, &*output), (Some(1), "2.0\n"));
-    assert!(errors.starts_with("a.dzg:4:7: panic: "), "{errors}");
+    assert!(errors.starts_with("a.dzg:4:7: OverflowError: "), "{errors}");
 }
 
 #[test]
@@ -195,7 +195,10 @@ fn many_float_operations_in_a_row() {
     source += "  x * b\nend\nputs f(1.0, 2.0)\nputs f(1.0, 1e200)";
     let (code, _, errors) = same("many_floats", &source);
     assert_eq!(code, Some(1));
-    assert!(errors.starts_with("a.dzg:603:3: panic: "), "{errors}");
+    assert!(
+        errors.starts_with("a.dzg:603:3: OverflowError: "),
+        "{errors}"
+    );
 }
 
 /// Random programs with `Float`, the same ones every time.

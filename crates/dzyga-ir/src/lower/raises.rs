@@ -7,6 +7,7 @@ use dzyga_syntax::ast::{ClassKind, Def, Type, TypeKind};
 
 use super::classes::BUILTIN_TYPES;
 use super::flow::Key;
+use super::library::{ACTOR_ERRORS, CODE_ERRORS};
 use super::outside::is_silent;
 use super::rescue::Caught;
 use super::scopes::{Missing, Named, ScopeId, with_article};
@@ -17,9 +18,6 @@ use crate::{
     BinaryOp, BlockSource, ClassId, FuncId, FunctionType, InstrKind, Miss, Misses, Program,
     SpreadCall, Ty, VarId,
 };
-
-/// The names of the errors for `Miss::ALL`.
-const MISSES: [&str; 2] = ["ActorDown", "ActorTimeout"];
 
 /// An error that can leave some code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -156,19 +154,21 @@ impl Context {
     pub fn lambda_raises(&self, scope: ScopeId, raises: &[Type]) -> Vec<Option<ClassId>> {
         let raises = raises
             .iter()
-            .filter_map(|ty| self.raised_type(scope, ty).ok());
+            .filter_map(|ty| self.raised_type(scope, ty).ok())
+            .filter(|class| !class.is_some_and(|class| self.is_code_error(class)));
         error_list(raises.collect())
     }
 
     /// The errors after `raises` in the signature.
     pub fn declared(&self, scope: ScopeId, raises: &[Type]) -> Vec<Fault> {
         let raises = raises.iter().map(|ty| match self.raised_type(scope, ty) {
-            Ok(None) => Fault::Any,
-            Ok(Some(id)) => Fault::Only(id),
+            Ok(None) => Some(Fault::Any),
+            // Nobody has to name or catch an error in the code.
+            Ok(Some(id)) => (!self.is_code_error(id)).then_some(Fault::Only(id)),
             // It has been reported, there is no need to report everything that follows from it.
-            Err(_) => Fault::Unknown,
+            Err(_) => Some(Fault::Unknown),
         });
-        raises.collect()
+        raises.flatten().collect()
     }
 
     /// What calls of this function can raise by its first line.
@@ -260,12 +260,32 @@ impl Context {
 impl Context {
     /// The error of the language about a call of an actor without an answer, if there are actors.
     pub fn miss_class(&self, miss: Miss) -> Option<ClassId> {
-        self.known_library_class(MISSES[miss as usize])
+        self.known_library_class(miss.name())
     }
 
-    /// Whether this is `ActorDown` or `ActorTimeout` of the language.
+    /// Whether this is `ActorError` of the language or its heir.
     pub fn is_miss(&self, class: ClassId) -> bool {
-        self.miss_classes().contains(&Some(class))
+        // A program cannot have its own heirs.
+        let mut all = ACTOR_ERRORS.iter();
+        all.any(|name| self.known_library_class(name) == Some(class))
+    }
+
+    /// Whether this is an error in the code itself: `CodeError` of the language or its heir.
+    pub fn is_code_error(&self, class: ClassId) -> bool {
+        let parent = self.known_library_class(CODE_ERRORS[0]);
+        parent.is_some_and(|parent| self.is_heir(class, parent))
+    }
+
+    /// `CodeError` is the first one. Empty if the program cannot catch them.
+    pub fn code_errors(&self) -> Vec<ClassId> {
+        let all = CODE_ERRORS.iter();
+        all.filter_map(|name| self.known_library_class(name))
+            .collect()
+    }
+
+    /// The program can catch an error in the code without naming it.
+    pub fn want_code_errors(&self) {
+        self.library_class(CODE_ERRORS[0]);
     }
 
     pub fn miss_classes(&self) -> [Option<ClassId>; 2] {
@@ -275,23 +295,20 @@ impl Context {
     /// The program gets these errors even if it does not name them.
     pub fn want_misses(&self) {
         if self.classes.iter().any(|class| class.is_actor()) {
-            for name in MISSES {
-                self.library_class(name);
-            }
+            self.library_class(Miss::Down.name());
         }
     }
 
     /// Which errors about actors are among these. `None` is `Error`.
-    pub fn misses_in(&self, classes: impl IntoIterator<Item = Option<ClassId>>) -> Misses {
-        let classes: Vec<_> = classes.into_iter().collect();
+    pub fn misses_in(&self, classes: &[Option<ClassId>]) -> Misses {
         Misses::of(|miss| {
             let class = self.miss_class(miss);
-            class.is_some() && classes.iter().any(|one| one.is_none() || *one == class)
+            class.is_some_and(|class| self.expects(classes, Some(class)))
         })
     }
 
     pub fn def_misses(&self, scope: ScopeId, def: &Def) -> Misses {
-        self.misses_in(self.lambda_raises(scope, &def.raises))
+        self.misses_in(&self.lambda_raises(scope, &def.raises))
     }
 }
 
@@ -661,6 +678,11 @@ impl Builder<'_> {
             (None, None, Ty::Error(None)) => vec![Fault::Any],
             _ => vec![Fault::Unknown],
         };
+        let faults = faults.into_iter().filter(|fault| match fault {
+            Fault::Only(id) => !self.cx.is_code_error(*id),
+            _ => true,
+        });
+        let faults: Vec<Fault> = faults.collect();
         self.f.thrown.extend(faults.into_iter().map(|fault| Thrown {
             fault,
             span,
@@ -715,19 +737,17 @@ impl Builder<'_> {
                 Some(format!(
                     "`{name}` has already been caught above: `rescue {other}` catches it too"
                 ))
-            } else if id.is_none() && left.is_empty() {
-                Some(if above.classes.is_empty() {
-                    "there is nothing to catch: no error can come from this code".into()
-                } else {
-                    "there is nothing to catch: all errors have already been caught above".into()
-                })
+            } else if id.is_none_or(|id| self.cx.is_code_error(id) || self.cx.is_miss(id)) {
+                // Almost any line can raise an error in the code, and any call can wait for an
+                // actor.
+                None
             } else {
                 let fits = |one: &Thrown| match (one.fault, id) {
                     // `raises HttpError` can turn out to be its heir.
                     (Fault::Only(got), Some(id)) => {
                         self.cx.is_heir(got, id) || self.cx.is_heir(id, got)
                     }
-                    (Fault::Miss(miss), Some(id)) => Some(id) == misses[miss as usize],
+                    (Fault::Miss(_), Some(_)) => false,
                     _ => true,
                 };
                 (!left.iter().any(fits))
@@ -749,7 +769,9 @@ impl Builder<'_> {
             left.retain(|one| {
                 let fits = match one.fault {
                     Fault::Only(got) => self.cx.is_heir(got, id),
-                    Fault::Miss(miss) => Some(id) == misses[miss as usize],
+                    Fault::Miss(miss) => {
+                        misses[miss as usize].is_some_and(|class| self.cx.is_heir(class, id))
+                    }
                     _ => false,
                 };
                 if fits {
@@ -763,6 +785,7 @@ impl Builder<'_> {
                 };
                 !fits
             });
+            may_be &= !self.cx.is_code_error(id);
             if may_be && !found.iter().any(|one| one.fault == Fault::Only(id)) {
                 found.push(Thrown {
                     fault: Fault::Only(id),

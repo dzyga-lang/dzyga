@@ -5,6 +5,7 @@ use std::rc::Rc;
 use dzyga_ir::{ClassId, FieldId, Function, Known, Program, VarId};
 
 use crate::boundary;
+use crate::fault::Fault;
 use crate::json::{Building, Unfinished};
 use crate::renew;
 use crate::run::Called;
@@ -44,7 +45,7 @@ impl Maker<'_> {
         object: &Rc<Object>,
         seed: Option<&Rc<Object>>,
         given: &[(FieldId, VarId)],
-    ) -> Result<Vec<Option<Value>>, String> {
+    ) -> Result<Vec<Option<Value>>, Fault> {
         let count = self.program.classes[object.class].fields.len();
         let values = (0..count).map(|field| seed?.value(field));
         let mut values: Vec<Option<Value>> = values.collect();
@@ -59,7 +60,7 @@ impl Maker<'_> {
     }
 
     /// Ordinary code will give this value to the field, and it checks nothing at run time.
-    fn check(&self, object: &Rc<Object>, field: FieldId, value: &Value) -> Result<(), String> {
+    fn check(&self, object: &Rc<Object>, field: FieldId, value: &Value) -> Result<(), Fault> {
         let class = &self.program.classes[object.class];
         match class.setter(&class.fields[field].name) {
             None => boundary::check_field(self.program, object, field, value),
@@ -76,7 +77,7 @@ impl Maker<'_> {
         class: ClassId,
         from: Option<VarId>,
         given: &[(FieldId, VarId)],
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Fault> {
         let (object, from) = self.object(class, from);
         let values = self.values(&object, from, given)?;
         for (field, value) in values.into_iter().enumerate() {
@@ -92,7 +93,7 @@ impl Maker<'_> {
         &self,
         class: ClassId,
         given: &[(FieldId, VarId)],
-    ) -> Result<(Rc<Object>, Vec<Option<Value>>), String> {
+    ) -> Result<(Rc<Object>, Vec<Option<Value>>), Fault> {
         let (object, _) = self.object(class, None);
         let values = self.values(&object, None, given)?;
         Ok((object, values))
@@ -104,7 +105,7 @@ impl Maker<'_> {
         class: ClassId,
         seed: VarId,
         given: &[(FieldId, VarId)],
-    ) -> Result<Called, String> {
+    ) -> Result<Called, Fault> {
         let (object, seed) = self.object(class, Some(seed));
         let values = self.values(&object, seed, given)?;
         Building::object(Unfinished::in_new(self.program, object, values)).start(self.program)

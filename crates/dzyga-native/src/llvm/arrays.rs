@@ -15,6 +15,7 @@ use dzyga_ir::{
     BinaryOp, Borrow, ClassId, End, FieldId, FuncId, Function, Instr, InstrKind, Ty, Use, VarId,
 };
 use dzyga_runtime::PUSH_IN_WALK;
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::Span;
 
 use super::heap::{bytes, zero};
@@ -659,7 +660,9 @@ impl Code<'_, '_> {
         let item = self.item_ty(array);
         let walks = self.get(&header, WALKS);
         let walked = self.value(&format!("icmp ne i64 {walks}, 0"));
-        let reason = self.module.text(PUSH_IN_WALK);
+        let reason = self
+            .module
+            .text(&ErrorKind::ChangedWhileRead.title(PUSH_IN_WALK));
         self.panic_if(&walked, "dzyga_panic_ready", &reason, span);
 
         let size = self.get(&header, SIZE);

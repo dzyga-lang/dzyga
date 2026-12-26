@@ -72,7 +72,7 @@ fn assert_raises_from_another_start() {
 fn stops_from_another_start() {
     check_stop(
         "def f(x : Int) : Int\n  1 / x\nend\nputs f(0)",
-        "a.dzg:2:3: panic: division by zero\n  1 / x\n  ^^^^^",
+        "a.dzg:2:3: ZeroDivisionError: division by zero\n  1 / x\n  ^^^^^",
     );
     check_stop(
         "error Lost\n  message : String = \"no\"\nend\ndef f raises Lost\n  raise Lost\nend\ntry f",

@@ -58,7 +58,7 @@ fn constant_read_before_assignment() {
     check_panic(
         "def max : Int\n  MAX\nend\nputs max\nMAX = 5",
         "MAX",
-        "constant `MAX` has no value yet",
+        "NoValueError: constant `MAX` has no value yet",
     );
 }
 
@@ -189,7 +189,11 @@ fn unless() {
         "def ready? : Bool\n  puts \"asked\"\n  true\nend\nunless ready?\n  puts 1\nelse\n  puts 2\nend",
         "asked\n2\n",
     );
-    check_panic("puts 1 unless 1 / 0 > 1", "1 / 0", "division by zero");
+    check_panic(
+        "puts 1 unless 1 / 0 > 1",
+        "1 / 0",
+        "ZeroDivisionError: division by zero",
+    );
 }
 
 #[test]
@@ -259,14 +263,14 @@ fn range_bound_of_wrong_type() {
     check_panic(
         "for n in 1..2.5\nend",
         "2.5",
-        "the bound of a range is `Float`, expected `Int`",
+        "TypeError: the bound of a range is `Float`, expected `Int`",
     );
 }
 
 #[test]
 fn endless_recursion() {
     let source = "def f : Int\n  1 + f\nend\nputs f";
-    check_panic(source, "f", "recursion is too deep");
+    check_panic(source, "f", "RecursionError: recursion is too deep");
 }
 
 #[test]
@@ -288,7 +292,7 @@ fn program_stops_itself() {
     let source = "n = -1\nputs \"a\"\npanic \"bad number #{n}\" if n < 0\nputs \"b\"";
     let (out, panic) = execute(source);
     assert_eq!(out, "a\n");
-    let message = "panic: bad number -1".to_string();
+    let message = "PanicError: bad number -1".to_string();
     assert_eq!(panic, Some(("panic \"bad number #{n}\"", message)));
 }
 
@@ -329,7 +333,8 @@ fn for_over_a_range_from_an_expression() {
 
 #[test]
 fn two_names_for_a_range() {
-    let message = "a range gives one number at a time, the second name in `for` is extra";
+    let message =
+        "TypeError: a range gives one number at a time, the second name in `for` is extra";
     check_panic("r = 1..3\nfor a, b in r\nend", "r", message);
     check_panic("for a, b in 1..3\nend", "1..3", message);
 }

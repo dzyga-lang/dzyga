@@ -457,10 +457,16 @@ fn value_of_an_unknown_type() {
         fs::write(folder.join("app/main.dzg"), text).unwrap();
         let (out, errors, code) = run(&folder, &["run", "app/main.dzg"]);
         assert_eq!((&*out, code), ("", 1), "{errors}");
-        let start = format!("app/main.dzg:{place}: panic: {name} is an `internal` method");
+        let start = format!("app/main.dzg:{place}: NoMethodError: {name} is an `internal` method");
         assert!(errors.starts_with(&start), "{errors}");
         assert!(errors.contains("`http`"), "{errors}");
     }
+}
+
+#[test]
+fn rescue_of_a_closed_call() {
+    let main = "# dynamic\nbegin\n  Http.client.drop\nrescue e : NoMethodError\n  puts 1\nend\n";
+    check_app("rescue", main, "1\n");
 }
 
 /// Only the name of the class is closed.

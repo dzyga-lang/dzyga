@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use dzyga_ir::{ContractKind, FuncId, InstrKind, Program, contracts};
+use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::Span;
 
 use super::Code;
@@ -33,12 +34,15 @@ impl Code<'_, '_> {
         let blames = from.and_then(|from| from.blames);
         let module = &mut self.module;
         let reason = contracts::broken(module.program, func, span, module.sources);
-        let reason = module.text(&reason);
-        let site = match kind {
-            ContractKind::Requires if let Some(call) = blames => module.site(call),
-            ContractKind::Requires => "ptr %site".into(),
-            _ => module.site(span),
+        let (error, site) = match kind {
+            ContractKind::Requires if let Some(call) = blames => {
+                (ErrorKind::Requires, module.site(call))
+            }
+            ContractKind::Requires => (ErrorKind::Requires, "ptr %site".into()),
+            ContractKind::Ensures => (ErrorKind::Ensures, module.site(span)),
+            ContractKind::Invariant => (ErrorKind::Invariant, module.site(span)),
         };
+        let reason = module.text(&error.title(&reason));
         self.line(&format!("call void @dzyga_panic_ready({site}, {reason})"));
     }
 }

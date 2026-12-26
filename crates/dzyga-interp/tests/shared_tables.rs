@@ -55,7 +55,8 @@ fn check_stops(source: &str, output: &str, words: &[&str]) {
     let (out, stop) = execute(source);
     let (_, message) = stop.unwrap_or_else(|| panic!("{source}\n{out}"));
     assert_eq!(out, output, "{source}\n{message}");
-    assert!(message.starts_with("panic: "), "{message}");
+    let name = message.split(": ").next().unwrap();
+    assert!(name.ends_with("Error") || name == "ActorDown", "{message}");
     for word in words {
         assert!(message.contains(word), "{message}");
     }
