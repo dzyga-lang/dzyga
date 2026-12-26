@@ -192,6 +192,7 @@ fn runs_examples() {
         "numbers",
         "structs",
         "struct_of_one",
+        "type_names",
         "arrays",
         "generics",
         "type_arguments",

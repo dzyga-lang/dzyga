@@ -308,6 +308,7 @@ impl<'a> Docs<'a> {
             DeclaredKind::Field(field) if field.is_unnamed() => field.span,
             DeclaredKind::Field(field) => at_start(field.span),
             DeclaredKind::Variant(variant) => at_start(variant.span),
+            DeclaredKind::TypeName(one) => one.name_span,
             DeclaredKind::Const(expr) => match &expr.kind {
                 ExprKind::Assign { target, .. } => target.span,
                 ExprKind::Table(table) => table.name_span,
@@ -325,7 +326,11 @@ impl<'a> Docs<'a> {
     /// A type, a module or a constant with this name as the code inside `near` sees it.
     fn constant(&self, name: &str, near: &str) -> Vec<&Entry<'a>> {
         let is_constant = |entry: &&Entry| {
-            entry.is_type() || matches!(entry.declared.kind, DeclaredKind::Const(_))
+            entry.is_type()
+                || matches!(
+                    entry.declared.kind,
+                    DeclaredKind::Const(_) | DeclaredKind::TypeName(_)
+                )
         };
         for full in names_near(name, near) {
             let own: Vec<&Entry> = self.named(&full).filter(is_constant).collect();
@@ -401,9 +406,9 @@ impl<'a> Docs<'a> {
         }
         let (path, start) = word.path(back)?;
         let types = self.constant(&path, &around.path);
-        let ty = types.into_iter().find(|entry| entry.is_type())?;
+        let mut names = types.into_iter().map(|entry| &entry.declared.name);
         Some(Owner {
-            ty: ty.declared.name.clone(),
+            ty: names.find_map(|name| self.real_type(name))?,
             on_class: true,
             start,
         })

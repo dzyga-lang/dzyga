@@ -792,3 +792,16 @@ fn struct_of_one_value() {
         &["`OrderId` cannot be passed to Rust"],
     );
 }
+
+#[test]
+fn second_name_of_a_type() {
+    let code = "type Num = Int\nmodule Own\n  type Nums = Array(Num)\n  \
+                rust def add(a : Num) : Num\n  rust def all(a : Nums) : Nums\nend\n\
+                puts Own.add(1), Own.all([2])\n";
+    let lib =
+        "pub fn add(a: i64) -> i64 { a + 1 }\npub fn all(a: &[i64]) -> Vec<i64> { a.to_vec() }\n";
+    let folder = own("type_names", code, lib);
+    let out = command(&folder, &["run", "a.dzg"]).output().unwrap();
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "2\n[2]\n", "{errors}");
+}

@@ -107,7 +107,7 @@ pub enum ExprKind {
         /// `Local`, `Name`, `Const`, `Index` or `Call` without arguments.
         /// `Name` is a new variable or a field of the own class. `Chain` never appears here.
         target: Box<Expr>,
-        ty: Option<Type>,
+        ty: Option<Box<Type>>,
         /// `Assign`, `PlusAssign` and others.
         op: Op,
         value: Box<Expr>,
@@ -184,6 +184,8 @@ pub enum ExprKind {
     Matcher(Box<Matcher>),
     /// `shared Sessions : Table(String, User)`, only allowed directly in a file or a module.
     Table(Box<SharedTable>),
+    /// `type Rows = Hash(String, Array(Row))`, directly in a file, a module or a type.
+    TypeName(Box<TypeName>),
     /// `supervisor Root ... end`, only allowed directly in a file.
     Supervisor(Box<Supervisor>),
     Timer(Box<Timer>),
@@ -764,6 +766,16 @@ pub struct VariantData {
     pub ty: Type,
 }
 
+/// `type Pairs(T) = Array((T, T))`: a second name, not a new type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeName {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<TypeParam>,
+    /// The full type.
+    pub ty: Type,
+}
+
 /// `module Shop`
 #[derive(Clone, Debug, PartialEq)]
 pub struct Module {
@@ -1184,6 +1196,8 @@ pub enum Borrow {
 pub struct Type {
     pub kind: TypeKind,
     pub span: Span,
+    /// The name the code has here, if this type was put in place of `Rows` or `Pairs(Int)`.
+    pub named: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

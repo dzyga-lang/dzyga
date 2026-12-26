@@ -83,6 +83,14 @@ impl Context {
 
     /// The same if these names from `class Box(T)` and `forall T` are visible.
     pub fn written_with(&self, scope: ScopeId, ty: &Type, visible: &[ParamId]) -> Ty {
+        let known = self.written_as(scope, ty, visible);
+        if let Some(name) = &ty.named {
+            self.types.call(known, name);
+        }
+        known
+    }
+
+    fn written_as(&self, scope: ScopeId, ty: &Type, visible: &[ParamId]) -> Ty {
         if let Some(known) = types::written(ty) {
             // Inside a dynamic file nothing is checked anyway.
             let is_unknown = known == Ty::Dynamic && self.is_dynamic(ty.span);
@@ -254,12 +262,18 @@ impl Context {
             Ok(Named::Const(_)) => Some(format!("`{full}` is a constant, not a type")),
             Ok(Named::Table(_)) => Some(format!("`{full}` is a shared table, not a type")),
             Ok(Named::Root) => Some(format!("`{full}` is a supervisor, not a type")),
+            Ok(Named::TypeName(id)) => {
+                self.wrong_number(&full, self.type_names[id].text.params.len(), count)
+            }
             Err(Missing::Told | Missing::Parent(_)) => None,
             Err(Missing::Error(_)) if SIZED.contains(&full.as_str()) => {
                 Some(format!("not supported yet: type `{full}`"))
             }
             Err(Missing::Error(_)) if full == "Table" => Some(super::tables::NOT_A_TYPE.into()),
             Err(Missing::Error(message)) if path.len() > 1 => Some(message),
+            Err(Missing::Error(_)) if let Some(message) = self.no_param(&full, count) => {
+                Some(message)
+            }
             Err(Missing::Error(_)) if let Some(message) = self.hidden_param(scope, &full) => {
                 Some(message)
             }
@@ -829,8 +843,12 @@ impl Builder<'_> {
 
     pub fn unexpected(&mut self, what: &str, want: Ty, got: Ty, span: Span) {
         let advice = self.cx.advice(want, got);
-        let (want, got) = (self.cx.type_name(want), self.cx.type_name(got));
-        let message = format!("{what}expected `{want}`, but this is `{got}`{advice}");
+        let want = self
+            .cx
+            .types
+            .with_second_name(want, self.cx.type_name(want));
+        let got = self.cx.type_name(got);
+        let message = format!("{what}expected {want}, but this is `{got}`{advice}");
         self.type_error(span, message);
     }
 

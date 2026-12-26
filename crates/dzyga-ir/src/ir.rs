@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub use dzyga_syntax::ast::{Borrow, ClassKind, ContractKind, TimerWord};
 use dzyga_syntax::{Sources, Span, VALUE, bang_hint};
@@ -1229,6 +1230,8 @@ pub struct Types {
     params: RefCell<Vec<Rc<str>>>,
     /// Classes and enums with parameters.
     generic: RefCell<HashMap<Ty, Params>>,
+    /// `Rows` in `type Rows = Array(Int)`, only for errors. The first name stays.
+    second_names: RefCell<HashMap<Ty, Arc<str>>>,
 }
 
 impl Default for Types {
@@ -1242,6 +1245,7 @@ impl Default for Types {
             ])),
             params: RefCell::default(),
             generic: RefCell::default(),
+            second_names: RefCell::default(),
         }
     }
 }
@@ -1250,6 +1254,20 @@ impl Default for Types {
 const MAX_TYPE: usize = 1000;
 
 impl Types {
+    /// The code calls this type so.
+    pub fn call(&self, ty: Ty, name: &Arc<str>) {
+        let mut names = self.second_names.borrow_mut();
+        names.entry(ty).or_insert_with(|| name.clone());
+    }
+
+    /// The type for an error, `full` is its usual name.
+    pub fn with_second_name(&self, ty: Ty, full: String) -> String {
+        match self.second_names.borrow().get(&ty) {
+            Some(name) => format!("`{name}`, that is `{full}`"),
+            None => format!("`{full}`"),
+        }
+    }
+
     pub fn array(&self, item: Ty) -> Ty {
         self.make(Inner::One(item), Ty::Array)
     }

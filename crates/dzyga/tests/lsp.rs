@@ -1972,3 +1972,43 @@ end
     assert_eq!(editor.code(&path, "(id : §OrderId"), "struct OrderId(Int)");
     assert_eq!(editor.code(&path, "last.§value"), "Last.value : OrderId");
 }
+
+#[test]
+fn second_names_of_types() {
+    let text = "\
+type Rows = Hash(String, Int)
+module Shop
+  class User
+    name : String
+    def self.guest : User
+      User.new(name: \"guest\")
+    end
+  end
+  type Users = Array(User)
+end
+type Member = Shop::User
+def total(rows : Rows) : Int
+  rows.size
+end
+def all(users : Shop::Users) : Member
+  Member.guest
+end
+rows : Rows = {}
+puts total(rows), all([Member.new(name: \"a\")]).name
+";
+    let pairs = [
+        ("total(rows : §Rows", "1:5-9"),
+        ("Shop::§Users", "9:7-12"),
+        ("Array(§User)", "3:8-12"),
+        (") : §Member", "11:5-11"),
+        ("Member = Shop::§User", "3:8-12"),
+        ("[§Member.new", "11:5-11"),
+        ("Member.§guest", "5:13-18"),
+        (").§name", "4:4-8"),
+        ("rows : §Rows = {}", "1:5-9"),
+    ];
+    check_places("lsp_type_names", text, &pairs);
+    let (mut editor, path) = one("lsp_type_names_hover", text);
+    let shown = editor.code(&path, "total(rows : §Rows");
+    assert_eq!(shown, "type Rows = Hash(String, Int)");
+}

@@ -267,6 +267,11 @@ impl Context {
                 let Ok(named) = found else {
                     return Err(format!("there is no type `{path}`"));
                 };
+                if let Named::TypeName(_) = named {
+                    return Err(format!(
+                        "`{path}` is a second name of a type, write its own name after `extend`"
+                    ));
+                }
                 let ty = match named {
                     Named::Enum(_) => self.base_of(named),
                     Named::Class(id)

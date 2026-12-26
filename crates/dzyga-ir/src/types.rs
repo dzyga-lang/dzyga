@@ -1383,8 +1383,9 @@ impl Known<'_> {
 
     fn unfit(&self, want: Ty, got: Ty, value: VarId, what: &str) -> Problem {
         let advice = advice(self.classes, self.enums, self.types, want, got);
-        let (want, got) = (self.name(want), self.name(got));
-        let message = format!("{what}expected `{want}`, but this is `{got}`{advice}");
+        let want = self.types.with_second_name(want, self.name(want));
+        let got = self.name(got);
+        let message = format!("{what}expected {want}, but this is `{got}`{advice}");
         self.wrong_place(value, message)
     }
 

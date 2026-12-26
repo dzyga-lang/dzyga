@@ -604,6 +604,7 @@ impl Parser<'_> {
             | ExprKind::Factory(_)
             | ExprKind::Config(_)
             | ExprKind::Table(_)
+            | ExprKind::TypeName(_)
             | ExprKind::Supervisor(_)
             | ExprKind::Timer(_) => false,
             _ => true,

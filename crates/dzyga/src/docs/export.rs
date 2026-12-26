@@ -289,6 +289,7 @@ fn word(kind: DeclaredKind) -> &'static str {
         DeclaredKind::Variant(_) => "variant",
         DeclaredKind::Macro(_) => "macro",
         DeclaredKind::Const(_) => "constant",
+        DeclaredKind::TypeName(_) => "type",
     }
 }
 

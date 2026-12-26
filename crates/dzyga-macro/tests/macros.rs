@@ -750,3 +750,22 @@ fn struct_of_one_value() {
         "[OrderId(5)]\n4\n",
     );
 }
+
+#[test]
+fn second_names_of_types() {
+    let named = "macro named(name, item)\n  quote\n    type $name = Array($item)\n  end\nend\n";
+    check(
+        &with(named, "named Rows, Int\nx : Rows = [1]\nputs x"),
+        "[1]\n",
+    );
+    // `Rows` of the module, where the macro is written.
+    let shop = "module Shop\n  type Rows = Array(Int)\n  macro add\n    quote\n      \
+                def rows : Rows\n        [1]\n      end\n    end\n  end\nend\n\
+                type Rows = String\n";
+    check(
+        &with(shop, "Shop.add\nx : Array(Int) = rows\nputs x"),
+        "[1]\n",
+    );
+    let taking = "macro m(type)\n  quote\n    x : $type = [2]\n    puts x\n  end\nend\n";
+    check(&with(taking, "type Rows = Array(Int)\nm Rows"), "[2]\n");
+}
