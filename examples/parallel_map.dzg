@@ -16,7 +16,7 @@ def download_all(urls : Array(String)) : Array(String) raises NotFound
 end
 
 urls = ["/news", "/", "/about"]
-puts download_all!(urls)
+puts download_all(urls)
 
 # The first error stops everything.
 begin

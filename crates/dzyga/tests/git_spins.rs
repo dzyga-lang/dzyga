@@ -1540,7 +1540,7 @@ fn dynamic_spin_is_not_installed() {
     let except = "allow_dynamic false, except: [\"mocks\"]";
     world.save("app/Spinfile", &format!("{except}\n{spins}"));
     assert_eq!(world.run("app", &["install"]).2, 0);
-    world.save("app/main.dzg", "puts Mocks.version!\n");
+    world.save("app/main.dzg", "puts Mocks.version\n");
     world.runs("mocks");
 }
 

@@ -9,6 +9,7 @@ use dzyga_runtime::{
     PUSH_IN_WALK, ZERO_DIVISION, abs_overflow, float_overflow, int_out_of_range, int_overflow,
     neg_overflow, negative_shift, no_element, shift_overflow,
 };
+use dzyga_syntax::bang_hint;
 
 use crate::fault::Fault;
 use crate::range::Range;
@@ -248,12 +249,16 @@ pub fn methods(receiver: &Value) -> &'static [&'static str] {
             "empty?",
             "first",
             "last",
+            "first!",
+            "last!",
             "include?",
             "sum",
             "sort",
             "sort_in_place",
             "max",
             "min",
+            "max!",
+            "min!",
             "join",
         ],
         Value::Hash(_) => &["size", "empty?", "key?", "keys", "values", "delete"],
@@ -274,7 +279,7 @@ pub fn method(receiver: &Value, name: &str, args: &[Value]) -> Outcome {
         };
         return Err(Fault::new(
             ErrorKind::NoMethod,
-            format!("`{ty}` has no method `{name}`{hint}"),
+            format!("`{ty}` has no method `{name}`{hint}{}", bang_hint(name)),
         ));
     }
     if let Value::Str(text) = receiver {
@@ -356,6 +361,9 @@ fn array_method(array: &Rc<Array>, name: &str, args: &[Value]) -> Outcome {
         "empty?" => Ok(Value::Bool(items.is_empty())),
         "first" => edge(items.first()),
         "last" => edge(items.last()),
+        "first!" | "last!" if items.is_empty() => Err(Fault::no_elements(name)),
+        "first!" => edge(items.first()),
+        "last!" => edge(items.last()),
         "include?" => unreachable!("`include?` is run by `equal`"),
         "join" => unreachable!("`join` is run by `steps`"),
         "sum" => sum(Value::Int(0), &items),

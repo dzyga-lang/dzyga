@@ -7,7 +7,7 @@ use super::classes::is_operator;
 use super::enums::EnumInfo;
 use super::{Builder, Context, ParamInfo, Signature};
 use crate::generics::Table;
-use crate::{Bang, ClassId, Classes, ConstId, Enums, FunctionType, Params, Ty, Types};
+use crate::{ClassId, Classes, ConstId, Enums, FunctionType, Params, Ty, Types};
 
 /// The language calls these by itself, nobody expects an error from them. Their results have the
 /// usual types.
@@ -64,7 +64,6 @@ impl Signature {
             gives,
             forall: Params::default(),
             on: self.on,
-            bang: Bang::Raises { optional: true },
             block,
             block_name: self.block_name.clone(),
             is_dynamic: true,
@@ -105,7 +104,6 @@ impl Context {
                 for param in &mut method.params {
                     param.ty = Ty::Dynamic;
                 }
-                method.bang = seen.bang;
                 method.result = seen.gives;
                 method.forall = seen.forall;
             }

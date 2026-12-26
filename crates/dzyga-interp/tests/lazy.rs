@@ -99,10 +99,17 @@ end
 orders = [Order.new(n: 1), Order.new(n: 2)]
 ";
     check(&format!("{class}puts orders.map(&:total)"), "[2, 4]\n");
+    let bag = "class Bag\n  lazy items : Array(Int) = []\nend\nbag = Bag.new\nbag.items.first!";
+    check_panic(
+        bag,
+        "bag.items.first!",
+        "EmptyError: `first!` needs at least one element, and there are none",
+    );
     check_panic(
         &format!("{class}orders[0].city!"),
         "orders[0].city!",
-        "PanicError: `city!` got `nil` instead of a value",
+        "NoMethodError: `Order` has no method `city!`, `!` does not come by itself: write \
+         `city ?? panic(\"...\")`, and an error from `raises` goes further without it",
     );
 }
 
@@ -556,13 +563,11 @@ finally
   puts last.depth
   middle = node
   for _ in 1..15_000
-    middle = middle.tail!
+    middle = middle.tail ?? node
   end
   puts middle.depth
-  puts node.tail!.tail
 end"
     );
-    let source = source.replace("  puts node.tail!.tail\n", "");
     let (out, panic) = execute(&source);
     assert_eq!(out, "1\n5001\n");
     assert_eq!(panic.unwrap().1, "RecursionError: recursion is too deep");

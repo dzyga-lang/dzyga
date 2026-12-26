@@ -135,7 +135,6 @@ impl Parser<'_> {
     /// is where the call is.
     pub(super) fn origin(&self, at: usize, name: &str) -> Option<Origin> {
         let origin = *self.macros.origins.as_ref()?.get(&at)?;
-        let name = name.strip_suffix('!').unwrap_or(name);
         let is_made = self.macros.made.contains(&(origin.call, name.to_string()));
         (!is_made).then_some(origin)
     }
@@ -267,8 +266,7 @@ impl Parser<'_> {
     }
 
     /// Whether the bare name means the same function here.
-    fn sees_function(&self, written: &str, path: &[String]) -> bool {
-        let name = written.strip_suffix('!').unwrap_or(written);
+    fn sees_function(&self, name: &str, path: &[String]) -> bool {
         let Some(names) = self.names() else {
             return true;
         };
@@ -281,8 +279,7 @@ impl Parser<'_> {
     }
 
     /// Whether something here is called like a built-in function.
-    fn hides(&self, written: &str) -> bool {
-        let name = written.strip_suffix('!').unwrap_or(written);
+    fn hides(&self, name: &str) -> bool {
         let Some(names) = self.names() else {
             return false;
         };
@@ -478,8 +475,7 @@ impl Parser<'_> {
             }
             return Ok(Some(*id));
         }
-        let plain = name.strip_suffix('!').unwrap_or(name);
-        if !body.functions.contains_key(plain)
+        if !body.functions.contains_key(name)
             && let Macros::Known(known) = self.macros.known
         {
             let mut mixins = known.types.iter();
@@ -501,7 +497,7 @@ impl Parser<'_> {
             && has_block
             && !body.macros.is_empty()
             && !body.has_calls
-            && !body.functions.contains_key(plain)
+            && !body.functions.contains_key(name)
         {
             let known = body.macros.iter();
             let known = known.filter(|(_, id)| !names.is_closed(**id, self.macros.spin));

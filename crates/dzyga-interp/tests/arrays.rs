@@ -637,7 +637,7 @@ fn wrong_join() {
     }
     let message = execute("[1].join!").1.unwrap().1;
     assert!(
-        message.contains("join") && message.contains("changes nothing"),
+        message.contains("`join!`") && message.contains("NoMethodError"),
         "{message}"
     );
 }

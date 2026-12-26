@@ -2,7 +2,7 @@
 //! parameters. The interpreter looks the same up at run time, here it is known before the run.
 
 use dzyga_syntax::ast::ClassKind;
-use dzyga_syntax::is_hidden;
+use dzyga_syntax::{bang_hint, is_hidden};
 
 use crate::ir::inherits;
 use crate::names::{ON_START, is_hook, similar};
@@ -104,9 +104,15 @@ impl Class {
         let fields = fields.filter(|field| sees(field.access == Access::Private, field.owner));
         let names = methods.map(|method| &*method.name);
         let names = names.chain(fields.map(|field| &*field.name));
+        if let Some(plain) = name.strip_suffix('!')
+            && names.clone().any(|known| known == plain)
+        {
+            return bang_hint(name);
+        }
         let names = names.filter(|name| name.starts_with(|c: char| c.is_alphabetic() || c == '_'));
-        similar(name, names.filter(|name| !name.ends_with('=')))
-            .map_or(String::new(), |name| format!(", maybe you meant `{name}`"))
+        similar(name, names.filter(|name| !name.ends_with('='))).map_or(bang_hint(name), |name| {
+            format!(", maybe you meant `{name}`")
+        })
     }
 
     /// `x.name = value`: the setter or the field.

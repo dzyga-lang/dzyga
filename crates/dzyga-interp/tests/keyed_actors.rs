@@ -312,8 +312,8 @@ fn end_of_the_program() {
 fn owned_actors() {
     let source = "actor Part\n  def go : Int\n    1\n  end\n  def on_stop\n    puts \"part\"\n  end\nend\n\
                   actor A\n  key id : Int\n  idle_stop 5.seconds\n  part : Part? = nil\n  def \
-                  on_start\n    self.part = Part.spawn\n  end\n  def give : Part\n    part!\n  end\n  \
-                  def on_stop\n    puts \"a #{part!.go}\"\n  end\nend\np = A.at(1).give\nputs \
+                  on_start\n    self.part = Part.spawn\n  end\n  def give : Part\n    part ?? panic(\"none\")\n  end\n  \
+                  def on_stop\n    puts \"a #{part?.go}\"\n  end\nend\np = A.at(1).give\nputs \
                   \"wait 5\"\nA.at(2)\nputs (p.go rescue -1)\n";
     check_source(source, &["a 1", "part", "-1", "a 1", "part"]);
 }

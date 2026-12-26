@@ -7,14 +7,12 @@ use dzyga_syntax::{is_hidden, plain_name};
 
 use super::library::DURATION;
 use super::scopes::ScopeId;
-use super::{Builder, Context, split_bang};
+use super::{Builder, Context};
 use crate::names::EVENTS;
-use crate::{Bang, InstrKind, TimerSource, Ty, VarId};
+use crate::{InstrKind, TimerSource, Ty, VarId};
 
 pub const NOT_A_VALUE: &str =
     "`Events` is not a value, call its method: `Events.publish(RateChanged.new(rate: 42))`";
-
-const PUBLISH: &str = "Events.publish";
 
 const FORM: &str = "`Events.publish` takes one event: `Events.publish(RateChanged.new(rate: 42))`";
 
@@ -94,18 +92,15 @@ impl Builder<'_> {
 
     pub fn events(
         &mut self,
-        written: &str,
+        name: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        let (name, bang) = split_bang(written);
         let problem = if name != "publish" {
             Some(format!(
                 "`Events` has no method `{name}`, there is only `Events.publish(...)`"
             ))
-        } else if bang && let Err(message) = Bang::Useless.check(PUBLISH) {
-            Some(message)
         } else if block.is_some() {
             Some("`Events.publish` does not take a block".into())
         } else {

@@ -427,7 +427,6 @@ fn wrong_build() {
         ("build(Int)", "Int", "Int"),
         ("build(*[1])", "*[1]", "`*`"),
         ("build(User) { 5 }", "{ 5 }", "block"),
-        ("build!(User)", "build!(User)", "changes nothing"),
         ("build_list(User)", "build_list(User)", "number"),
         ("build_list(User, \"a\")", "\"a\"", "expected `Int`"),
         ("sequence { |n| n }", "sequence", "whole value"),
@@ -470,7 +469,12 @@ fn errors_in_values() {
     };
     check_error(&source("load()"), "load()", &["`Bad`", "factory"]);
     check(&source("(load() rescue 5)"), &["5\n"]);
-    check_failed(&source("load!()"), "", "load!()", &["Bad"]);
+    check_failed(
+        &source("(load() rescue panic(\"Bad\"))"),
+        "",
+        "panic(\"Bad\")",
+        &["Bad"],
+    );
 }
 
 /// Each number is taken by the place where `build` works.
@@ -628,8 +632,8 @@ fn dynamic_files() {
     // Any code of a class from a dynamic file can raise an error.
     let class = &["# dynamic\n", class].concat();
     let factory = "factory A do\n  n = 5\nend\n";
-    let tests = "test \"a\" do\n  puts build(A).n, build!(A).n\n  \
-                 puts build_list!(A, 2).size\nend\n";
+    let tests = "test \"a\" do\n  puts build(A).n, build(A).n\n  \
+                 puts build_list(A, 2).size\nend\n";
     let files = [("a.dzg", &**class), ("f.dzg", factory), ("t.dzg", tests)];
     check_files(&files, &["5\n5\n2\n"]);
 }

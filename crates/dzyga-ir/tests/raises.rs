@@ -123,10 +123,9 @@ fn call_that_can_raise() {
     let words = &["`load` can raise `NotFound`, `Invalid`"];
     wrong_in_function("", "load(1)", "load(1)", words);
     wrong_in_function("", "puts any(1)", "any(1)", &["`raises Error`"]);
-    for code in ["x = find(1) rescue \"guest\"", "find!(1)"] {
-        right(code);
-        right(&in_function(code));
-    }
+    let code = "x = find(1) rescue \"guest\"";
+    right(code);
+    right(&in_function(code));
 }
 
 #[test]
@@ -134,9 +133,6 @@ fn argument_that_can_raise() {
     wrong_in_function("", "show(find(1))", "find(1)", &["`find`"]);
     wrong_in_function("", "show(find(1))", "find(1)", &["`find`"]);
     wrong_in_function("", "puts \"#{find(1)}\"", "find(1)", &["`find`"]);
-    // The `!` is about the call, not about the argument.
-    let code = "find!(find_number(1))";
-    wrong_in_function("", code, "find_number(1)", &["`find_number`"]);
 }
 
 #[test]
@@ -224,7 +220,6 @@ fn error_is_not_declared() {
     wrong(&code("", "any(id)"), "any(id)", words);
     wrong(&code(" raises NotFound", "any(id)"), "any(id)", words);
     right(&code("", "x = find(id) rescue \"a\""));
-    right(&code("", "find!(id)"));
     let method = "class A\n  def go(id : Int)\n    find(id)\n  end\nend";
     wrong(method, "find(id)", &["`go`", "`raises NotFound`"]);
 }
@@ -331,10 +326,6 @@ fn nothing_to_catch() {
     wrong(&code("find(1)", "Timeout"), "rescue Timeout", words);
     wrong(&code("find(1)", "NotFound, Timeout"), "Timeout", words);
     right(&code("find(1)", "NotFound"));
-    // After `!` it is another error.
-    right(&code("find!(1)", "PanicError"));
-    let words = &["nothing to catch"];
-    wrong(&code("find!(1)", "NotFound"), "rescue NotFound", words);
 }
 
 #[test]
@@ -392,7 +383,6 @@ fn rescue_in_one_line() {
     right("left = find(10) rescue \"a\"");
     right("left = find(10) rescue \"a\"");
     right("add(1, 2) rescue 0");
-    right("x = find!(1) rescue \"\"");
     // The right part can raise too.
     let code = "def f : String\n  find(1) rescue find(2)\nend";
     wrong(code, "find(2)", &["`raises NotFound`"]);

@@ -653,10 +653,10 @@ fn invariant_after_json() {
   balance : Int
   invariant balance >= 0
 end
-puts JSON.parse!(\"{\\\"balance\\\": 5}\", Account).balance
+puts JSON.parse(\"{\\\"balance\\\": 5}\", Account).balance
 text = \"{\\\"balance\\\": -5}\"
 ";
-    let code = "JSON.parse!(text, Account)";
+    let code = "JSON.parse(text, Account)";
     let words = ["`invariant balance >= 0`"];
     check_stops(&after(source, code), "5\n", code, &words);
 }

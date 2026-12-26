@@ -12,10 +12,10 @@ module Spelling
     word : String, known : Array(String), limit : Int = 2
   ) : Array((String, Int)) raises RustError
 
-  def suggest(word : String, limit : Int = 2) : Array(String)
+  def suggest(word : String, limit : Int = 2) : Array(String) raises RustError
     requires limit >= 0
     found : Array(String) = []
-    for (known, _) in closest!(word, KNOWN, limit)
+    for (known, _) in closest(word, KNOWN, limit)
       found << known
     end
     found

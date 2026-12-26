@@ -425,14 +425,9 @@ impl<'a> Docs<'a> {
         if methods.is_empty() { found } else { methods }
     }
 
-    /// Members of the type, or of the closest parent or mixin that has them. `create!` calls
-    /// `create`.
+    /// Members of the type, or of the closest parent or mixin that has them.
     fn members(&self, ty: &str, name: &str, on_class: bool) -> Vec<&Entry<'a>> {
-        let found = self.own_members(ty, name, on_class, false, &mut HashSet::new());
-        match name.strip_suffix('!') {
-            Some(name) if found.is_empty() => self.members(ty, name, on_class),
-            _ => found,
-        }
+        self.own_members(ty, name, on_class, false, &mut HashSet::new())
     }
 
     fn own_members(
@@ -544,9 +539,7 @@ impl<'a> Docs<'a> {
                 (!found.is_empty()).then_some(found)
             })
         };
-        own(name)
-            .or_else(|| own(name.strip_suffix('!')?))
-            .unwrap_or_default()
+        own(name).unwrap_or_default()
     }
 
     /// `ty` is the type of the value in the code.

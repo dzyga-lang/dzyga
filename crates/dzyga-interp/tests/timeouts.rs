@@ -466,7 +466,7 @@ puts one.within(99.seconds).find";
 #[test]
 fn owner_has_fallen() {
     let code = "actor Owner\n  calc : Calc? = nil\n  def open : Calc\n    self.calc = Calc.spawn\n    \
-                calc!\n  end\n  def fail : Int\n    1 / 0\n  end\nend\nowner = Owner.spawn\n\
+                calc ?? panic(\"none\")\n  end\n  def fail : Int\n    1 / 0\n  end\nend\nowner = Owner.spawn\n\
                 one = owner.open\none.spin rescue 0\nowner.fail rescue 0\nbegin\n  one.count\n\
                 rescue e : ActorDown\n  puts e.message\nend\none.count";
     let words = &["Calc has stopped"];
@@ -477,7 +477,7 @@ fn owner_has_fallen() {
 #[test]
 fn owner_falls_while_it_is_put_aside() {
     let code = "actor Owner\n  calc : Calc? = nil\n  n : Int = 5\n  def open : Calc\n    \
-                self.n = 6\n    self.calc = Calc.spawn\n    calc!\n  end\n  def spin : Int\n    \
+                self.n = 6\n    self.calc = Calc.spawn\n    calc ?? panic(\"none\")\n  end\n  def spin : Int\n    \
                 loop do\n    end\n    1\n  end\n  def n : Int\n    n\n  end\nend\n\
                 owner = Owner.spawn\none = owner.open\nowner.within(1.seconds).spin rescue 0\n\
                 (1..4).each { |i| one.div(0) rescue 0 }\nputs owner.n";
@@ -506,7 +506,7 @@ fn spawn_inside() {
     let code = "actor Slow\n  def on_start\n    gets rescue nil\n  end\n  def n : Int\n    5\n  end\nend\n\
                 actor Maker\n  slow : Slow? = nil\n  def make : Int\n    self.slow = Slow.spawn\n    \
                 puts \"made\"\n    1\n  end\n  def slow : Slow?\n    slow\n  end\nend\n\
-                maker = Maker.spawn\nputs (maker.make rescue -1)\nputs maker.slow!.n";
+                maker = Maker.spawn\nputs (maker.make rescue -1)\nputs maker.slow?.n";
     check(code, "6", "-1\nmade\n5\n");
 }
 

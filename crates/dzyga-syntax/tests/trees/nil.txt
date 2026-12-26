@@ -26,4 +26,4 @@ puts(($speed ?? <"slow">))
 empty : Array(Int) = []
 puts(($empty.first() ?? 0))
 puts([3, 4].first!())
-puts(find!(2).name())
+puts((find(2) ?? panic(<"there is no user 2">)).name())

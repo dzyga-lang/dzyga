@@ -11,8 +11,8 @@ use dzyga_syntax::ast::{Class, ClassKind, Method};
 use super::inherit::{field_name, show_signature, show_type};
 use super::{ClassInfo, FieldInfo, Hidden, MethodInfo, OwnParts, lower_class};
 use crate::lower::scopes::Missing;
-use crate::lower::{Builder, Context, Function, Signature};
-use crate::{Access, Bang, ClassId, FuncId, Library};
+use crate::lower::{Builder, Context, Function};
+use crate::{Access, ClassId, FuncId, Library};
 
 /// The copy of a mixin for one type.
 pub struct Link {
@@ -477,7 +477,6 @@ impl Context {
                 self.error(link.place, message);
             }
             drop(info);
-            self.raise_like(id, link, name);
             return true;
         }
         let base = field_name(name);
@@ -521,22 +520,6 @@ impl Context {
             return true;
         }
         matches!(name, "to_s" | "hash")
-    }
-
-    /// `shape.find!` works for any type with the mixin, even if its own method raises nothing.
-    fn raise_like(&mut self, id: ClassId, link: &Link, name: &str) {
-        let need = self.classes[link.mixin].method(name);
-        let Some(bang @ Bang::Raises { .. }) = need.map(|need| need.signature.bang) else {
-            return;
-        };
-        let info = self.class_mut(id);
-        let mut methods = info.methods.iter_mut();
-        let method = methods.find(|method| *method.name == *name);
-        let method = method.expect("the method has just been found");
-        method.signature = Rc::new(Signature {
-            bang,
-            ..(*method.signature).clone()
-        });
     }
 
     /// The `abstract def` that the code of a mixin calls when nothing above has such a method. The

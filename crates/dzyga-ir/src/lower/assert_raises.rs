@@ -8,7 +8,7 @@ use super::flow::place_of;
 use super::rescue::Caught;
 use super::scopes::path_names;
 use super::{Builder, Context, Loop};
-use crate::{Bang, ClassId, End, InstrKind, Ty, VarId};
+use crate::{ClassId, End, InstrKind, Ty, VarId};
 
 const NAME: &str = "assert_raises";
 
@@ -35,16 +35,7 @@ impl Builder<'_> {
     }
 
     /// The result is the caught error.
-    pub fn assert_raises(
-        &mut self,
-        bang: bool,
-        args: &[Arg],
-        block: Option<&BlockArg>,
-        span: Span,
-    ) -> VarId {
-        if bang && let Err(message) = Bang::Useless.check(NAME) {
-            self.cx.error(span, message);
-        }
+    pub fn assert_raises(&mut self, args: &[Arg], block: Option<&BlockArg>, span: Span) -> VarId {
         if args.is_empty() {
             let message = "`assert_raises` needs the name of an error: `assert_raises(NotFound) \
                            { ... }`. For any error write `assert_raises(Error)`";

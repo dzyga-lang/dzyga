@@ -3,7 +3,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use dzyga_ir::{Bang, Program, WITHIN};
+use dzyga_ir::{Program, WITHIN};
 use dzyga_runtime::error_kind::ErrorKind;
 
 use crate::fault::Fault;
@@ -66,7 +66,6 @@ pub fn seconds(program: &Program, time: &Value) -> Result<Option<i64>, Fault> {
 
 /// `acc.within(30.seconds)`
 pub fn within(program: &Program, actor: &Rc<Object>, call: &MethodCall) -> Result<Value, Fault> {
-    call.check_bang(Bang::Useless, program)?;
     if call.block.is_some() {
         return Err(Fault::new(ErrorKind::Call, no_block(WITHIN)));
     }

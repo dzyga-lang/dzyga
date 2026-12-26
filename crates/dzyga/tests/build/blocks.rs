@@ -288,7 +288,7 @@ if q != nil
   puts q + 1
 end
 puts v.first! + v.max!
-puts v.find! { |x| x == 5 }
+puts v.find { |x| x == 5 } ?? 0
 puts v.each_with_index { |x, i| puts i }.size
 def g : Int
   [1, 2, 3].each do |x|
@@ -441,9 +441,9 @@ fn panics_in_blocks() {
         ),
         (
             "nil",
-            "puts [1].find! { |x| x == 5 }",
-            "1:6",
-            "`find!` got `nil`",
+            "puts [1].find { |x| x == 5 } ?? panic(\"no five\")",
+            "1:33",
+            "no five",
         ),
         (
             "constant",

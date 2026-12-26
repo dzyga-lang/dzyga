@@ -587,9 +587,6 @@ fn call_with_a_raising_block() {
         "Shop.each_id { |id| find(id) }",
         "Repo.all { |id| find(id) }",
         "ids?.map { |id| find(id) }",
-        // A call with `!`.
-        "find!(ids.map { |id| find(id) }.size)",
-        "each_id! { |id| find(id) }",
         // `rescue` around the call and after it.
         "begin\n    ids.map { |id| find(id) }\n  rescue Error\n  end",
         "names = ids.map { |id| find(id) } rescue []",
@@ -676,12 +673,6 @@ fn wrong_assert_raises() {
         ),
         ("assert_raises(NotFound, &check)", "&check", no_value),
         ("assert_raises(NotFound, &:id)", "&:id", no_value),
-        (
-            "assert_raises!(NotFound) { 1 }",
-            "assert_raises!(NotFound) { 1 }",
-            "`!` after `assert_raises` changes nothing: the type there is not `T?`. Write \
-             `assert_raises`",
-        ),
     ] {
         let source = format!("{NOT_FOUND}class User\nend\ncheck = ->() {{ 1 }}\n{call}");
         check_error(&source, place, message);

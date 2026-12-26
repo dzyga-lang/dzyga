@@ -89,5 +89,11 @@ rescue NotFound
 end
 puts users
 
-# With ! the error would become a PanicError.
+# A name can end with !. What it means is up to the program: here an error becomes a PanicError.
+def find!(id : Int) : String
+  find(id)
+rescue e : NotFound
+  panic(e.message)
+end
+
 puts find!(1)

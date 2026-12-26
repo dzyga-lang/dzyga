@@ -4,8 +4,6 @@
 use std::fmt::Write;
 
 use dzyga_ir::{BinaryOp, Ty, VarId};
-use dzyga_runtime::error_kind::ErrorKind;
-use dzyga_runtime::got_nil;
 use dzyga_syntax::Span;
 
 use super::parts::in_memory;
@@ -110,24 +108,6 @@ impl Code<'_, '_> {
         let there = self.is_there(value);
         let empty = self.value(&format!("xor i1 {there}, true"));
         self.store(target, Ty::Bool, &empty);
-    }
-
-    /// A call with `!`.
-    pub fn not_nil(
-        &mut self,
-        target: VarId,
-        value: VarId,
-        (name, is_method): (&str, bool),
-        span: Span,
-    ) {
-        if let Ty::Optional(_) = self.stored[value] {
-            let there = self.is_there(value);
-            let empty = self.value(&format!("xor i1 {there}, true"));
-            let kind = ErrorKind::of_nil(name.strip_suffix('!').unwrap_or(name), is_method);
-            let reason = self.module.text(&kind.title(&got_nil(name)));
-            self.panic_if(&empty, "dzyga_panic_ready", &reason, span);
-        }
-        self.move_value(value, target);
     }
 
     /// Whether `nil` can take part in this comparison.

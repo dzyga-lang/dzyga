@@ -80,24 +80,18 @@ impl Builder<'_> {
         &self,
         receiver: VarId,
         name: &str,
-        bang: bool,
         values: Vec<VarId>,
         args: &[Arg],
         block: Option<BlockSource>,
     ) -> InstrKind {
         let name = name.into();
         if args.iter().any(Arg::is_splat) {
-            let method = SpreadCall::Method {
-                receiver,
-                name,
-                bang,
-            };
+            let method = SpreadCall::Method { receiver, name };
             return self.spread(method, values, args, block);
         }
         InstrKind::Method {
             receiver,
             name,
-            bang,
             args: values,
             written: self.written(args),
             block,

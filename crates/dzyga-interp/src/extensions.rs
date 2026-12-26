@@ -71,7 +71,6 @@ pub fn call(program: &Program, method: &Method, call: MethodCall) -> Result<Call
     if let Some(message) = method.closed(&program.classes, call.package) {
         return Err(Fault::new(ErrorKind::NoMethod, message));
     }
-    call.check_bang(method.bang, program)?;
     let title = format!("`{}` of `{}`", call.name, call.receiver.type_name());
     let rest = arrange(program, &method.params, &title, call.args, call.written)?;
     if method.block && call.block.is_none() {

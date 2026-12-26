@@ -53,9 +53,18 @@ pub fn no_element(index: i64, size: i64) -> String {
     format!("there is no element with index {index}, the array size is {size}")
 }
 
-/// `name` is the name of the call together with `!`.
-pub fn got_nil(name: &str) -> String {
-    format!("`{name}` got `nil` instead of a value")
+/// `first!` and others like it of an empty collection.
+pub fn no_elements(name: &str) -> String {
+    format!("`{name}` needs at least one element, and there are none")
+}
+
+/// `to_i!` or `to_f!` of a text that is not a number.
+pub fn not_a_number(name: &str, text: &str) -> String {
+    let wanted = if name == "to_i!" { "Int" } else { "Float" };
+    format!(
+        "`{name}` needs a text with `{wanted}`, found {}",
+        strings::quoted(text)
+    )
 }
 
 /// `room` is how many elements the array wanted to have a place for.

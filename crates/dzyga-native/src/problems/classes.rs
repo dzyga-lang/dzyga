@@ -1,6 +1,6 @@
 //! Objects of classes, `copies/objects.rs` of `dzyga-ir` has made ordinary code of them. Actors and decorators with fields.
 
-use dzyga_ir::{InstrKind, Ty};
+use dzyga_ir::{ClassId, InstrKind, Ty};
 use dzyga_syntax::ast::ClassKind;
 
 use super::Around;
@@ -31,15 +31,16 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
         InstrKind::Method {
             receiver: object,
             name,
-            bang,
             ..
         } if let Ty::Class(id) = around.ty(*object) => match &**name {
-            "to_s" => None,
-            _ if *bang => Some(format!("`{name}!`")),
+            "to_s" => field_of_an_heir(around, id),
             _ => Some(format!("method `{name}` of {}", classes[id].title())),
         },
         InstrKind::Member { object, name, .. } if let Ty::Class(id) = around.ty(*object) => {
-            (&**name != "to_s").then(|| format!("method `{name}` of {}", classes[id].title()))
+            if &**name == "to_s" {
+                return field_of_an_heir(around, id);
+            }
+            Some(format!("method `{name}` of {}", classes[id].title()))
         }
         InstrKind::HasSlot { .. } | InstrKind::Slot { .. } | InstrKind::SetSlot { .. } => {
             Some("a field of a decorator".into())
@@ -47,4 +48,18 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
         InstrKind::Recall(_) | InstrKind::Remember { .. } => Some("`@memoized`".into()),
         _ => None,
     }
+}
+
+/// `x.to_s` where only an heir of the type has such a field: compiled code would print the object.
+fn field_of_an_heir(around: Around, class: ClassId) -> Option<String> {
+    let program = around.program;
+    let has_field = |id: ClassId| program.classes[id].field("to_s").is_some();
+    let heir = (0..program.classes.len()).find(|id| program.inherits(*id, class) && has_field(*id));
+    let heir = heir.filter(|_| !has_field(class))?;
+    let (class, heir) = (&program.classes[class], &program.classes[heir]);
+    Some(format!(
+        "`to_s` of {}: it is a field in {}",
+        class.title(),
+        heir.title()
+    ))
 }

@@ -4,8 +4,8 @@
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Expr};
 
-use super::{Builder, split_bang};
-use crate::{Bang, InstrKind, Level, LogValue, VarId};
+use super::Builder;
+use crate::{InstrKind, Level, LogValue, VarId};
 
 const USE: &str = "write it like this: `Log.info(\"text\", name: value)`";
 
@@ -18,14 +18,7 @@ impl Builder<'_> {
         self.cx.is_builtin(self.scope, receiver, "Log")
     }
 
-    pub fn log(
-        &mut self,
-        written: &str,
-        args: &[Arg],
-        block: Option<&BlockArg>,
-        span: Span,
-    ) -> VarId {
-        let (name, bang) = split_bang(written);
+    pub fn log(&mut self, name: &str, args: &[Arg], block: Option<&BlockArg>, span: Span) -> VarId {
         let Some(level) = Level::from_name(name) else {
             let message = format!(
                 "`Log` has no method `{name}`, there are `debug`, `info`, `warn` and `error`"
@@ -36,10 +29,6 @@ impl Builder<'_> {
         };
         let full = format!("Log.{name}");
         let mut is_wrong = false;
-        if bang && let Err(message) = Bang::Useless.check(&full) {
-            self.cx.error(span, message);
-            is_wrong = true;
-        }
         if args.iter().any(Arg::is_splat) {
             self.no_splats(&full, args);
             self.check_rest(name, &[], block);

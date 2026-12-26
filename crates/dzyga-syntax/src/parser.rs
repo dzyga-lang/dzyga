@@ -2169,7 +2169,6 @@ impl Parser<'_> {
         self.pos += 1;
         let name_span = self.span();
         let name = self.name("a function name is needed")?;
-        no_bang(&name, name_span, "a function")?;
         let title = format!("{}.{name}", path.path.join("::"));
         let outer = std::mem::take(&mut self.locals);
         let params = if self.at_op(Op::LParen) && !self.space_before() {
@@ -2853,10 +2852,6 @@ impl Parser<'_> {
             _ if self.on_class => return self.expected("method name"),
             _ => return self.expected("function name"),
         };
-        if let Some(base) = name.strip_suffix('!') {
-            let message = format!("`{name}` is not declared: it comes from `def {base}` by itself");
-            return fail(name_span, message);
-        }
         let is_method = self.class_fields.is_some();
         let what = if is_method {
             "the method"
@@ -2872,7 +2867,7 @@ impl Parser<'_> {
                 let message = format!("setter `{name}=` is only allowed in a class");
                 return fail(name_span, message);
             }
-            if name.ends_with('?') {
+            if name.ends_with(['?', '!']) {
                 return fail(name_span, "a setter name cannot have `?` or `!`");
             }
             self.pos += 1;
@@ -5880,7 +5875,10 @@ impl Parser<'_> {
                 return fail(open, message);
             }
         };
-        let path = meaning::path_of(&name).expect("it is a name of a type");
+        let Some(path) = meaning::path_of(&name) else {
+            let message = "only the name of a module or a class can stand before `::`";
+            return fail(name.span, message);
+        };
         let ty = self.type_from(start, TypeKind::Named { path, args });
         if !self.at_op(Op::Dot) {
             let ty = self.text(ty.span);
@@ -7330,7 +7328,6 @@ fn is_int(expr: &Expr) -> bool {
     }
 }
 
-/// A name with `!` is already a call, so a variable or a parameter cannot be called that.
 fn taken(what: &str) -> String {
     format!("`debugger` stops the program, choose another name for {what}")
 }
@@ -7339,6 +7336,7 @@ fn is_debugger(word: &str) -> bool {
     matches!(word, "debugger" | "debugger!")
 }
 
+/// Only a function can have `!` in its name.
 fn no_bang(name: &str, span: Span, owner: &str) -> Parsed<()> {
     if name.ends_with('!') {
         return fail(span, format!("{owner} name cannot have `!`"));

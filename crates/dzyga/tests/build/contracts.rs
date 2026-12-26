@@ -263,9 +263,9 @@ fn conditions_that_are_not_supported() {
     let handling = format!("{soon}: handling errors here");
     for (i, (code, place)) in [
         ("requires fails(n) rescue false", "7:12"),
-        ("requires n > 0\n  requires fails!(n)", "8:12"),
-        ("ensures fails!(old(n))", "7:11"),
-        ("ensures old(fails!(n)) && n > 0", "7:15"),
+        ("requires n > 0\n  requires fails(n) rescue false", "8:12"),
+        ("ensures fails(old(n)) rescue false", "7:11"),
+        ("ensures old((fails(n) rescue false)) && n > 0", "7:15"),
     ]
     .into_iter()
     .enumerate()

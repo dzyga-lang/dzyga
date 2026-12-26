@@ -111,7 +111,7 @@ fn wrong_arguments() {
         ("Log.info", &["needs a text"]),
         ("Log.info(sum: 1)", &["needs a text"]),
         ("Log.info(\"a\", \"b\")", &["one text", "names"]),
-        ("Log.info!(\"a\")", &["`!`", "`Log.info`"]),
+        ("Log.info!(\"a\")", &["`info!`", "`info`"]),
         ("Log.print(\"a\")", &["no method `print`", "`warn`"]),
         ("Log.print", &["no method `print`"]),
     ] {

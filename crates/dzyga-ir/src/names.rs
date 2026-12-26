@@ -5,7 +5,7 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind, Slot, StrPiece, TimerCode};
 pub use dzyga_syntax::similar;
 
-use crate::lower::{old_name, split_bang};
+use crate::lower::old_name;
 
 /// `self` lies among the variables of a method under this name.
 pub const SELF: &str = "self";
@@ -170,12 +170,7 @@ impl Names<'_> {
         });
     }
 
-    fn own(&mut self, written: &str) {
-        // `city!` reads the same field, but `x!` after a variable is an error and needs `x` itself.
-        let (name, bang) = split_bang(written);
-        if bang {
-            self.add(name);
-        }
+    fn own(&mut self, name: &str) {
         if (self.is_own)(name) {
             self.add(SELF);
         }

@@ -8,7 +8,7 @@ use dzyga_syntax::ast::{Def, Expr, ExprKind, Matcher, Param, Should};
 
 use super::{Builder, Context, FuncId, Owner, ParamInfo, Place, Signature, borrows, end_of, told};
 use crate::names::similar;
-use crate::{Bang, Checked, ClassId, End, Function, InstrKind, Kept, Params, Ty};
+use crate::{Checked, ClassId, End, Function, InstrKind, Kept, Params, Ty};
 
 /// The `let` that `should` checks.
 pub const SUBJECT: &str = "subject";
@@ -76,7 +76,6 @@ impl Context {
             gives,
             forall: Params::default(),
             on: None,
-            bang: Bang::Useless,
             block: None,
             block_name: None,
             is_dynamic: self.is_dynamic(def.name_span),

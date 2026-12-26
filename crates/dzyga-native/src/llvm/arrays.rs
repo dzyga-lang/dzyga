@@ -471,6 +471,10 @@ impl Code<'_, '_> {
                     self.edge_item(target, *array, &**name == "last");
                     return false;
                 }
+                if &**name == "last!" {
+                    self.last_item(target, *array, name, span);
+                    return false;
+                }
                 let value = self.array_method(*array, name);
                 self.store(target, self.ty(target), &value);
             }
@@ -1147,6 +1151,18 @@ impl Code<'_, '_> {
         self.line(&format!("br label %l{end}"));
         writeln!(self.text, "l{end}:").unwrap();
         self.known.remove(&target);
+    }
+
+    /// `last!`
+    fn last_item(&mut self, target: VarId, array: VarId, name: &str, span: Span) {
+        self.flush();
+        let (header, item) = (self.header(array), self.item_ty(array));
+        let size = self.get(&header, SIZE);
+        let empty = self.value(&format!("icmp eq i64 {size}, 0"));
+        self.no_elements(&empty, name, span);
+        let index = self.value(&format!("sub i64 {size}, 1"));
+        let place = self.item_place(&header, item, &index);
+        self.read_item(target, item, &place);
     }
 
     /// `size` and `empty?`.

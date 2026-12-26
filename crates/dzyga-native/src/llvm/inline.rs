@@ -1,6 +1,8 @@
 //! What is left of calls whose code stands right in this function, see `dzyga_ir::Inline`.
 
 use dzyga_ir::{Inline, Ty, VarId};
+use dzyga_runtime::error_kind::ErrorKind;
+use dzyga_runtime::no_elements;
 use dzyga_syntax::Span;
 
 use super::Code;
@@ -28,12 +30,22 @@ impl Code<'_, '_> {
                 };
                 self.line(&format!("call void @dzyga_sort_{ty}({items})"));
             }
+            Inline::Empty(name) => {
+                self.no_elements("true", name, span);
+            }
             Inline::Last(range) => {
                 let range = self.range_args(*range);
                 let last = self.value(&format!("call i64 @dzyga_range_last({range})"));
                 self.store(target, Ty::Int, &last);
             }
         }
+    }
+
+    /// The `EmptyError` of the method `name`.
+    pub fn no_elements(&mut self, condition: &str, name: &str, span: Span) {
+        let reason = ErrorKind::Empty.title(&no_elements(name));
+        let reason = self.module.text(&reason);
+        self.panic_if(condition, "dzyga_panic_ready", &reason, span);
     }
 
     fn check_items(&mut self, name: &str, items: VarId, count: Option<VarId>, span: Span) {

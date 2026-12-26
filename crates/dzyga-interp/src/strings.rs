@@ -12,6 +12,8 @@ use crate::value::Value;
 pub const METHODS: &[&str] = &[
     "to_i",
     "to_f",
+    "to_i!",
+    "to_f!",
     "strip",
     "downcase",
     "upcase",
@@ -30,6 +32,12 @@ pub const METHODS: &[&str] = &[
     "rjust",
 ];
 
+/// The result of `to_i!` and `to_f!`.
+fn number(text: &str, name: &str, value: Option<Value>) -> Outcome {
+    let reason = || Fault::new(ErrorKind::Parse, dzyga_runtime::not_a_number(name, text));
+    value.ok_or_else(reason)
+}
+
 /// Calls one of `METHODS`.
 pub fn method(text: &str, name: &str, args: &[Value]) -> Outcome {
     let (min, max) = match name {
@@ -44,6 +52,8 @@ pub fn method(text: &str, name: &str, args: &[Value]) -> Outcome {
     Ok(match name {
         "to_i" => strings::parse_int(text).map_or(Value::Nil, Value::Int),
         "to_f" => strings::parse_float(text).map_or(Value::Nil, Value::Float),
+        "to_i!" => number(text, name, strings::parse_int(text).map(Value::Int))?,
+        "to_f!" => number(text, name, strings::parse_float(text).map(Value::Float))?,
         "strip" => Value::Str(strings::strip(text).into()),
         "downcase" => Value::Str(text.to_lowercase().into()),
         "upcase" => Value::Str(text.to_uppercase().into()),

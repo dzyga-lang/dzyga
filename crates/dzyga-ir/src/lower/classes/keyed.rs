@@ -79,7 +79,6 @@ impl Builder<'_> {
         &mut self,
         id: ClassId,
         class: &ClassInfo,
-        written: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
@@ -112,6 +111,6 @@ impl Builder<'_> {
         let mut values = vec![None; class.fields.len()];
         values[keyed.key] = Some(value);
         self.f.under_root = true;
-        self.make(id, class, written, (values, false), span)
+        self.make(id, class, (values, false), span)
     }
 }

@@ -5,10 +5,10 @@ use std::rc::Rc;
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Enum};
 
-use super::{Builder, Context, ParamInfo, ScopeId, Signature, split_bang};
+use super::{Builder, Context, ParamInfo, ScopeId, Signature};
 use crate::generics::Generic;
 use crate::types;
-use crate::{Bang, EnumId, InstrKind, Params, Ty, Types, VarId, Variant};
+use crate::{EnumId, InstrKind, Params, Ty, Types, VarId, Variant};
 
 pub struct EnumInfo {
     /// The body it is declared in.
@@ -50,7 +50,6 @@ impl EnumInfo {
                 gives: Ty::Unknown,
                 forall: Params::default(),
                 on: None,
-                bang: Bang::Useless,
                 block: None,
                 block_name: None,
                 is_dynamic,
@@ -132,12 +131,11 @@ impl Builder<'_> {
     pub fn variant_call(
         &mut self,
         id: EnumId,
-        written: &str,
+        name: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        let (name, _) = split_bang(written);
         let info = self.cx.enums[id].clone();
         let full_name = format!("{}.{name}", info.about.name);
         if info.about.variant(name).is_ok() && args.iter().any(Arg::is_splat) {
@@ -156,8 +154,7 @@ impl Builder<'_> {
                 // What is missing has already been reported.
                 let data = values.params.into_iter().flatten().collect();
                 let of = id;
-                let value = self.emit(InstrKind::Variant { of, variant, data }, span);
-                return self.banged(written, Bang::Useless, value, span);
+                return self.emit(InstrKind::Variant { of, variant, data }, span);
             }
             Ok(_) => format!("variant `{name}` has no data, write `{full_name}`"),
             Err(problem) => problem,

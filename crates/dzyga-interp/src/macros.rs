@@ -6,12 +6,13 @@ use std::sync::atomic::AtomicBool;
 
 use dzyga_ir::{FuncId, Program};
 use dzyga_runtime::error_kind::ErrorKind;
-use dzyga_syntax::Sources;
+use dzyga_syntax::{Error, Sources};
 
 use crate::fault::Fault;
 use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::{Output, ReadFile};
+use crate::random::Watch;
 use crate::run::{Reports, Stop, execute, no_constants};
 use crate::rust::Running;
 use crate::settings::Settings;
@@ -19,6 +20,13 @@ use crate::stopping::Living;
 use crate::supervisors::Team;
 use crate::timers::Timers;
 use crate::value::{Asked, Code, Value};
+
+/// The text of the `panic` after `MACRO_STEPS`.
+pub const TOO_LONG: &str = "the macro works for too long";
+
+/// How many steps one call of a macro can take. Every pass of a loop and every call is at least
+/// one step.
+pub const MACRO_STEPS: usize = 10_000_000;
 
 /// What a macro needs from outside.
 pub struct MacroEnv<'a> {
@@ -31,7 +39,8 @@ pub struct MacroEnv<'a> {
     pub stop: Arc<AtomicBool>,
 }
 
-/// Runs the macro with these arguments and gives its result.
+/// Runs the macro with these arguments and gives its result. After `MACRO_STEPS` it stops with the
+/// `panic` `TOO_LONG`.
 pub fn run_macro(
     program: &Program,
     func: FuncId,
@@ -65,10 +74,18 @@ pub fn run_macro(
         living: Living::default(),
         rust: Running::default(),
         timers: Timers::default(),
-        watch: None,
+        watch: Some(Watch::new(MACRO_STEPS)),
         is_whole: false,
     };
-    execute(program, func, args, &mut constants, &mut input, &mut output)
+    let result = execute(program, func, args, &mut constants, &mut input, &mut output);
+    let is_over = output.watch.is_some_and(|watch| watch.is_over());
+    result.map_err(|stop| match stop {
+        Stop::Exit { span, .. } if is_over => Stop::Panic(Error {
+            span,
+            message: TOO_LONG.into(),
+        }),
+        stop => stop,
+    })
 }
 
 impl Code {

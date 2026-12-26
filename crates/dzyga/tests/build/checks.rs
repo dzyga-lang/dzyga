@@ -22,7 +22,7 @@ fn not_supported_yet() {
         ("puts gets()", "1:6", "`gets`"),
         ("puts dbg(1)", "1:6", "`dbg`"),
         ("Log.info(\"a\")", "1:1", "`Log`"),
-        ("puts JSON.parse!(\"1\", Int)", "1:6", "`JSON`"),
+        ("puts JSON.parse(\"1\", Int)", "1:6", "`JSON`"),
         // Its text is in the library, so the place is the call.
         ("puts 5.seconds.seconds", "1:6", "`Duration`"),
         ("puts 5.seconds < 9.seconds", "1:6", "`Duration`"),

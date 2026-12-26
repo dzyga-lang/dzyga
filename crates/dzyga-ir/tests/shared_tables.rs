@@ -392,11 +392,9 @@ fn error_in_update_goes_further() {
     let of_map = message(&format!("[1].map {{ {block}"));
     let of_update = message(&format!("Hits.update(\"a\") {{ {block}"));
     assert_eq!(of_update, of_map);
-    for code in ["Hits.update(\"a\") { ", "Hits.update!(\"a\") { "] {
-        check_ok(&format!(
-            "{TABLES}{find}def go : Int raises Missing\n  {code}{block}\nend"
-        ));
-    }
+    check_ok(&format!(
+        "{TABLES}{find}def go : Int raises Missing\n  Hits.update(\"a\") {{ {block}\nend"
+    ));
     check_ok(&format!(
         "{TABLES}{find}n = Hits.update(\"a\") {{ {block} rescue 0"
     ));
