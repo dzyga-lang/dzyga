@@ -803,6 +803,10 @@ impl Merge<'_> {
                 pool.place = self.map.constants[pool.place]?;
             }
         }
+        for (class, func) in &mut root.handlers {
+            *class = self.map.classes[*class]?;
+            *func = self.map.funcs[func];
+        }
         Some(root)
     }
 

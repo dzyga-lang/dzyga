@@ -189,6 +189,16 @@ pub enum Checked {
 }
 
 impl Program {
+    /// Who gets an error of this actor, or an error outside of actors.
+    pub fn handler(&self, actor: Option<ClassId>) -> Option<FuncId> {
+        let own = actor.and_then(|class| self.root.handler(class));
+        own.or(self.on_error)
+    }
+
+    pub fn has_handlers(&self) -> bool {
+        self.on_error.is_some() || !self.root.handlers.is_empty()
+    }
+
     /// The marks of all methods of an object: of the class itself, then of its mixins and of the
     /// parent, in the order in which a method is looked up. An overridden method has none.
     pub fn marks_of(&self, class: ClassId) -> impl Iterator<Item = &Mark> {

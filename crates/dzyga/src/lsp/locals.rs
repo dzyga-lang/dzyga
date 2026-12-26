@@ -300,7 +300,6 @@ impl<'a> Finder<'a> {
             | ExprKind::Config(_)
             | ExprKind::Use(_)
             | ExprKind::Table(_)
-            | ExprKind::Supervisor(_)
             | ExprKind::RustCode
             | ExprKind::Debugger(_) => Step::Continue(()),
             ExprKind::Str(pieces) => self.all(pieces.iter().filter_map(|piece| match piece {
@@ -419,6 +418,10 @@ impl<'a> Finder<'a> {
             }),
             ExprKind::Stub(stub) => self.scope(|finder| finder.def(&stub.def)),
             ExprKind::Def(def) | ExprKind::OnError(def) => self.alone(|finder| finder.def(def)),
+            ExprKind::Supervisor(supervisor) => {
+                let mut handlers = supervisor.handlers.iter();
+                handlers.try_for_each(|own| self.alone(|finder| finder.def(&own.def)))
+            }
             ExprKind::Class(class) => self.alone(|finder| finder.class(class)),
             ExprKind::Extend(extend) => self.alone(|finder| finder.class(&extend.class)),
             ExprKind::Patch(patch) => self.alone(|finder| finder.class(&patch.class)),

@@ -1,6 +1,8 @@
 0
+call somebody: division by zero, on_error.dzg:34:5
+0
 0
 25
-report: division by zero, on_error.dzg:22:5, Prices
-report: NotFound, on_error.dzg:26:5, Prices
-report: division by zero, on_error.dzg:44:6, the program
+report: division by zero, on_error.dzg:23:5, Prices
+report: NotFound, on_error.dzg:27:5, Prices
+report: division by zero, on_error.dzg:63:6, the program

@@ -1,5 +1,6 @@
-[error] actor down name="Prices" error="division by zero" at="on_error.dzg:22:5"
-[error] async failed name="Prices.find" error="NotFound" at="on_error.dzg:26:5"
-on_error.dzg:44:6: ZeroDivisionError: division by zero
+[error] actor down name="Prices" error="division by zero" at="on_error.dzg:23:5"
+[error] actor down name="Billing" error="division by zero" at="on_error.dzg:34:5"
+[error] async failed name="Prices.find" error="NotFound" at="on_error.dzg:27:5"
+on_error.dzg:63:6: ZeroDivisionError: division by zero
 puts 10 / 0
      ^^^^^^

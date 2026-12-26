@@ -799,6 +799,7 @@ pub struct Supervisor {
     pub limit: Option<Limit>,
     /// `child` and `pool` in the order they are written.
     pub lines: Vec<Supervised>,
+    pub handlers: Vec<Handler>,
 }
 
 /// Which of the actors start again together with the one that has fallen.
@@ -824,6 +825,13 @@ pub struct Supervised {
     pub name: TypePath,
     /// Set for `pool`.
     pub size: Option<usize>,
+}
+
+/// `on_error Billing do |e, place, actor| ... end`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handler {
+    pub actor: TypePath,
+    pub def: Def,
 }
 
 /// `shared Sessions : Table(String, User)`

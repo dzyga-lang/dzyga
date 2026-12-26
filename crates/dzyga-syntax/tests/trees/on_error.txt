@@ -9,8 +9,13 @@ actor Prices
   def per_item(sum : Int, items : Int) : Int { ($sum / $items) }
   def find(id : Int) : Int raises NotFound { if ($id > 100) { raise NotFound.new(id: $id) }; ($id * 2) }
 end
+single actor Billing
+  def pay(sum : Int, parts : Int) : Int { ($sum / $parts) }
+end
+supervisor(Root child(Billing) on_error(Billing)(e : Error, place : String) { puts(<"call somebody: " #{$e.message()} ", " #{$place}>) })
 prices = Prices.spawn()
 puts(($prices.per_item(100, 0) rescue 0))
+puts((Billing.pay(100, 0) rescue 0))
 puts(($prices.find(500) rescue 0))
 $prices.async().find(700)
 puts($prices.per_item(100, 4))

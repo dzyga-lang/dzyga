@@ -1,5 +1,6 @@
 # `on_error` gets every error that nobody has caught: from the file, actors, timers and `async`. It
-# works from the start of the program, and there is only one in the whole application.
+# works from the start of the program, and there is only one in the whole application. An actor
+# can have its own in `supervisor Root`.
 
 error NotFound
   id : Int
@@ -28,10 +29,28 @@ actor Prices
   end
 end
 
+single actor Billing
+  def pay(sum : Int, parts : Int) : Int
+    sum / parts
+  end
+end
+
+# `Billing` is more important than the rest, so its errors go to another place. Then the common block
+# does not get them.
+supervisor Root
+  child Billing
+
+  on_error Billing do |e, place|
+    puts "call somebody: #{e.message}, #{place}"
+  end
+end
+
 prices = Prices.spawn
 
 # The actor falls and starts again. `rescue` gives a value, and `on_error` still knows about the fall.
 puts (prices.per_item(100, 0) rescue 0)
+
+puts (Billing.pay(100, 0) rescue 0)
 
 # This error is caught, so it does not come.
 puts (prices.find(500) rescue 0)

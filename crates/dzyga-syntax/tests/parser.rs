@@ -558,6 +558,11 @@ fn show_supervisor(supervisor: &Supervisor) -> String {
             None => format!("child({name})"),
         });
     }
+    for own in &supervisor.handlers {
+        let params = list(&own.def.params, param);
+        let (name, body) = (own.actor.path.join("::"), show(&own.def.body));
+        lines.push(format!("on_error({name})({params}) {{ {body} }}"));
+    }
     format!("supervisor(Root {})", lines.join(" "))
 }
 
@@ -6545,6 +6550,23 @@ fn supervisor_is_only_in_a_file() {
 fn supervisor_with_another_name() {
     let source = "supervisor Payments\nend";
     check_error(source, "1:12", &["not supported yet"]);
+}
+
+#[test]
+fn on_error_in_a_supervisor() {
+    check(
+        "supervisor Root\n  on_error Shop::Billing do |e, place|\n    puts e\n  end\n  child A\nend",
+        "supervisor(Root child(A) on_error(Shop::Billing)(e : Error, place : String) { puts($e) })",
+    );
+    let form = "`on_error Billing do |e, place, actor|`";
+    for (line, place) in [
+        ("on_error do |e|\n  end", "2:12"),
+        ("on_error billing do |e|\n  end", "2:12"),
+        ("on_error Billing", "2:12"),
+        ("on_error Billing do |a, b, c, d|\n  end", "2:33"),
+    ] {
+        check_error(&format!("supervisor Root\n  {line}\nend"), place, &[form]);
+    }
 }
 
 // `on_error`

@@ -1,10 +1,10 @@
-//! `on_error do |e, place, actor| ... end`: what to do with an error that nobody has caught. In other
-//! places `on_error` is an ordinary name.
+//! `on_error do |e, place, actor| ... end`: what to do with an error that nobody has caught. In
+//! `supervisor` it has the name of an actor. In other places `on_error` is an ordinary name.
 
 use super::timers::hidden;
 use super::{Keyword, Op, Parsed, Parser, TokenKind, fail};
 use crate::Span;
-use crate::ast::{Def, Expr, ExprKind, Param, Type, TypeKind};
+use crate::ast::{Def, Expr, ExprKind, Handler, Param, Type, TypeKind};
 
 const ON_ERROR: &str = "on_error";
 
@@ -13,6 +13,7 @@ const ON_ERROR_CODE: &str = "on_error#";
 
 pub const ONLY_IN_FILE: &str = "`on_error` is only allowed directly in a file";
 const FORM: &str = "write it like this: `on_error do |e, place, actor|`";
+const ACTOR_FORM: &str = "write it like this: `on_error Billing do |e, place, actor|`";
 
 /// The most parameters it can have, with the names of their types.
 const PARAMS: [&str; 3] = ["Error", "String", "String"];
@@ -38,30 +39,50 @@ impl Parser<'_> {
             return fail(word, ONLY_IN_FILE);
         }
         if !self.at_keyword(Keyword::Do) {
-            let message = format!("this `on_error` is for all errors, {FORM}");
+            let message = format!(
+                "this `on_error` is for all errors, {FORM}. For one actor it is in `supervisor Root`"
+            );
             return fail(self.span(), message);
         }
-        let (def, span) = self.error_code(word)?;
+        let (def, span) = self.error_code(word, ON_ERROR_CODE.into(), FORM)?;
         Ok(Expr {
             kind: ExprKind::OnError(Box::new(def)),
             span,
         })
     }
 
+    /// `on_error Billing do |e|` in `supervisor`.
+    pub(super) fn actor_on_error(&mut self) -> Parsed<Handler> {
+        let word = self.bump_span();
+        if !matches!(self.peek(), Some(TokenKind::Const(_))) && !self.at_op(Op::ColonColon) {
+            let message = format!("`on_error` in `supervisor` is for one actor, {ACTOR_FORM}");
+            return fail(self.here_or(word), message);
+        }
+        let actor = self
+            .declared_path("the name of an actor", ACTOR_FORM)?
+            .in_file();
+        if !self.at_keyword(Keyword::Do) {
+            return fail(self.here_or(actor.span), ACTOR_FORM);
+        }
+        let name = format!("{ON_ERROR_CODE}{}", actor.path.join("::"));
+        let (def, _) = self.error_code(word, name, ACTOR_FORM)?;
+        Ok(Handler { actor, def })
+    }
+
     /// From `do` to `end`.
-    fn error_code(&mut self, word: Span) -> Parsed<(Def, Span)> {
+    fn error_code(&mut self, word: Span, name: String, form: &str) -> Parsed<(Def, Span)> {
         let (params, body, span) = self.as_method(|p| {
             p.pos += 1;
-            let params = p.error_params()?;
+            let params = p.error_params(form)?;
             p.macros.params.clone_from(&p.locals);
             let body = p.handler_body(word, "`on_error`")?;
             Ok((params, body, p.span_from(word.start)))
         })?;
-        let code = hidden(ON_ERROR_CODE.into(), word, params, body, span);
+        let code = hidden(name, word, params, body, span);
         Ok((code.def, span))
     }
 
-    fn error_params(&mut self) -> Parsed<Vec<Param>> {
+    fn error_params(&mut self, form: &str) -> Parsed<Vec<Param>> {
         let mut params = Vec::new();
         if !self.eat_op(Op::Pipe) {
             return Ok(params);
@@ -69,7 +90,7 @@ impl Parser<'_> {
         for ty in PARAMS {
             let span = self.span();
             if !matches!(self.peek(), Some(TokenKind::Name(_))) {
-                return fail(span, FORM);
+                return fail(span, form);
             }
             let name = self.new_param("block")?;
             let is_actor = params.len() == 2;
@@ -82,7 +103,7 @@ impl Parser<'_> {
             }
             self.pos += 1;
         }
-        fail(self.span(), FORM)
+        fail(self.span(), form)
     }
 }
 

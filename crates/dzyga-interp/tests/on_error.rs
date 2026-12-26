@@ -644,3 +644,186 @@ fn without_actors_nothing_is_wrong() {
     check(TELL, "", 0);
     wrong("on_error do |e|\n  puts e.nothing\nend", "e.nothing", &[]);
 }
+
+// `on_error Billing do |e|` in `supervisor Root`
+
+/// `One` and `Two` fall on `fail(0)`. `own` is what is in `Root`.
+fn own(root: &str, code: &str) -> String {
+    let actor = |name: &str| {
+        format!("single actor {name}\n  def fail(n : Int) : Int\n    1 / n\n  end\nend\n")
+    };
+    let (one, two) = (actor("One"), actor("Two"));
+    format!("{one}{two}supervisor Root\n  child One\n  child Two\n{root}end\n{code}")
+}
+
+const COMMON: &str = "on_error do |e, place, actor|\n  puts \"common #{actor ?? \"-\"}\"\nend\n";
+const OF_ONE: &str = "  on_error One do |e, place, actor|\n    puts \"own #{actor ?? \"-\"} #{place} \
+                      #{e.message}\"\n  end\n";
+
+#[test]
+fn each_gets_its_own() {
+    let code = format!("{COMMON}One.fail(0) rescue 0\nTwo.fail(0) rescue 0");
+    let log = check(
+        &own(OF_ONE, &code),
+        "own One a.dzg:3:5 division by zero\ncommon Two\n",
+        0,
+    );
+    assert_eq!(count(&log, "actor down"), 2, "{log}");
+}
+
+#[test]
+fn any_actor_can_have_it() {
+    let source = "module Shop
+  single actor Stock
+    def fail(n : Int) : Int
+      1 / n
+    end
+  end
+end
+actor Mailer
+  def fail(n : Int) : Int
+    1 / n
+  end
+end
+single actor Cache
+  def fail(n : Int) : Int
+    1 / n
+  end
+end
+actor Wallet
+  key id : Int
+  def fail(n : Int) : Int
+    1 / n
+  end
+end
+actor Calc
+  def fail(n : Int) : Int
+    1 / n
+  end
+end
+on_error do
+  puts \"common\"
+end
+supervisor Root
+  on_error Shop::Stock do puts 1 end
+  on_error Mailer do puts 2 end
+  on_error Cache do puts 3 end
+  on_error Wallet do puts 4 end
+  on_error Calc do |e, place, actor| puts actor ?? \"-\" end
+  child Shop::Stock
+  pool Mailer, size: 2
+end
+Shop::Stock.fail(0) rescue 0
+Mailer.fail(0) rescue 0
+Cache.fail(0) rescue 0
+Wallet.at(5).fail(0) rescue 0
+a = Root.spawn(Calc)
+a.fail(0) rescue 0
+b = Calc.spawn
+b.fail(0) rescue 0";
+    check(source, "1\n2\n3\n4\nCalc\nCalc\n", 0);
+}
+
+#[test]
+fn several_actors() {
+    let root = "  on_error One do puts 1 end\n  on_error Two do puts 2 end\n";
+    let code = "Two.fail(0) rescue 0\nOne.fail(0) rescue 0";
+    check(&own(root, code), "2\n1\n", 0);
+}
+
+#[test]
+fn second_for_the_same_actor() {
+    wrong(
+        &own(&format!("{OF_ONE}  on_error One do\n  end\n"), "puts 1"),
+        "One",
+        &["`One` already has its own `on_error`"],
+    );
+}
+
+#[test]
+fn not_an_actor() {
+    let types = "class Job\nend\nmodule Shop\nend\n";
+    for (name, words) in [
+        ("Job", "`Job` is a class"),
+        ("Shop", "`Shop` is a module"),
+        ("Nobody", "there is no actor `Nobody`"),
+    ] {
+        let source = own(&format!("  on_error {name} do |e|\n  end\n"), types);
+        wrong(&source, name, &[words]);
+    }
+}
+
+#[test]
+fn own_and_the_one_that_waited() {
+    let shop = "actor Shop\n  def sell : Int\n    One.fail(0)\n  end\nend\n";
+    let code = format!("{COMMON}{shop}Shop.spawn.sell rescue 0");
+    check(
+        &own(OF_ONE, &code),
+        "own One a.dzg:3:5 division by zero\ncommon Shop\n",
+        0,
+    );
+}
+
+#[test]
+fn own_for_all_its_errors() {
+    let source = format!(
+        "{NOT_FOUND}actor Job\n  n : Int = 0\n  def find : Int raises NotFound\n    raise \
+         NotFound.new(id: 7)\n  end\n  def go : Int\n    after 1.seconds do\n      [1][5]\n    end\n    \
+         1\n  end\n  def on_stop\n    1 / 0\n  end\nend\n{COMMON}supervisor Root\n  on_error Job do \
+         |e|\n    puts \"own #{{e.message}}\"\n  end\nend\njob = Job.spawn\njob.async.find\njob.go"
+    );
+    let ran = run_timed(&source, "");
+    let lines: Vec<&str> = ran.out.lines().collect();
+    assert_eq!(lines.len(), 3, "{}\n{}", ran.out, ran.log);
+    assert!(
+        lines[0].contains("own ") && lines[0].contains("NotFound"),
+        "{}",
+        ran.out
+    );
+    assert!(lines[1].contains("own there is no element"), "{}", ran.out);
+    assert!(lines[2].ends_with("own division by zero"), "{}", ran.out);
+    assert_eq!(code_of(ran.stop, &source), 0);
+}
+
+#[test]
+fn without_the_common_one() {
+    let code = "Two.fail(0) rescue 0\nOne.fail(0) rescue 0\n1 / 0";
+    let log = check(
+        &own(OF_ONE, code),
+        "own One a.dzg:3:5 division by zero\n",
+        1,
+    );
+    assert_eq!(count(&log, "actor down"), 2, "{log}");
+}
+
+#[test]
+fn error_inside_its_own() {
+    let root = "  on_error One do |e|\n    1 / 0\n  end\n";
+    let log = check(&own(root, &format!("{COMMON}One.fail(0) rescue 0")), "", 0);
+    assert_eq!(count(&log, "on_error failed"), 1, "{log}");
+}
+
+/// The program stops with another error, and it is not from an actor.
+#[test]
+fn own_and_too_many_falls() {
+    let root = format!("  limit 1, within: 60.seconds\n{OF_ONE}");
+    let told = "own One a.dzg:3:5 division by zero\n";
+    let code = format!("{COMMON}One.fail(0) rescue 0\nOne.fail(0) rescue 0\nputs \"never\"");
+    let log = check(&own(&root, &code), &format!("{told}{told}common -\n"), 1);
+    assert_eq!(count(&log, "2 times in 60 seconds"), 1, "{log}");
+}
+
+/// The fall stops the program, and nobody hears about it twice.
+#[test]
+fn own_and_an_uncaught_fall() {
+    let told = "own One a.dzg:3:5 division by zero\n";
+    let log = check(&own(OF_ONE, &format!("{COMMON}One.fail(0)")), told, 1);
+    assert_eq!(count(&log, "ActorDown"), 1, "{log}");
+}
+
+#[test]
+fn blocks_and_lambdas_in_its_own() {
+    let root = "  on_error One do |e|\n    add = ->(x : Int) { x + 1 }\n    [1, 2].each { |x| puts \
+                add.call(x) }\n  end\n";
+    check(&own(root, "One.fail(0) rescue 0"), "2\n3\n", 0);
+}
