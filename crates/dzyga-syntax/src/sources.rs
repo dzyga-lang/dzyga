@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use crate::{Error, MARK, Span, Spinfile};
 
@@ -13,6 +14,8 @@ pub struct Sources {
     pub spins: Vec<Spin>,
     /// Numbers of the spins from the `Spinfile` of the project itself.
     pub uses: Vec<usize>,
+    /// Numbers of the spins that cannot have dynamic code: `allow_dynamic false`.
+    pub no_dynamic: Vec<usize>,
 }
 
 /// A package that the program takes from another folder.
@@ -37,6 +40,7 @@ impl Default for Sources {
             environments: Spinfile::default().environments,
             spins: Vec::new(),
             uses: Vec::new(),
+            no_dynamic: Vec::new(),
         }
     }
 }
@@ -290,6 +294,16 @@ impl Sources {
         }
         error.message = without_marks(&error.message).into_owned();
         error
+    }
+
+    /// The same for several errors. A macro can put one piece of code into several places, and an
+    /// error in it is still one.
+    pub fn explain_all(&self, errors: Vec<Error>) -> Vec<Error> {
+        let mut seen = HashSet::new();
+        let errors = errors.into_iter().map(|error| self.explain(error));
+        errors
+            .filter(|error| seen.insert((error.span.start, error.span.end, error.message.clone())))
+            .collect()
     }
 
     /// Tells that the file with this number is from this spin.

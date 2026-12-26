@@ -370,14 +370,19 @@ The project root is the directory with a `Spinfile`, with the language version, 
 
 Commands are executed only from the file you run, the others can contain declarations, constants and tests. Without a `Spinfile` a file works on its own.
 
-A spin is a library: a directory with its own `Spinfile` and all its code in one module. `Spinfile` names the directory, for now only a local one:
+A spin is a library: a directory with its own `Spinfile` and all its code in one module. `Spinfile` names the directory or a git repository:
 
 ```ruby
 spin "http", path: "../http"
 spin "json_api", path: "libs/json_api"
+spin "money", "~> 1.2", git: "https://example.com/money"
 ```
 
 The program sees `Http` and `JsonApi`, and a spin sees only what its own `Spinfile` names. See [programs/shop](programs/shop), a project with two spins.
+
+`dzyga install` downloads spins from git with the installed `git` and writes their exact versions to `Spinfile.lock`, keep this file in git. The other commands do not use the network. A version is a tag like `v1.2.0`, and the project has one version of every spin. `dzyga install --update` takes new versions, `dzyga add money --git https://example.com/money` adds a spin. Downloaded spins are in `~/.cache/dzyga`, the variable `DZYGA_CACHE` changes the place.
+
+A spin with `# dynamic` files is marked in `Spinfile.lock`. `allow_dynamic false` in the `Spinfile` of the project forbids such spins, `allow_dynamic false, except: ["mocks"]` allows only the named ones.
 
 ## Settings
 
@@ -469,6 +474,7 @@ These are the usual values, write only what differs.
 - `crates/dzyga-fmt`: the formatter
 - `crates/dzyga-macro`: runs macros and puts the code they give into the program
 - `crates/dzyga-interp`: the interpreter, runs the IR
+- `crates/dzyga-spins`: versions of spins, downloads and `Spinfile.lock`
 - `crates/dzyga-native`: compiles IR through LLVM and `clang`
 - `crates/dzyga-runtime`: what the interpreter and compiled programs share
 - `bench`: speed of compiled programs next to Rust

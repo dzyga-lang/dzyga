@@ -246,7 +246,7 @@ impl<W: Write> Server<W> {
         let uri = document.get("uri").text();
         match (method, uri) {
             ("initialized", _) if self.can_watch => {
-                let watchers = ["**/*.dzg", "**/Spinfile"];
+                let watchers = ["**/*.dzg", "**/Spinfile", "**/Spinfile.lock"];
                 let watchers = watchers.map(|glob| object([("globPattern", glob.into())]));
                 let options = object([("watchers", Json::List(watchers.into()))]);
                 let method = "workspace/didChangeWatchedFiles";
@@ -320,8 +320,9 @@ impl<W: Write> Server<W> {
                 Key::Project(root) => find_root(root).filter(|found| found == root),
                 Key::File(_) => None,
             };
-            let problems = if root.is_none() && open.is_empty() {
-                // The file is closed, or the project is not a project any more.
+            let problems = if root.is_none() && (is_project || open.is_empty()) {
+                // The file is closed, or the project is not a project any more: then its files are
+                // checked one by one, and `open` has files of other projects too.
                 self.programs.remove(&key);
                 Vec::new()
             } else {

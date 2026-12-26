@@ -983,8 +983,12 @@ impl Builder<'_> {
     }
 
     /// Types of branches of this value if they have no common type. From now on it goes to a place
-    /// that takes anything.
+    /// that takes anything. A variable keeps its branches, and `settle_mixed` tells about them: it
+    /// needs a type wherever its value goes, as in `each { |n| x = if n > 0 then n else "no" end }`.
     pub fn take_branches(&mut self, value: VarId, span: Span) -> Option<Mixed> {
+        if self.f.vars[value].name.is_some() {
+            return None;
+        }
         let branches = self.f.mixed.remove(&value)?;
         self.f.vars[value].ty = self.cx.any_value(span);
         Some(branches)
@@ -1266,6 +1270,10 @@ impl Builder<'_> {
                 self.put_type(level, id, ty, place, place);
             }
             return;
+        }
+        // Now they are the branches of the variable, wherever this value goes next.
+        if !is_open && let Some(branches) = self.f.mixed.remove(&value) {
+            self.code(level).mixed.entry(id).or_insert(branches);
         }
         let place = self.f.places.get(&value).copied().unwrap_or(span);
         self.put_type(level, id, self.f.vars[value].ty, span, place);

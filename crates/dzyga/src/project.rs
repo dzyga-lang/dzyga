@@ -10,7 +10,7 @@ use dzyga_macro::{Expander, Files};
 use dzyga_syntax::{Error, SourceFile, Sources, Tree};
 
 use crate::rust::CrateFolder;
-use spins::find_spins;
+use spins::{Found, find_spins};
 
 pub mod spins;
 #[cfg(test)]
@@ -18,6 +18,8 @@ pub mod tests;
 
 /// The file in the project root.
 pub const SPINFILE: &str = "Spinfile";
+/// Exact versions of the spins from git, near it.
+pub const LOCK: &str = "Spinfile.lock";
 
 /// The texts the command works with.
 pub struct Project {
@@ -101,15 +103,8 @@ impl Project {
         mut given: Option<Given>,
     ) -> Result<(Self, usize), ()> {
         let shown = |path: &Path| shown_path(path, current);
-        let found = find_spins(root, &shown, &mut |path| fs::read_to_string(path));
+        let found = find_good_spins(root, &shown, &mut |path| fs::read_to_string(path))?;
         let mut sources = found.sources;
-        for (path, error) in &found.unread {
-            cannot_read(&shown(path), error);
-        }
-        show(&sources, found.errors.clone());
-        if !found.unread.is_empty() || !found.errors.is_empty() {
-            return Err(());
-        }
         let main = given.as_ref().map(|given| given.real);
         let mut all_read = true;
         let mut files: Vec<(Option<usize>, PathBuf)> = Vec::new();
@@ -261,15 +256,30 @@ impl Project {
 
     /// Shows errors found before the start of the program.
     pub fn show(&self, errors: Vec<Error>) {
-        let errors = errors.into_iter();
-        let errors = errors.map(|error| self.sources.explain(error)).collect();
-        show(&self.sources, errors);
+        show(&self.sources, self.sources.explain_all(errors));
     }
 
     /// Shows why the program stopped.
     pub fn show_stop(&self, error: Error) {
         show(&self.sources, vec![error]);
     }
+}
+
+/// The same as `find_spins`, but reports problems itself.
+pub fn find_good_spins(
+    root: &Path,
+    shown: &dyn Fn(&Path) -> String,
+    read: &mut dyn FnMut(&Path) -> io::Result<String>,
+) -> Result<Found, ()> {
+    let found = find_spins(root, shown, read);
+    for (path, error) in &found.unread {
+        cannot_read(&shown(path), error);
+    }
+    show(&found.sources, found.errors.clone());
+    if !found.unread.is_empty() || !found.errors.is_empty() {
+        return Err(());
+    }
+    Ok(found)
 }
 
 pub fn show(sources: &Sources, errors: Vec<Error>) {
@@ -361,7 +371,7 @@ fn is_root(folder: &Path) -> bool {
 /// Project files in order and what could not be read. The root and `main` are real paths. `main`
 /// is always included.
 pub fn find_files(root: &Path, main: Option<&Path>) -> (Vec<PathBuf>, Vec<(PathBuf, io::Error)>) {
-    let mut found = Found::default();
+    let mut found = Walked::default();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
         if let Err(error) = found.look(&folder, &mut folders) {
@@ -395,14 +405,14 @@ pub fn find_files(root: &Path, main: Option<&Path>) -> (Vec<PathBuf>, Vec<(PathB
 }
 
 #[derive(Default)]
-struct Found {
+struct Walked {
     files: Vec<PathBuf>,
     /// Links to files.
     links: Vec<PathBuf>,
     problems: Vec<(PathBuf, io::Error)>,
 }
 
-impl Found {
+impl Walked {
     /// Looks through one directory. Nested ones that are also in the project go to `folders`.
     fn look(&mut self, folder: &Path, folders: &mut Vec<PathBuf>) -> io::Result<()> {
         for entry in fs::read_dir(folder)? {

@@ -505,7 +505,8 @@ impl<'a, 'm> Code<'a, 'm> {
                 }
                 (ty, Passing::Place) if in_memory(ty) => {
                     self.borrowed.insert(id);
-                    self.own_pointer(ty).into()
+                    // It can lie in an array that the function gets too, so it is not `noalias`.
+                    "ptr".into()
                 }
                 (Ty::Array(_), _) => self.borrowed_array(id).into(),
                 _ => {

@@ -49,6 +49,7 @@ dependencies = [
  "dzyga-macro",
  "dzyga-native",
  "dzyga-runtime",
+ "dzyga-spins",
  "dzyga-syntax",
  "nix",
  "pulldown-cmark",
@@ -113,6 +114,13 @@ dependencies = [
 [[package]]
 name = "dzyga-runtime"
 version = "0.2.0"
+
+[[package]]
+name = "dzyga-spins"
+version = "0.2.0"
+dependencies = [
+ "dzyga-syntax",
+]
 
 [[package]]
 name = "dzyga-syntax"

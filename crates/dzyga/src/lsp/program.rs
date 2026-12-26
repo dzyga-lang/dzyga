@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use dzyga_ir::lower_seeing;
 use dzyga_macro::Expander;
+use dzyga_spins::Cache;
 use dzyga_syntax::{Error, Sources, Span, TokenKind, Tree, lex_at};
 
 use super::inside;
@@ -78,7 +79,11 @@ impl Program {
         let Ok((problems, parsed, spins)) = checked else {
             return;
         };
-        self.problems = problems;
+        // Nobody edits a downloaded spin, and it has no `Spinfile.lock` for its own spins. The
+        // project that needs it shows what is wrong.
+        let cache = Cache::find().ok();
+        let is_downloaded = root.is_some_and(|root| cache.is_some_and(|c| c.owner(root).is_some()));
+        self.problems = if is_downloaded { Vec::new() } else { problems };
         self.spins = spins;
         // The compiler was given full paths, and near the code they only take place.
         let folder = root.or_else(|| open.keys().next()?.parent());
@@ -258,8 +263,8 @@ fn with_limit<T>(project: &mut Project, code: impl FnOnce(&mut Project) -> T) ->
 }
 
 fn problems(sources: &Sources, errors: Vec<Error>, is_warning: bool) -> Vec<Problem> {
-    let errors = errors.into_iter().map(|error| {
-        let Error { span, message } = sources.explain(error);
+    let errors = sources.explain_all(errors).into_iter().map(|error| {
+        let Error { span, message } = error;
         let file = sources.file(span.start);
         let text = &file.text;
         let start = (span.start - file.start).min(text.len());

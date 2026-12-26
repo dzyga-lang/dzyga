@@ -79,6 +79,7 @@ pub use console::{Added, Console, Opened};
 pub use contracts::old_name;
 use debugger::Point;
 pub use debugger::Stopped;
+pub use decorators::PARAM;
 use decorators::{DecoratorInfo, Wrapped, only_calls};
 use enums::EnumInfo;
 use flow::{Changes, Flow, Key, place_of};
@@ -2388,7 +2389,7 @@ impl<'a> Builder<'a> {
             });
         }
 
-        let around = self.enter_repeated(place_of(body));
+        let around = self.enter_loop(span.start, place_of(body));
         let known = self.flow_now();
         // The counter is separate from the loop variable: that one can be changed in the body.
         let counter = self.emit(InstrKind::Move(first), items.span);

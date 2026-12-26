@@ -7,7 +7,7 @@ use dzyga_syntax::ast::ExprKind;
 use dzyga_syntax::{Keyword, Op, Span, StrPart, Token, TokenKind, Tree, lex_at};
 
 use crate::project::Project;
-use crate::{Show, compile, test, wrong_output};
+use crate::{Show, compile, install, test, wrong_output};
 
 /// Checks the file together with its project and returns the exit code. Reports a problem itself.
 pub fn check(path: &Path) -> Result<u8, ()> {
@@ -16,7 +16,9 @@ pub fn check(path: &Path) -> Result<u8, ()> {
 
 /// The same for the whole project with this root.
 pub fn check_all(root: &Path) -> Result<u8, ()> {
-    check_project(Project::read_all(root)?)
+    let described = install::check_descriptions(root);
+    let code = check_project(Project::read_all(root)?)?;
+    described.map(|()| code)
 }
 
 fn check_project(mut project: Project) -> Result<u8, ()> {

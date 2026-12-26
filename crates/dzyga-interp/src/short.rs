@@ -7,6 +7,7 @@ use dzyga_ir::{
     VarId, Wanted,
 };
 
+use crate::lent;
 use crate::ready;
 use crate::run::{Frame, Stack};
 use crate::steps::{as_self, check_method};
@@ -164,6 +165,9 @@ pub fn call(program: &Program, frames: &mut Stack, methods: &mut Methods, instr:
     vars.extend(receiver);
     let frame = running(frames);
     vars.extend(args.iter().map(|id| frame.vars[*id].clone()));
+    if lent::are_shared(&program.functions[func], &vars) {
+        return false;
+    }
     frames.push(Frame::new(program, func, vars, instr.target));
     true
 }
