@@ -41,7 +41,7 @@ fn first_call(def: &Def) -> Option<Span> {
     let mut first = def.body.first()?;
     loop {
         first = match &first.kind {
-            ExprKind::Try { value, .. } | ExprKind::Return(Some(value)) => value,
+            ExprKind::Return(Some(value)) => value,
             ExprKind::Assign {
                 op: Op::Assign,
                 value,

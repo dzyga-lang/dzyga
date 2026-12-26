@@ -7,8 +7,3 @@ rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 publish.workspace = true
-
-# The tests of the script run together with the others.
-[[example]]
-name = "drop_try"
-test = true
