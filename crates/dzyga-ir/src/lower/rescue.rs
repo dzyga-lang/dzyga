@@ -1,4 +1,4 @@
-//! Errors: `begin`, `rescue`, `finally` and `try`. `begin` with `rescue` is an IR region: an error
+//! Errors: `begin`, `rescue` and `finally`. `begin` with `rescue` is an IR region: an error
 //! from it goes to its handler, and the handler chooses a `rescue` with ordinary branches.
 
 use std::rc::Rc;

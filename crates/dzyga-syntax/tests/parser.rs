@@ -85,7 +85,6 @@ fn expr(e: &Expr) -> String {
             let bound = |e: &Option<Box<Expr>>| e.as_ref().map_or(String::new(), |e| expr(e));
             format!("({}{dots}{})", bound(start), bound(end))
         }
-        ExprKind::Try { value, .. } => format!("(try {})", expr(value)),
         ExprKind::Splat(value) => format!("*{}", expr(value)),
         ExprKind::Ternary { condition, yes, no } => {
             format!("({} ? {} : {})", expr(condition), expr(yes), expr(no))
@@ -722,9 +721,9 @@ fn neighbour_levels_of_precedence() {
     check("a || b && c", "(a || (b && c))");
     check("a && b || c", "((a && b) || c)");
     check("a..b || c", "(a..(b || c))");
-    check("try a..b", "(try (a..b))");
-    check("try a rescue b", "((try a) rescue b)");
-    check("v = try a rescue b", "v = ((try a) rescue b)");
+    check("a..b", "(a..b)");
+    check("a rescue b", "(a rescue b)");
+    check("v = a rescue b", "v = (a rescue b)");
     check("a.v = b if c", "if c { a.v() = b }");
 }
 
@@ -814,14 +813,6 @@ fn comparisons_and_ranges_do_not_chain() {
     assert_eq!(error("a < b < c"), format!("1:7 {message}"));
     assert_eq!(error("a == b != c"), format!("1:8 {message}"));
     assert_eq!(error("a..b..c"), "1:5 two ranges in a row are not allowed");
-}
-
-#[test]
-fn try_in_the_middle_needs_parens() {
-    check("a + (try b)", "(a + (try b))");
-    check("puts try f(1)", "puts((try f(1)))");
-    check("try f 1", "(try f(1))");
-    assert!(error("a + try b").contains("in parentheses"));
 }
 
 #[test]
@@ -1023,8 +1014,8 @@ fn new_variable_with_trailing_if() {
         "1:1 `v` is not visible anywhere else, write `v = if ... then ... end`"
     );
     check(
-        "v = 1\nv = try a rescue b if c",
-        "v = 1; if c { $v = ((try a) rescue b) }",
+        "v = 1\nv = a rescue b if c",
+        "v = 1; if c { $v = (a rescue b) }",
     );
     check("v = 1\nv = 2 if a", "v = 1; if a { $v = 2 }");
     check("v += 1 if a", "if a { v += 1 }");
@@ -1682,7 +1673,6 @@ fn errors_point_to_the_right_place() {
         ("next", "1:1 `next` outside a loop"),
         ("for n in 1..2 do\nend", "1:15 expected new line"),
         ("1 = 2", "1:1 a value cannot be assigned"),
-        ("a + try b", "1:5 put `try` in the middle"),
     ];
     for (source, expected) in cases {
         let message = error(source);
@@ -1942,7 +1932,6 @@ fn too_deep_or_long_is_an_error_not_a_crash() {
         "[*".repeat(deep),
         "Set[*".repeat(deep),
         format!("x = {}", "(..".repeat(deep)),
-        "try ".repeat(deep),
         "if a\n".repeat(deep),
         "a { ".repeat(deep),
         "a do\n".repeat(deep),
@@ -2560,13 +2549,11 @@ fn ternary() {
             "x = a || b ? 1 : 2 rescue 3",
             "x = (((a || b) ? 1 : 2) rescue 3)",
         ),
-        ("try a ? b : c", "(try (a ? b : c))"),
         ("a ? 1..2 : 3", "(a ? (1..2) : 3)"),
         ("a ? 1 : 2..3", "(a ? 1 : (2..3))"),
         ("1..2 ? 3 : 4", "((1..2) ? 3 : 4)"),
         ("puts 1 if a ? b : c", "if (a ? b : c) { puts(1) }"),
         ("a ? b : c if d", "if d { (a ? b : c) }"),
-        ("a ? (try b) : (try c)", "(a ? (try b) : (try c))"),
         // In a row.
         ("a ? 1 : b ? 2 : 3", "(a ? 1 : (b ? 2 : 3))"),
         ("a ? b ? 1 : 2 : 3", "(a ? (b ? 1 : 2) : 3)"),
@@ -2750,14 +2737,6 @@ fn errors_in_ternary() {
         assert!(message.contains("`a ? b :"), "{code}\n{message}");
     }
     for (code, expected) in [
-        (
-            "x ? try b : c",
-            "4:5 put `try` in the middle of an expression in parentheses",
-        ),
-        (
-            "x ? b : try c",
-            "4:9 put `try` in the middle of an expression in parentheses",
-        ),
         (
             "x ? add 1, 2 : 3",
             "4:5 parentheses are needed here: `add(...)`",
@@ -4503,7 +4482,7 @@ fn splat_in_a_call() {
         ),
         ("f(*(1..3))", "f(*(1..3))"),
         ("f(*a ? b : c)", "f(*(a ? b : c))"),
-        ("f(*try load)", "f(*(try load))"),
+        ("f(*load)", "f(*load)"),
         ("f(\n  *a,\n  *b\n)", "f(*a, *b)"),
         ("a.f(*b)", "a.f(*b)"),
         ("a?.f(*b)", "{a?.f(*b)}"),
@@ -4578,8 +4557,8 @@ fn test_next_to_code() {
         "x = 1; test \"a\" { x; y = 2 }; $x; y",
     );
     check(
-        "test \"a\" do\n  try f\nrescue NotFound\n  1\nfinally\n  2\nend",
-        "test \"a\" { begin { (try f) } rescue NotFound { 1 } finally { 2 } }",
+        "test \"a\" do\n  f\nrescue NotFound\n  1\nfinally\n  2\nend",
+        "test \"a\" { begin { f } rescue NotFound { 1 } finally { 2 } }",
     );
 }
 
@@ -4971,10 +4950,10 @@ fn options_of_tests_and_groups() {
 fn arounds_and_tags_of_hooks() {
     check(
         "describe A do\n  before tag: :db do\n    a = 1\n  end\n  after tag: :db do end\n  \
-         around do |example|\n    try example.run\n  end\n  \
+         around do |example|\n    example.run\n  end\n  \
          around tag: :slow do |e|\n    e.run\n  end\nend",
         "group A { before tag:db { a = 1 }; after tag:db {  }; \
-         around |example| { (try $example.run()) }; around tag:slow |e| { $e.run() } }",
+         around |example| { $example.run() }; around tag:slow |e| { $e.run() } }",
     );
     for (hook, place, word) in [
         ("around do", "2:3", "`around do |example|`"),
@@ -5065,7 +5044,7 @@ fn deep_groups() {
 /// Tests cut at any place give a tree or an error, not a crash.
 #[test]
 fn cut_tests_do_not_crash() {
-    let source = "test \"a\" do\n  assert (1 == 1) && try f\nrescue A\n  assert(2)\nend\n\
+    let source = "test \"a\" do\n  assert (1 == 1) && f\nrescue A\n  assert(2)\nend\n\
                   describe A::B do\n  let a : Int = 1\n  before do\n    assert x rescue 1\n  \
                   end\n  context \"b\" do\n    it \"c\" do\n      a = stub 1\n      b = stub A::B.go(c : Int) : \
                   Int\n        c\n      end\n    end\n  \
@@ -5085,8 +5064,8 @@ fn cut_tests_do_not_crash() {
 fn assert_takes_the_whole_condition() {
     check("assert (a || b) && c", "assert ((a || b) && c)");
     check(
-        "assert try acc.withdraw(80) == 20",
-        "assert (try (acc.withdraw(80) == 20))",
+        "assert acc.withdraw(80) == 20",
+        "assert (acc.withdraw(80) == 20)",
     );
     check("assert 1 == 2 if ready", "if ready { assert (1 == 2) }");
     check("assert find 5", "assert find(5)");
@@ -5094,12 +5073,12 @@ fn assert_takes_the_whole_condition() {
     check("assert !a", "assert (!a)");
     check("assert a ? b : c", "assert (a ? b : c)");
     check(
-        "assert (try load(5) rescue false)",
-        "assert ((try load(5)) rescue false)",
+        "assert (load(5) rescue false)",
+        "assert (load(5) rescue false)",
     );
     check(
-        "begin\n  assert try f\nrescue A\n  1\nend",
-        "begin { assert (try f) } rescue A { 1 }",
+        "begin\n  assert f\nrescue A\n  1\nend",
+        "begin { assert f } rescue A { 1 }",
     );
     check("if a then assert b end", "if a { assert b }");
 }
@@ -5134,14 +5113,88 @@ fn wrong_assert() {
     let text = "assert a == b, \"not equal\"";
     check_error(text, "1:14", &["`assert` only has a condition"]);
     check_error(
-        "assert try load(5) rescue false",
-        "1:20",
-        &["`assert (try load(5) rescue false)`"],
+        "assert load(5) rescue false",
+        "1:16",
+        &["`assert (load(5) rescue false)`"],
     );
     check_error("assert a = 5", "1:10", &["`==`"]);
 }
 
 // Words from Ruby
+
+/// The word that calls had before.
+#[test]
+fn try_from_old_code() {
+    let text = "there is no `try` keyword, just remove it: an error goes further by itself. Call \
+                your own function with this name with parentheses: `try(...)`";
+    for (code, place) in [
+        ("puts try find(1)", "1:6"),
+        ("x = try find(1) rescue 0", "1:5"),
+        ("a + (try b)", "1:6"),
+        ("a + try b", "1:5"),
+        ("a ? try b : c", "1:5"),
+        ("a ? b : try c", "1:9"),
+        ("\"#{try find(1)}\"", "1:4"),
+        ("try items.each do |n|\n  puts n\nend", "1:1"),
+        ("x = 1\nx += try f", "2:6"),
+        ("return try f", "1:8"),
+        ("assert try f == 1", "1:8"),
+        ("puts [try f, 1]", "1:7"),
+        ("a ?? try b", "1:6"),
+        ("try f if a", "1:1"),
+        ("1 if try f", "1:6"),
+        ("f(*try load)", "1:4"),
+        // How a value can start.
+        ("x = try [1]", "1:5"),
+        ("x = try -1", "1:5"),
+        ("x = try (a)", "1:5"),
+        ("x = try raise e", "1:5"),
+        ("x = try begin\n  1\nend", "1:5"),
+        ("x = try case n\nin 1 then 2\nend", "1:5"),
+        ("x = try if a then 1 else 2 end", "1:5"),
+        ("x = try super", "1:5"),
+        ("x = try @a", "1:5"),
+        ("x = try unless a then 1 else 2 end", "1:5"),
+        // Methods that call a block.
+        (
+            "decorator d\n  around do |call|\n    try call.run\n  end\nend",
+            "3:5",
+        ),
+        (
+            "def f(&block : Int -> Int)\n  try block.call(1)\nend",
+            "2:3",
+        ),
+        ("try f.await", "1:1"),
+        (
+            "describe A do\n  around do |example|\n    try example.run\n  end\nend",
+            "3:5",
+        ),
+        // A macro that nobody calls, and a function with this name.
+        ("macro m(x)\n  quote\n    try $x\n  end\nend", "3:5"),
+        ("def try(x : Int) : Int\n  x\nend\ntry 5", "4:1"),
+        ("# dynamic\nputs try title(7)", "2:6"),
+    ] {
+        assert_eq!(error(code), format!("{place} {text}"), "{code}");
+    }
+}
+
+#[test]
+fn try_is_an_ordinary_name() {
+    for source in [
+        "try = 5\nputs try + 1\nputs try - 1\nputs try -1\nputs try [1]",
+        "def try(x : Int) : Int\n  x\nend\nputs try(5)",
+        "user.try 5\nuser.try(5).try",
+        "f(try: 5)",
+        ":try",
+        "class A\n  try : Int\n  def f(b : Int)\n    try - 1\n    puts try\n    try [1]\n  end\nend",
+        "def f(try : Int)\n  try\nend",
+        "puts try, 1\nputs try if a\nputs a ? try : 1",
+        "puts try(find(1))",
+        "try { 1 }",
+    ] {
+        assert_eq!(parse(source).err(), None, "{source}");
+    }
+}
 
 #[test]
 fn until_from_ruby() {
