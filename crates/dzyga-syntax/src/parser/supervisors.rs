@@ -6,7 +6,7 @@ use crate::Span;
 use crate::ast::{Expr, ExprKind, Limit, Restart, Supervised, Supervisor};
 
 const LINES: &str = "in `supervisor` there can only be `restart :one`, `limit 3, within: \
-                     5.seconds`, `child Metrics` and `pool Mailer, size: 4`";
+                     5.seconds`, `child Metrics`, `pool Mailer, size: 4` and `on_error Metrics do |e|`";
 const RESTART: &str = "write `restart :one`, `restart :all` or `restart :rest`";
 const LIMIT: &str = "write it like this: `limit 3, within: 5.seconds`, with numbers right here";
 const POOL: &str = "write it like this: `pool Mailer, size: 4`, with a number more than zero";
@@ -40,6 +40,7 @@ impl Parser<'_> {
             restart: None,
             limit: None,
             lines: Vec::new(),
+            handlers: Vec::new(),
         };
         while self.peek().is_some() && !self.at_keyword(Keyword::End) {
             self.supervisor_line(&mut supervisor)?;
@@ -81,6 +82,9 @@ impl Parser<'_> {
                     None
                 };
                 supervisor.lines.push(Supervised { name, size });
+            }
+            Some(TokenKind::Name(name)) if name == "on_error" => {
+                supervisor.handlers.push(self.actor_on_error()?);
             }
             _ => return fail(word, LINES),
         }

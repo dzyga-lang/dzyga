@@ -1,5 +1,5 @@
-//! `on_error do |e, place, actor|`: the only one in the program. Its function has no name for the
-//! program, so nobody else can call it.
+//! `on_error do |e, place, actor|`: the only one in the program, and one more for each actor in
+//! `supervisor Root`. Their functions have no names for the program, so nobody else can call them.
 
 use std::rc::Rc;
 
@@ -38,7 +38,7 @@ impl Context {
         }
     }
 
-    fn collect_error_code<'a>(
+    pub fn collect_error_code<'a>(
         &mut self,
         def: &'a Def,
         items: &mut Vec<Item<'a>>,
@@ -59,7 +59,7 @@ impl Context {
 
     /// Any error can come there, so all of them are in the program.
     pub fn want_errors(&self) {
-        if self.on_error.is_some() {
+        if self.on_error.is_some() || self.has_handlers() {
             self.want_code_errors();
         }
     }

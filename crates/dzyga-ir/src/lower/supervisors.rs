@@ -1,12 +1,12 @@
 //! `supervisor Root`: checks of its lines, `Root.spawn(...)` and the name of an actor from a `pool`.
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Expr, Supervised, Supervisor};
+use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Expr, Supervised, Supervisor, TypePath};
 
 use super::scopes::{Missing, Named, Scope, path_names, with_article};
 use super::{Builder, Context, Item};
 use crate::root::{Line, Pool, Root};
-use crate::{ClassId, Constant, InstrKind, Ty, VarId};
+use crate::{ClassId, Constant, FuncId, InstrKind, Ty, VarId};
 
 const ROOT: &str = "Root";
 
@@ -30,15 +30,19 @@ impl Context {
         &mut self,
         supervisor: &'a Supervisor,
         items: &mut Vec<Item<'a>>,
+        next_id: &mut FuncId,
     ) {
         self.declare(Scope::FILE, ROOT, Named::Root, supervisor.name_span);
-        items.push(Item::Supervisor(supervisor, self.in_main));
+        let handlers = supervisor.handlers.iter();
+        let handlers = handlers.map(|own| self.collect_error_code(&own.def, items, next_id));
+        let handlers = handlers.collect();
+        items.push(Item::Supervisor(supervisor, self.in_main, handlers));
     }
 
     /// The actors can be found only when all classes are known.
     pub fn find_supervised(&mut self, items: &[Item]) {
         for item in items {
-            let Item::Supervisor(supervisor, in_main) = item else {
+            let Item::Supervisor(supervisor, in_main, handlers) = item else {
                 continue;
             };
             let mut root = Root {
@@ -61,6 +65,19 @@ impl Context {
                 }
                 let pool = line.size.map(|size| self.pool_place(class, size));
                 root.lines.push(Line { class, pool });
+            }
+            for (own, func) in supervisor.handlers.iter().zip(handlers) {
+                let Some(class) = self.actor(&own.actor, "`on_error` in `Root` is for an actor")
+                else {
+                    continue;
+                };
+                if root.handler(class).is_some() {
+                    let name = &self.classes[class].name;
+                    let message = format!("`{name}` already has its own `on_error`");
+                    self.error(own.actor.span, message);
+                    continue;
+                }
+                root.handlers.push((class, *func));
             }
             self.root = Some(Declared {
                 root,
@@ -89,30 +106,33 @@ impl Context {
 
     /// The actor in this line, if it fits.
     fn supervised(&mut self, line: &Supervised) -> Option<ClassId> {
-        let path: Vec<&str> = line.name.path.iter().map(String::as_str).collect();
+        let id = self.actor(&line.name, "`Root` starts only actors")?;
+        let Some(problem) = self.misfit(id, line.size.is_some()) else {
+            return Some(id);
+        };
+        self.error(line.name.span, problem);
+        None
+    }
+
+    /// The actor with this name. `rule` says why nothing else fits.
+    fn actor(&mut self, written: &TypePath, rule: &str) -> Option<ClassId> {
+        let path: Vec<&str> = written.path.iter().map(String::as_str).collect();
         let name = path.join("::");
-        let found = match self.find_path(Scope::FILE, &path) {
-            Ok(Named::Class(id)) if self.classes[id].is_actor() => Ok(id),
-            Ok(Named::Class(id)) => Err(with_article(self.classes[id].kind)),
-            Ok(named) => Err(self.with_article(named)),
+        let what = match self.find_path(Scope::FILE, &path) {
+            Ok(Named::Class(id)) if self.classes[id].is_actor() => return Some(id),
+            Ok(Named::Class(id)) => with_article(self.classes[id].kind),
+            Ok(named) => self.with_article(named),
             Err(Missing::Error(_)) if path.len() == 1 => {
-                self.error(line.name.span, format!("there is no actor `{name}`"));
+                self.error(written.span, format!("there is no actor `{name}`"));
                 return None;
             }
             Err(Missing::Error(message)) => {
-                self.error(line.name.span, message);
+                self.error(written.span, message);
                 return None;
             }
             Err(Missing::Told | Missing::Parent(_)) => return None,
         };
-        let problem = match found {
-            Ok(id) => match self.misfit(id, line.size.is_some()) {
-                None => return Some(id),
-                Some(problem) => problem,
-            },
-            Err(what) => format!("`{name}` is {what}, `Root` starts only actors"),
-        };
-        self.error(line.name.span, problem);
+        self.error(written.span, format!("`{name}` is {what}, {rule}"));
         None
     }
 
@@ -151,6 +171,11 @@ impl Context {
     pub fn root(&self) -> Root {
         let declared = self.root.as_ref();
         declared.map_or_else(Root::default, |declared| declared.root.clone())
+    }
+
+    pub fn has_handlers(&self) -> bool {
+        let root = self.root.as_ref();
+        root.is_some_and(|declared| !declared.root.handlers.is_empty())
     }
 
     pub fn pool(&self, class: ClassId) -> Option<Pool> {

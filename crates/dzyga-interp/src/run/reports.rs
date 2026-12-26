@@ -138,8 +138,9 @@ impl Stack<'_> {
         for mut record in self.records.drain(..) {
             record.print(program, output)?;
             // A random test of a contract looks only for its own error.
-            let is_wanted = program.on_error.is_some() && output.watch.is_none();
-            if let Some(report) = record.report.take().filter(|_| is_wanted) {
+            let is_whole = output.watch.is_none();
+            let is_wanted = |report: &Report| is_whole && program.handler(report.actor).is_some();
+            if let Some(report) = record.report.take().filter(is_wanted) {
                 self.reports.add(report);
             }
         }
@@ -233,10 +234,10 @@ impl Stack<'_> {
         stop: Stop,
     ) -> io::Result<Stop> {
         let broken = self.broken.take();
-        if program.on_error.is_none() || !output.is_whole {
+        if !program.has_handlers() || !output.is_whole {
             return Ok(stop);
         }
-        if let Some(broken) = broken {
+        if let Some(broken) = broken.filter(|_| program.on_error.is_some()) {
             let actor = None;
             self.reports.add(Report { broken, actor });
         }
@@ -297,6 +298,9 @@ pub(super) fn go_on(
         frames.reports.skip_all();
     }
     let next = frames.reports.waiting.pop_front();
+    let func = next
+        .as_ref()
+        .and_then(|report| program.handler(report.actor));
     let frame = frames.last_mut().expect("it is running now");
     frame.vars[0] = Value::Nil;
     let Some(Steps::Report(reporting)) = frame.steps.as_deref_mut() else {
@@ -313,7 +317,7 @@ pub(super) fn go_on(
             .map(|(name, shown, value)| (*name, value, &**shown));
         output.log("error", "on_error failed", values)?;
     }
-    let (Some(report), Some(func)) = (next, program.on_error) else {
+    let (Some(report), Some(func)) = (next, func) else {
         frames.print_skipped(output)?;
         frames.pop();
         frames.stop_report_clock();

@@ -247,10 +247,12 @@ impl Context {
                     self.factories.texts.push(Rc::new((**factory).clone()))
                 }
                 ExprKind::Table(table) => self.collect_table(scope, table, items),
+                ExprKind::Supervisor(supervisor) => {
+                    self.collect_supervisor(supervisor, items, next_id);
+                }
                 ExprKind::TypeName(one) => {
                     self.collect_type_name(scope, one, statement.span, items);
                 }
-                ExprKind::Supervisor(supervisor) => self.collect_supervisor(supervisor, items),
                 ExprKind::OnError(def) => self.collect_on_error(def, items, next_id),
                 _ => {}
             }

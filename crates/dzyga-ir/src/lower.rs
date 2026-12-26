@@ -572,8 +572,8 @@ enum Item<'a> {
     Setup(&'a TestSetup),
     /// A shared table has no code, only types.
     Table(ScopeId, ConstId, &'a SharedTable),
-    /// Whether it is in the file being run.
-    Supervisor(&'a Supervisor, bool),
+    /// Whether it is in the file being run, and the functions of its `on_error`.
+    Supervisor(&'a Supervisor, bool, Vec<FuncId>),
     /// The code of `on_error` and the number of its function.
     OnError(FuncId, &'a Def),
     /// `type Rows = Array(Int)`: it has no code.

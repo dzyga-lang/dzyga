@@ -18,7 +18,7 @@ cargo run -- run examples/hello.dzg
 cargo run -- build examples/numbers.dzg && ./numbers
 ```
 
-`on_error` ends with an error on purpose: the block gets it before the program stops, so the exit code is 1.
+`on_error` ends with an error on purpose: the block gets it before the program stops, so the exit code is 1. `Billing` has its own `on_error` in `supervisor Root` there.
 
 `script` gets an argument and input, and ends with exit code 3:
 

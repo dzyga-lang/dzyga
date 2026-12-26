@@ -38,3 +38,13 @@ fn on_error_is_not_supported_yet() {
         &[("2:1", "not supported yet: `on_error`")],
     );
 }
+
+#[test]
+fn on_error_of_an_actor_is_not_supported_yet() {
+    check_errors(
+        "on_error_actor",
+        "actor Billing\n  n : Int = 0\nend\nsupervisor Root\n  on_error Billing do |e|\n    puts \
+         e.message\n  end\nend\nputs 1\n",
+        &[("5:3", "not supported yet: `on_error`")],
+    );
+}

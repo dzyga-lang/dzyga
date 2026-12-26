@@ -601,6 +601,10 @@ impl Full<'_> {
                 for line in &mut one.lines {
                     self.type_path(&mut line.name, at);
                 }
+                for own in &mut one.handlers {
+                    self.type_path(&mut own.actor, at);
+                    self.def(&mut own.def, at);
+                }
             }
             ExprKind::Timer(timer) => {
                 self.expr(&mut timer.time, at);

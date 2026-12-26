@@ -1139,6 +1139,43 @@ fn on_error_changes() {
     watch.end();
 }
 
+/// The same for `on_error` of one actor in `supervisor Root`.
+#[cfg(unix)]
+#[test]
+fn on_error_of_an_actor_changes() {
+    let main = "actor Job\n  def run(n : Int) : Int\n    1 / n\n  end\nend\njob = Job.spawn\nputs \
+                \"ready\"\nloop do\n  line = gets\n  break if !line\n  puts line\n  job.run(0) rescue \
+                0\nend\n";
+    let root = |word: &str| {
+        format!(
+            "supervisor Root\n  on_error Job do |e|\n    puts \"{word} #{{e.message}}\"\n  end\nend\n"
+        )
+    };
+    let files = [
+        ("Spinfile", ""),
+        ("main.dzg", main),
+        ("lib/root.dzg", &root("old")),
+    ];
+    let mut watch = Watch::start("actor_on_error", &files, &["main.dzg"]);
+    watch.out.expect(&["ready"]);
+    watch.say("a");
+    watch.out.expect(&["a", "old division by zero"]);
+    let program = watch.program();
+    let log = "[error] actor down name=\"Job\" error=\"division by zero\" at=\"main.dzg:3:5\"";
+    watch.save("lib/root.dzg", &root("new"));
+    watch.errors.expect(&[log, &reloaded("lib/root.dzg")]);
+    watch.say("b");
+    watch.out.expect(&["b", "new division by zero"]);
+    assert_eq!(watch.program(), program);
+    watch.save("lib/root.dzg", "supervisor Root\nend\n");
+    watch.errors.expect(&[log, &changed("lib/root.dzg")]);
+    watch.out.expect(&["ready"]);
+    watch.say("c");
+    watch.out.expect(&["c"]);
+    watch.errors.expect(&[log]);
+    watch.end();
+}
+
 /// The file for a macro changes while the program waits.
 #[test]
 fn file_for_a_macro_while_the_program_works() {
