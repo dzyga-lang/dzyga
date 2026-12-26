@@ -267,6 +267,11 @@ impl Context {
                 let Ok(named) = found else {
                     return Err(format!("there is no type `{path}`"));
                 };
+                if let Named::TypeName(_) = named {
+                    return Err(format!(
+                        "`{path}` is a second name of a type, write its own name after `extend`"
+                    ));
+                }
                 let ty = match named {
                     Named::Enum(_) => self.base_of(named),
                     Named::Class(id)
@@ -506,8 +511,8 @@ impl Context {
             }
         };
         let class = &self.classes[id];
-        let is_struct = class.kind == ClassKind::Struct;
-        if is_common || is_struct && name == "with" || class.has_library(name) {
+        let has_with = class.kind == ClassKind::Struct && !class.is_wrapper;
+        if is_common || has_with && name == "with" || class.has_library(name) {
             return Some(class.title());
         }
         // What the extension itself has added does not count.

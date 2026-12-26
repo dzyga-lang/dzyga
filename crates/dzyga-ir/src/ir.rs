@@ -1,9 +1,10 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub use dzyga_syntax::ast::{Borrow, ClassKind, ContractKind, TimerWord};
-use dzyga_syntax::{Sources, Span, bang_hint};
+use dzyga_syntax::{Sources, Span, VALUE, bang_hint};
 
 use crate::generics::{Classes, Enums, Params, made_id, made_number};
 use crate::methods::{self, SUPER_LIBRARY, library_method};
@@ -457,6 +458,8 @@ pub struct Class {
     pub group: bool,
     /// The class of the only object of a `config`: it is never changed.
     pub is_config: bool,
+    /// `struct OrderId(Int)`: a struct whose only field is `value`. The field never changes.
+    pub is_wrapper: bool,
     /// Whether it is declared in a dynamic file.
     pub is_dynamic: bool,
     /// Full name: `Shop::Item`.
@@ -645,6 +648,17 @@ impl Class {
         self.kind == ClassKind::Actor
     }
 
+    /// The type of the value in `struct OrderId(Int)`.
+    pub fn wrapped(&self) -> Option<Ty> {
+        let field = self.fields.first().filter(|_| self.is_wrapper);
+        field.map(|field| field.ty)
+    }
+
+    /// Why `value` of `struct OrderId(Int)` cannot be written.
+    pub fn never_written(&self) -> String {
+        never_written(&self.name)
+    }
+
     /// The method of the class itself that gives a new object.
     pub fn maker(&self) -> &'static str {
         maker(self.kind)
@@ -696,6 +710,10 @@ impl Class {
         let is_setter = |method: &&Method| method.name.strip_suffix('=') == Some(field);
         self.methods.iter().find(is_setter)
     }
+}
+
+pub(crate) fn never_written(class: &str) -> String {
+    format!("`{VALUE}` of `{class}` never changes. Create a new one: `{class}.new(...)`")
 }
 
 pub(crate) fn title(kind: ClassKind, name: &str) -> String {
@@ -1214,6 +1232,8 @@ pub struct Types {
     params: RefCell<Vec<Rc<str>>>,
     /// Classes and enums with parameters.
     generic: RefCell<HashMap<Ty, Params>>,
+    /// `Rows` in `type Rows = Array(Int)`, only for errors. The first name stays.
+    second_names: RefCell<HashMap<Ty, Arc<str>>>,
 }
 
 impl Default for Types {
@@ -1227,6 +1247,7 @@ impl Default for Types {
             ])),
             params: RefCell::default(),
             generic: RefCell::default(),
+            second_names: RefCell::default(),
         }
     }
 }
@@ -1235,6 +1256,20 @@ impl Default for Types {
 const MAX_TYPE: usize = 1000;
 
 impl Types {
+    /// The code calls this type so.
+    pub fn call(&self, ty: Ty, name: &Arc<str>) {
+        let mut names = self.second_names.borrow_mut();
+        names.entry(ty).or_insert_with(|| name.clone());
+    }
+
+    /// The type for an error, `full` is its usual name.
+    pub fn with_second_name(&self, ty: Ty, full: String) -> String {
+        match self.second_names.borrow().get(&ty) {
+            Some(name) => format!("`{name}`, that is `{full}`"),
+            None => format!("`{full}`"),
+        }
+    }
+
     pub fn array(&self, item: Ty) -> Ty {
         self.make(Inner::One(item), Ty::Array)
     }

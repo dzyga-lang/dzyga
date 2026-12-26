@@ -95,7 +95,7 @@ impl Builder<'_> {
             Some(Named::Enum(id)) => ("a type", self.cx.enums[id].about.name.clone()),
             Some(Named::Module(id)) => ("a module", self.cx.scopes[id].name.clone()),
             Some(Named::Table(id)) => ("a shared table", self.cx.constants[id].name.clone().into()),
-            Some(Named::Const(_)) | None => return false,
+            Some(Named::Const(_) | Named::TypeName(_)) | None => return false,
         };
         let message = format!(
             "`{owner}` is {what}, it cannot be `nil`. Write it with a dot: `{owner}.{name}`"

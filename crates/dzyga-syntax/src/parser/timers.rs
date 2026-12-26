@@ -236,6 +236,7 @@ impl Parser<'_> {
             ty: Some(Type {
                 kind,
                 span: ty.span,
+                named: None,
             }),
             default: None,
             span: param.1,

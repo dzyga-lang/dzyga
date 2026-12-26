@@ -665,7 +665,7 @@ fn implicit_calls_can_only_panic() {
 
 #[test]
 fn bang() {
-    let words = &["`add!`", "write `add ?? panic"];
+    let words = &["`add!`", "write `add ?? raise ..."];
     check_error(ADD, "puts add!(1, 2)", "add!(1, 2)", words);
     let lib = "# dynamic\ndef add!(a, b) : Int\n  a + b\nend";
     check(lib, "puts add!(1, 2)", "3\n");
@@ -2170,5 +2170,41 @@ fn key_of_a_dynamic_actor() {
         "Wallet.at(5).go",
         "self.id",
         &["`key`", "cannot be changed"],
+    );
+}
+
+// `struct OrderId(Int)`
+
+#[test]
+fn struct_of_one_value() {
+    let ids = "struct OrderId(Int)\nstruct UserId(Int)\ndef block(id : UserId)\nend\n\
+               def show(id : OrderId) : String\n  \"order #{id}\"\nend\n";
+    let dynamic = |code: &str| format!("# dynamic\ndef f(id) : Dynamic\n  {code}\nend");
+    let call = "id = OrderId.new(5)\nputs f(id).as(String)";
+    // The program itself is `main.dzg`, and the types are there too.
+    check(&dynamic("show(id)"), &format!("{ids}{call}"), "order 5\n");
+    for (code, words) in [
+        ("block(id)", &["UserId", "OrderId"][..]),
+        ("show(5)", &["OrderId", "Int"]),
+        ("OrderId.new(\"a\")", &["Int", "String"]),
+    ] {
+        let main = format!("{ids}{call}");
+        let End::Output(_, Some((place, message))) = launch(&dynamic(code), &main) else {
+            panic!("{code}: {:?}", launch(&dynamic(code), &main));
+        };
+        assert!(message.starts_with("TypeError: "), "{place}: {message}");
+        for word in words {
+            assert!(message.contains(word), "{message}");
+        }
+    }
+    // Back: the value of a dynamic file is checked.
+    let lib = "# dynamic\ndef five : Dynamic\n  5\nend\ndef id : Dynamic\n  OrderId.new(5)\nend";
+    check(lib, &format!("{ids}puts show(id.as(OrderId))"), "order 5\n");
+    check_panic(
+        lib,
+        &format!("{ids}five.as(OrderId)"),
+        "",
+        "five.as(OrderId)",
+        &["OrderId", "Int 5"],
     );
 }

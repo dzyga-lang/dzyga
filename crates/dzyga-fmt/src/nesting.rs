@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use dzyga_syntax::{Keyword, Op, Token, TokenKind};
+use dzyga_syntax::{Keyword, Op, Token, TokenKind, is_one_line};
 
 /// What a sign does where one sign can do several things.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,8 +57,22 @@ pub fn read(
     indent_branches: bool,
     column: impl Fn(&Token) -> usize,
 ) -> Nesting {
+    // How deep the line of this place is.
+    let indent = |place: usize| {
+        let at = tokens.partition_point(|token| token.span.start <= place) - 1;
+        let is_end = |token: &Token| token.kind == TokenKind::Newline;
+        let first = tokens[..at]
+            .iter()
+            .rposition(is_end)
+            .map_or(0, |end| end + 1);
+        column(&tokens[first])
+    };
+    let one_line = (0..tokens.len()).filter(|at| {
+        tokens[*at].kind == TokenKind::Keyword(Keyword::Struct) && is_one_line(tokens, *at, indent)
+    });
     let mut reader = Reader {
         tokens,
+        one_line: one_line.collect(),
         locals,
         indent_branches,
         frames: Vec::new(),
@@ -164,6 +178,8 @@ impl Kind {
 
 struct Reader<'a> {
     tokens: &'a [Token],
+    /// Every `struct OrderId(Int)` without a body.
+    one_line: HashSet<usize>,
     locals: &'a HashSet<usize>,
     indent_branches: bool,
     frames: Vec<Frame>,
@@ -350,6 +366,7 @@ impl Reader<'_> {
     /// What the word opens, if after it there is a body with `end`.
     fn opened(&self, at: usize, before: Option<usize>) -> Option<Kind> {
         Some(match self.keyword(at)? {
+            Keyword::Struct if self.one_line.contains(&at) => return None,
             Keyword::Class
             | Keyword::Struct
             | Keyword::Enum

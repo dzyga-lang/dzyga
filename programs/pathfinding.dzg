@@ -219,7 +219,7 @@ class Grid
     came_from : Hash(Point, Point) = {}
     done : Set(Point) = Set[]
     while heap.size > 0
-      point = heap.pop ?? panic("the heap is empty")
+      point = heap.pop ?? raise NoPath.new(from: start, to: finish)
       next if done.include?(point)
       done << point
       return route(came_from, done.size) if point == finish

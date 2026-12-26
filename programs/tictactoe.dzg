@@ -17,6 +17,10 @@ error WrongMove
   message : String
 end
 
+error NoOpponent < CodeError
+  message : String = "an empty cell has no opponent"
+end
+
 LINES = [
   (0, 1, 2), (3, 4, 5), (6, 7, 8),
   (0, 3, 6), (1, 4, 7), (2, 5, 8),
@@ -26,7 +30,7 @@ LINES = [
 def other(mark : Mark) : Mark
   in :cross  then :nought
   in :nought then :cross
-  in :empty  then panic("an empty cell has no opponent")
+  in :empty  then raise NoOpponent.new
 end
 
 def show(mark : Mark) : String
@@ -98,7 +102,7 @@ class Player
   end
 
   def choose(board : Board) : Int raises WrongMove
-    panic "a player must know how to choose"
+    raise WrongMove.new(message: "a player must know how to choose")
   end
 end
 

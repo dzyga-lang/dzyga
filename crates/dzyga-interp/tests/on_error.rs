@@ -644,3 +644,13 @@ fn without_actors_nothing_is_wrong() {
     check(TELL, "", 0);
     wrong("on_error do |e|\n  puts e.nothing\nend", "e.nothing", &[]);
 }
+
+/// A second name of a type works in the body too.
+#[test]
+fn second_name_of_a_type() {
+    check(
+        "type Numbers = Array(Int)\non_error do |e|\n  all : Numbers = [1, 2]\n  puts all.size\nend\n1 / 0",
+        "2\n",
+        1,
+    );
+}

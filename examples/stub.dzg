@@ -1,8 +1,13 @@
 # Run: dzyga test examples/stub.dzg
 
+error NoNetwork < CodeError
+  url : String
+  message : String = "no network in this example: #{url}"
+end
+
 module Http
   def get(url : String) : String
-    panic "no network in this example: #{url}"
+    raise NoNetwork.new(url:)
   end
 end
 

@@ -414,3 +414,12 @@ fn environment_of_the_config_command() {
         assert!(errors.contains("Usage"), "{errors}");
     }
 }
+
+#[test]
+fn second_name_of_a_type() {
+    let source = "type Port = Int\nconfig App\n  port : Port = env(\"PORT\", default: 80)\nend\n\
+                  puts App.port\n";
+    let folder = save("type_name", &[("main.dzg", source)]);
+    prints(&folder, RUN, &[], "80\n");
+    prints(&folder, RUN, &[("PORT", "81")], "81\n");
+}

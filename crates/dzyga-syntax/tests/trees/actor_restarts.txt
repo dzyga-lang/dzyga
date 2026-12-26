@@ -12,10 +12,13 @@ puts($printer.pages())
 begin { $printer.print(3, 0) } rescue $e : ActorDown { puts($e.message()) }
 def twice(printer : Printer) : Int raises ActorDown { ($printer.print(1, 0) + $printer.print(2, 0)) }
 puts((twice($printer) rescue 0))
+error NoPrinter < CodeError
+  message : String = <"there is no own printer">
+end
 actor Office
   own : Printer? = nil
   def on_start() { self.own() = Printer.spawn(name: <"own">) }
-  def own() : Printer { (own ?? panic(<"there is no own printer">)) }
+  def own() : Printer { (own ?? raise NoPrinter.new()) }
   def work() : Int { self.own().print(1, 0) }
 end
 office = Office.spawn()

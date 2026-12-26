@@ -183,7 +183,7 @@ fn wrong_calls() {
             ["`sort_by`", "the block gives `Bool`"],
         ),
         ("bag.select { |n| n }", "n", ["`Bool`", "`Int`"]),
-        ("bag.map! { |n| n }", "", ["`map!`", "`map ?? panic"]),
+        ("bag.map! { |n| n }", "", ["`map!`", "`map ?? raise ..."]),
         ("bag.nope", "", ["`nope`", "`Bag`"]),
         ("bag.map { |n| n.nope }", "n.nope", ["`Int`", "`nope`"]),
         (

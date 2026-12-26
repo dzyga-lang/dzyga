@@ -138,7 +138,10 @@ fn wrong_calls() {
     ] {
         same_errors(source);
     }
-    let words = &["`Kernel` has no function `exit!`", "write `exit ?? panic"];
+    let words = &[
+        "`Kernel` has no function `exit!`",
+        "write `exit ?? raise ...",
+    ];
     wrong("Kernel.exit!", "Kernel.exit!", words);
 }
 

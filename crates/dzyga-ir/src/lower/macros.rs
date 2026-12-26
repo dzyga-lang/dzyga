@@ -112,6 +112,7 @@ fn as_def(declared: &Macro, name: &str) -> Expr {
             args: Vec::new(),
         },
         span,
+        named: None,
     };
     let def = Def {
         name: name.to_string(),

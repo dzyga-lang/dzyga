@@ -24,9 +24,9 @@ pub use parser::timers::{
     START_TIMERS, is_hidden, original_name, plain_name, plain_names, shown_method,
 };
 pub use parser::{
-    BUILTIN_TYPES, Broken, CallPlace, Known, MacroArg, MacroCall, Macros, Part, Read, Tree,
-    WORDS_FOR_MACROS, check_from, check_last, check_together, has_use, macro_names, no_borrow,
-    not_literal, parse, parse_at, parse_one, parse_part, read_unsure,
+    BUILTIN_TYPES, Broken, CallPlace, Known, MacroArg, MacroCall, Macros, Part, Read, Tree, VALUE,
+    WORDS_FOR_MACROS, check_from, check_last, check_together, has_use, indent, is_one_line,
+    macro_names, no_borrow, not_literal, parse, parse_at, parse_one, parse_part, read_unsure,
 };
 pub use ruby::{bang_hint, ruby_hint};
 pub use similar::similar;

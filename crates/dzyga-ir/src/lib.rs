@@ -42,6 +42,6 @@ pub use rust::{RustFunction, RustType, rust_functions};
 pub use shorten::shorten;
 pub use structs::{Misfit, Use, arrange, closed_hook, is_exact};
 pub use types::{
-    SEND, Unsupported, accepts, block_methods, builtin_methods, is_by_name, is_complete,
+    SEND, TO_JSON, Unsupported, accepts, block_methods, builtin_methods, is_by_name, is_complete,
     own_operator, same, type_name,
 };

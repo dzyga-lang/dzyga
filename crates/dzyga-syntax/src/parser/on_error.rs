@@ -91,10 +91,18 @@ fn error_param(name: String, span: Span, ty: &str, is_optional: bool) -> Param {
         path: vec![ty.into()],
         args: Vec::new(),
     };
-    let mut ty = Type { kind, span };
+    let mut ty = Type {
+        kind,
+        span,
+        named: None,
+    };
     if is_optional {
         let kind = TypeKind::Optional(Box::new(ty));
-        ty = Type { kind, span };
+        ty = Type {
+            kind,
+            span,
+            named: None,
+        };
     }
     Param {
         name,

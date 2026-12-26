@@ -1,5 +1,9 @@
+error NoNetwork < CodeError
+  url : String
+  message : String = <"no network in this example: " #{url}>
+end
 module Http
-  def get(url : String) : String { panic(<"no network in this example: " #{$url}>) }
+  def get(url : String) : String { raise NoNetwork.new(url: $url) }
 end
 module Weather
   def now(city : String) : String { Http.get(<"weather/" #{$city}>) }

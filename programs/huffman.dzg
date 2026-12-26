@@ -6,6 +6,23 @@ error DecodeError
   message : String = "#{problem} at bit #{position}"
 end
 
+error EmptyQueue < CodeError
+  message : String = "the queue is empty"
+end
+
+error EmptyText < CodeError
+  message : String = "the text is empty"
+end
+
+error NoCode < CodeError
+  char : String
+  message : String = "no code for `#{char}`"
+end
+
+error UnknownNode < CodeError
+  message : String = "a node is a leaf or a branch"
+end
+
 # workaround: no String#chars and no way to read one character of a string.
 # Strings can only be compared, so every character is found by a binary search in this table.
 ASCII = [
@@ -112,7 +129,7 @@ class Queue
   end
 
   def pop : Node
-    panic "the queue is empty" if left == 0
+    raise EmptyQueue.new if left == 0
     left -= 1
     nodes[left]
   end
@@ -127,7 +144,7 @@ class Codec
   private codes : Hash(String, String) = {}
 
   def self.for_text(text : String) : Codec
-    panic "the text is empty" if text == ""
+    raise EmptyText.new if text == ""
     counts : Hash(String, Int) = {}
     for char in chars(text)
       counts[char] = (counts[char] ?? 0) + 1
@@ -156,7 +173,7 @@ class Codec
   end
 
   def encode(text : String) : String
-    join(chars(text).map { |char| codes[char] ?? panic("no code for `#{char}`") }, "")
+    join(chars(text).map { |char| codes[char] ?? raise NoCode.new(char:) }, "")
   end
 
   def decode(bits : String) : String raises DecodeError
@@ -171,7 +188,7 @@ class Codec
         in _ : Branch then raise DecodeError.new(position:, problem: "wrong bit `#{bit}`")
         # The text has only one different character, its code is "0".
         in leaf : Leaf then leaf
-        in _ then panic "a node is a leaf or a branch"
+        in _ then raise UnknownNode.new
       end
       case node
         in leaf : Leaf
@@ -201,7 +218,7 @@ class Codec
       in branch : Branch
         visit(branch.zero, "#{code}0")
         visit(branch.one, "#{code}1")
-      in _ then panic "a node is a leaf or a branch"
+      in _ then raise UnknownNode.new
     end
   end
 
@@ -212,7 +229,7 @@ class Codec
         puts "#{indent}+ #{branch.weight}"
         draw_node(branch.zero, "#{indent}  ")
         draw_node(branch.one, "#{indent}  ")
-      in _ then panic "a node is a leaf or a branch"
+      in _ then raise UnknownNode.new
     end
   end
 end

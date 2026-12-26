@@ -124,6 +124,11 @@ impl<'a> Docs<'a> {
             let params: Vec<&str> = params.iter().map(|param| &*param.name).collect();
             title += &format!("({})", params.join(", "));
         }
+        if let DeclaredKind::Class(class) = entry.declared.kind
+            && class.is_wrapper
+        {
+            title += &format!("({})", self.code(class.fields[0].ty.span));
+        }
         if let DeclaredKind::Class(Class {
             parent: Some(parent),
             ..
@@ -138,6 +143,14 @@ impl<'a> Docs<'a> {
     /// `name` with the parameters and the type of the result.
     pub(super) fn signature(&self, entry: &Entry, name: &str) -> String {
         let after = |span: Span| self.header(span.end);
+        if let DeclaredKind::TypeName(one) = entry.declared.kind {
+            let params: Vec<&str> = one.params.iter().map(|param| &*param.name).collect();
+            let params = match params.as_slice() {
+                [] => String::new(),
+                _ => format!("({})", params.join(", ")),
+            };
+            return format!("type {name}{params} = {}", self.code(one.ty.span));
+        }
         let rest = match entry.declared.kind {
             DeclaredKind::Function(def) => after(def.name_span),
             DeclaredKind::Method(method) => after(method.def.name_span),

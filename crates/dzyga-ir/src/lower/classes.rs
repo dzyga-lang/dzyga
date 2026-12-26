@@ -16,9 +16,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{
-    self, Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Mark, Method, Type, TypeKind,
+    self, Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Label, Mark, Method, Type, TypeKind,
 };
-use dzyga_syntax::{Error, Op, Span, bang_hint, is_hidden};
+use dzyga_syntax::{Error, Op, Span, VALUE, bang_hint, is_hidden};
 
 use super::debugger::Point;
 use super::extensions::{ExtensionInfo, TextName};
@@ -66,6 +66,8 @@ pub struct ClassInfo {
     pub(super) hidden: Hidden,
     /// The class of the only object of a `config`.
     pub(super) is_config: bool,
+    /// `struct OrderId(Int)`
+    pub is_wrapper: bool,
     /// The number of the first `before`, `it` and so on, if it is the class of a group or a copy of
     /// `test_setup`.
     code: FuncId,
@@ -220,6 +222,16 @@ impl ClassInfo {
 
     pub fn is_config(&self) -> bool {
         self.is_config
+    }
+
+    /// The type of the value in `struct OrderId(Int)`.
+    pub fn wrapped(&self) -> Option<Ty> {
+        let field = self.fields.first().filter(|_| self.is_wrapper);
+        field.map(|field| field.ty)
+    }
+
+    pub fn first_field(&self) -> Option<&str> {
+        self.fields.first().map(|field| &*field.name)
     }
 
     /// The class whose text has the code: for a copy of a mixin it is the mixin itself.
@@ -633,6 +645,7 @@ impl ClassInfo {
             keyed: self.keyed,
             group: self.hidden != Hidden::No,
             is_config: self.is_config,
+            is_wrapper: self.is_wrapper,
             is_dynamic: self.is_dynamic,
             name: self.name.clone(),
             parent: self.parent,
@@ -673,6 +686,7 @@ impl Generic for Rc<ClassInfo> {
             keyed: self.keyed,
             hidden: self.hidden,
             is_config: self.is_config,
+            is_wrapper: self.is_wrapper,
             code: self.code,
             is_dynamic: self.is_dynamic,
             package: self.package.clone(),
@@ -898,6 +912,7 @@ impl Context {
             keyed: keyed(class),
             hidden: Hidden::No,
             is_config: false,
+            is_wrapper: class.is_wrapper,
             code: own.code,
             is_dynamic,
             package,
@@ -939,7 +954,7 @@ impl Context {
         let fields = class.fields.iter().map(|field| FieldInfo {
             name: field.name.as_str().into(),
             access: match field.mark {
-                None if kind == ClassKind::Struct => Access::ReadWrite,
+                None if kind == ClassKind::Struct && !class.is_wrapper => Access::ReadWrite,
                 None => Access::Read,
                 Some((Mark::Writable, _)) => Access::ReadWrite,
                 Some((Mark::Private, _)) => Access::Private,
@@ -1254,11 +1269,15 @@ impl Context {
             self.error(method.span, message);
         } else if method.on_class {
             // Other names do not clash with fields and methods of the object.
-        } else if def.name == "with" && class.kind == ClassKind::Struct {
+        } else if def.name == "with" && class.kind == ClassKind::Struct && !class.is_wrapper {
             let message = "a struct already has `with`, it is created automatically";
             self.error(method.span, message);
         } else if let Some(name) = def.name.strip_suffix('=') {
             let field = info.visible_field(name);
+            if info.is_wrapper && name == VALUE {
+                self.error(method.span, crate::ir::never_written(&info.name));
+                return;
+            }
             if field.is_some_and(|field| info.fields[field].lazy) {
                 let message = format!(
                     "`{name}` is a `lazy` field, it cannot have a setter: from outside it is only \
@@ -1829,6 +1848,10 @@ impl Builder<'_> {
         value: &Expr,
         span: Span,
     ) -> VarId {
+        if let Some(message) = self.never_written() {
+            self.cx.error(place, message);
+            return self.value(value);
+        }
         self.check_snapshot(field, place);
         let value = if op == Op::Assign {
             self.check_field(field, place);
@@ -1941,6 +1964,10 @@ impl Builder<'_> {
                 Some(hidden.or_else(|| self.hidden(name)).unwrap_or_else(unknown))
             }
         };
+        let problem = match self.never_written() {
+            Some(message) if setter.is_none() && field.is_some() => Some(message),
+            _ => problem,
+        };
         if let Some(message) = problem {
             self.cx.error(place, message);
             return self.value(value);
@@ -1967,6 +1994,14 @@ impl Builder<'_> {
         }
         let value = self.combine(op, old, value, span);
         self.write_self(name, setter.as_deref(), field.as_ref(), value, place)
+    }
+
+    /// The error about a write to the only field, if this is the text of `struct OrderId(Int)`.
+    fn never_written(&self) -> Option<String> {
+        let class = &self.cx.classes[self.class?];
+        class
+            .is_wrapper
+            .then(|| crate::ir::never_written(&class.name))
     }
 
     /// Writes a ready value to `self.name`.
@@ -2051,7 +2086,7 @@ impl Builder<'_> {
             let kind = common(name, object).expect("the name has been checked");
             return self.emit(kind, span);
         }
-        if name == "with" && self.in_struct() {
+        if name == "with" && self.in_struct() && self.never_written().is_none() {
             return self.self_with(args, block, span);
         }
         if self.extended().is_some() || self.sees_extension(name) {
@@ -2342,7 +2377,11 @@ impl Builder<'_> {
             return self.emit(InstrKind::Nil, span);
         }
         let new = format!("{}.{}", class.name, class.maker());
-        let values = self.new_args(&class, &new, args);
+        let values = if class.is_wrapper {
+            self.wrapped_arg(&class, &new, args, span)
+        } else {
+            self.new_args(&class, &new, args)
+        };
         if let Some(block) = block {
             self.method_block(&new, Some(block));
             self.no_block(&new, block);
@@ -2366,6 +2405,54 @@ impl Builder<'_> {
         (values, wrong_args)
     }
 
+    /// The value in `OrderId.new(5)`: it is one and has no name.
+    fn wrapped_arg(
+        &mut self,
+        class: &ClassInfo,
+        new: &str,
+        args: &[Arg],
+        span: Span,
+    ) -> (Vec<Option<VarId>>, bool) {
+        if args.iter().any(Arg::is_splat) {
+            self.no_splats(new, args);
+            return (vec![None; class.fields.len()], true);
+        }
+        let problem = match args {
+            [Arg { name: None, value }] => {
+                let mut values = vec![None; class.fields.len()];
+                let arg = Arg {
+                    name: Some(Label {
+                        name: VALUE.into(),
+                        start: value.span.start,
+                    }),
+                    value: value.clone(),
+                };
+                let is_right = self.new_arg(class, new, &arg, &mut values);
+                return (values, !is_right);
+            }
+            [
+                Arg {
+                    name: Some(_),
+                    value,
+                },
+            ] => (
+                value.span,
+                format!("`{new}` takes a value without a name: `{new}(...)`"),
+            ),
+            [] => (span, format!("`{new}` needs a value: `{new}(...)`")),
+            [_, second, ..] => {
+                let count = args.len();
+                let message = format!("`{new}` takes one value, got: {count}");
+                (second.value.span, message)
+            }
+        };
+        self.cx.error(problem.0, problem.1);
+        for arg in args {
+            self.value(&arg.value);
+        }
+        (vec![None; class.fields.len()], true)
+    }
+
     /// Computes one of them. `false` if it is wrong.
     fn new_arg(
         &mut self,
@@ -2383,7 +2470,12 @@ impl Builder<'_> {
         if is_loose {
             self.give_away(value, arg.value.span);
         } else if let (Some(name), Some(ty)) = (label, written) {
-            self.expect_in(&format!("field `{name}`: "), ty, value, arg.value.span);
+            let place = if class.is_wrapper {
+                format!("`{new}`: ")
+            } else {
+                format!("field `{name}`: ")
+            };
+            self.expect_in(&place, ty, value, arg.value.span);
         }
         let problem = match (label, field) {
             (None, _) => format!("`{new}` needs the name of a field: `name: value`"),
@@ -2515,6 +2607,18 @@ impl Builder<'_> {
                 self.emit(write, span);
             }
         }
-        self.emit(InstrKind::Ready(object), span)
+        let ready = self.emit(InstrKind::Ready(object), span);
+        if class.is_wrapper {
+            // Nothing changes the value later, so this is the only check.
+            for func in &class.invariants {
+                let check = InstrKind::Call {
+                    func: *func,
+                    args: vec![ready],
+                    block: None,
+                };
+                self.emit_typed_call(check, Some(Ty::Nil), None, span);
+            }
+        }
+        ready
     }
 }

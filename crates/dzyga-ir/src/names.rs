@@ -233,6 +233,7 @@ impl Names<'_> {
             | ExprKind::Factory(_)
             | ExprKind::Config(_)
             | ExprKind::Table(_)
+            | ExprKind::TypeName(_)
             | ExprKind::Supervisor(_)
             | ExprKind::OnError(_)
             | ExprKind::Group(_) => {}

@@ -106,13 +106,13 @@ fn no_call_after_async() {
 
 #[test]
 fn name_with_bang() {
-    let words = &["`first!`", "`first ?? panic"];
+    let words = &["`first!`", "`first ?? raise ..."];
     check_error("users.async.first!", "users.async.first!", words);
     check_ok("x = users.async.first.await ?? panic(\"a\")\nputs x + 1");
     check_error(
         "users.async.total.await!",
         "users.async.total.await!",
-        &["`await!`", "`await ?? panic"],
+        &["`await!`", "`await ?? raise ..."],
     );
 }
 
