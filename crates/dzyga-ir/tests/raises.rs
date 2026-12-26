@@ -873,7 +873,24 @@ fn fall_of_an_actor_is_not_named() {
 fn raise_after_rescue_of_a_fall() {
     let code = "def get(acc : Account) : Int raises NotFound\n  begin\n    acc.total\n  \
                 rescue e : Error\n    raise e\n  end\nend";
-    wrong(&with_actor(code), "raise e", &["`ActorDown`"]);
+    right(&with_actor(code));
+    let code = |call: &str| {
+        with_actor(&format!(
+            "def direct(acc : Account) : Int\n  acc.total\nend\n\
+             def named(acc : Account) : Int raises ActorDown\n  acc.total\nend\n\
+             def get(acc : Account) : Int\n  {call}\nrescue e : ActorDown\n  raise e\nend"
+        ))
+    };
+    // It does not matter where the actor is called.
+    right(&code("acc.total"));
+    right(&code("direct(acc)"));
+    // The function has named the error itself, so it is as any other.
+    let named = code("named(acc)");
+    wrong(&named, "raise e", &["`ActorDown`", "`get`"]);
+    right(&named.replace("Int\n  named", "Int raises ActorDown\n  named"));
+    let created = "def get\n  raise ActorDown.new(message: \"x\")\nend";
+    let place = "raise ActorDown.new(message: \"x\")";
+    wrong(created, place, &["`raises ActorDown`"]);
 }
 
 #[test]

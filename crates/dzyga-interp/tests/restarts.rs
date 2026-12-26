@@ -153,6 +153,22 @@ fn rescue_by_name() {
     check(&calc(code), &"Calc is down: division by zero\n".repeat(3));
 }
 
+/// It goes up like the first time: to a `rescue` above, or it stops the one who waits.
+#[test]
+fn raise_again() {
+    let half = "def half(calc : Calc) : Int\n  calc.div(0)\nrescue e : ActorDown\n  puts \"half\"\n  \
+                raise e\nend\n";
+    let caught = "begin\n  half(calc)\nrescue ActorDown\n  puts \"caught\"\nend";
+    check(&format!("{CALC}{half}{caught}"), "half\ncaught\n");
+    let source = format!("{CALC}{half}half(calc)");
+    check_stops(
+        &source,
+        "half\n",
+        "10 / n",
+        &["ActorDown", "division by zero"],
+    );
+}
+
 #[test]
 fn rescue_of_another_error() {
     let source = "error NotFound\nend\nactor A\n  def get(n : Int) : Int raises NotFound\n    \
