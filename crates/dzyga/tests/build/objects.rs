@@ -802,3 +802,52 @@ fn long_chain_of_objects() {
     assert_eq!(dzyga(&folder, &["build", "a.dzg"]), done(""));
     assert_eq!(program(&folder, "a"), done("1000000\ntext 299999\n"));
 }
+
+#[test]
+fn objects_that_can_be_nil_and_objects_in_generics() {
+    let source = r##"class User
+  writable name : String = "anna"
+  boss : User? = nil
+  def hi(n : Int = 1) : String
+    "hi " * n
+  end
+end
+struct Pair(T)
+  a : T
+  b : T?
+end
+class Stack(T)
+  items : Array(T) = []
+  def push(item : T) : Stack(T)
+    items << item
+    self
+  end
+  def top : T?
+    items.last
+  end
+end
+def same(x : T) : T forall T
+  x
+end
+def find(users : Array(User), name : String) : User?
+  for user in users
+    return user if user.name == name
+  end
+  nil
+end
+boss = User.new(name: "boss")
+anna = User.new(boss: boss)
+none : User? = nil
+puts none, none == nil, none?.name ?? "nobody", none?.hi(2), anna.boss?.boss?.name
+puts find([anna, boss], "boss") ?? anna, find([anna], "x"), find([anna], "anna") == anna
+none ??= anna
+none.name = "changed"
+puts anna, if none != nil then none.name else "" end
+pair = Pair(User).new(a: anna, b: nil)
+puts pair, same(anna) == anna, same(pair).a.hi, Pair(User?).new(a: nil, b: boss)
+stack = Stack(User).new.push(anna).push(boss)
+puts stack.top?.name, stack, Stack(Stack(Int)).new.push(Stack(Int).new.push(4))
+sorted = [anna, boss].sort_by { |u| u.name }.map { |u| u.name }
+puts sorted, [anna, boss].find { |u| u.name == "boss" }, [anna].include?(anna)"##;
+    same_with_gc("optional_objects", source);
+}

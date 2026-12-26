@@ -181,6 +181,20 @@ fn array_methods_that_are_not_supported() {
 }
 
 #[test]
+fn first_and_last() {
+    let source = r##"struct P
+  x : Int
+  name : String
+end
+empty : Array(Int) = []
+maybe : Array(Int?) = [1, nil]
+puts [1, 2].last, empty.last, empty.first, ["a", "b#{1}"].last, [P.new(x: 1, name: "n")].last
+puts maybe.last, maybe.last == nil, maybe.first ?? 7, [[1], [2, 3]].last?.last, [1.5].last ?? 0.0
+puts [1, 2].last ?? 5, [(1, "a")].last"##;
+    same_with_gc("array_last", source);
+}
+
+#[test]
 fn elements_that_are_not_supported() {
     array_error(
         "struct Name\n  ages : Array(Hash(Int, Int))\nend\nx : Array(Name) = []",
