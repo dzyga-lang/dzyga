@@ -1,15 +1,14 @@
-//! Working with `nil`: chains with `?.`, `??`, `??=` and calls with `!`.
+//! Working with `nil`: chains with `?.`, `??` and `??=`.
 
 use dzyga_syntax::ast::{Expr, ExprKind};
 use dzyga_syntax::{Op, Span};
 
+use super::Builder;
 use super::classes::ClassRule;
 use super::flow::{Flow, Key};
 use super::scopes::Named;
-use super::{Builder, LocalKind};
-use crate::names::SELF;
 use crate::types::{needs_as, told};
-use crate::{Bang, BlockId, End, InstrKind, RegionKind, Ty, VarId};
+use crate::{BlockId, End, InstrKind, Ty, VarId};
 
 /// The chain with `?.` that is being lowered now.
 pub struct Chain {
@@ -23,14 +22,6 @@ impl Chain {
     /// Whether there was a `?.` that can skip the rest.
     pub fn is_open(&self) -> bool {
         !self.skips.is_empty()
-    }
-}
-
-/// The name without `!` at the end and whether it was there.
-pub fn split_bang(written: &str) -> (&str, bool) {
-    match written.strip_suffix('!') {
-        Some(name) => (name, true),
-        None => (written, false),
     }
 }
 
@@ -272,84 +263,5 @@ impl Builder<'_> {
                 Some(function.result)
             }
         }
-    }
-
-    // `!`
-
-    /// The result of the call `written`. If the name ends with `!`, there will be a `panic` instead
-    /// of `nil`, and a `!` that changes nothing is an error.
-    pub fn banged(&mut self, written: &str, bang: Bang, value: VarId, span: Span) -> VarId {
-        let (name, true) = split_bang(written) else {
-            return value;
-        };
-        if let Bang::Raises { .. } = bang {
-            self.cannot_build(span, "handling errors here");
-        }
-        match bang.check(name) {
-            Ok(()) if bang.keeps_nil() => value,
-            Ok(()) => self.not_nil(written, value, None, span),
-            Err(message) => {
-                self.cx.error(span, message);
-                value
-            }
-        }
-    }
-
-    /// The same value, or a `panic` with the name `written` if it is `nil`. `receiver` is the
-    /// object if the method is chosen at run time.
-    pub fn not_nil(
-        &mut self,
-        written: &str,
-        value: VarId,
-        receiver: Option<VarId>,
-        span: Span,
-    ) -> VarId {
-        let check = InstrKind::NotNil {
-            value,
-            name: written.into(),
-            receiver,
-        };
-        self.emit(check, span)
-    }
-
-    /// The code of the call itself, without its arguments. If the call has `!`, an error from it
-    /// becomes a `panic`.
-    pub fn guarded<T>(&mut self, bang: bool, span: Span, code: impl FnOnce(&mut Self) -> T) -> T {
-        if !bang {
-            return code(self);
-        }
-        let outer = self.f.region;
-        self.f.region = Some(self.region(RegionKind::Bang, span));
-        let inside = self.block();
-        self.end(End::Jump(inside));
-        self.f.current = inside;
-        let thrown = self.thrown_now();
-        let result = code(self);
-        self.thrown_since(thrown);
-        self.f.region = outer;
-        let after = self.block();
-        self.end(End::Jump(after));
-        self.f.current = after;
-        result
-    }
-
-    /// The error if `name!` stands after something that is not called.
-    pub fn bang_after_name(&mut self, name: &str) -> Option<String> {
-        if name == SELF {
-            return Some(
-                Bang::Useless
-                    .check(name)
-                    .expect_err("`self` is never `nil`"),
-            );
-        }
-        let value = match self.local(name)?.1 {
-            LocalKind::Var { .. } => name.to_string(),
-            LocalKind::Block { .. } => format!("{name}.call(...)"),
-            LocalKind::Call { .. } => format!("{name}.run"),
-            LocalKind::Method => format!("{name}.call(...)"),
-        };
-        Some(format!(
-            "`!` is only allowed in a call, write `{value} ?? panic(\"...\")`"
-        ))
     }
 }

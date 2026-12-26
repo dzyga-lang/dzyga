@@ -14,8 +14,8 @@ use crate::names::{SELF, SUPER, names};
 use crate::parallel::PARALLEL_MAP;
 use crate::types::{self, Mixed, Wants, told};
 use crate::{
-    Bang, BlockSource, ClassId, End, FuncId, Function, FunctionType, InstrKind, Kept, Misses,
-    Program, SpreadCall, Ty, Var, VarId,
+    BlockSource, ClassId, End, FuncId, Function, FunctionType, InstrKind, Kept, Misses, Program,
+    SpreadCall, Ty, Var, VarId,
 };
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -105,8 +105,6 @@ pub struct CallValue<'a> {
     pub receiver: &'a Expr,
     /// `?.`
     pub safe: bool,
-    /// `call!`
-    pub bang: bool,
     pub args: &'a [Arg],
 }
 
@@ -323,7 +321,6 @@ impl Builder<'_> {
         let CallValue {
             receiver,
             safe,
-            bang,
             args,
         } = *call;
         let mut ty = None;
@@ -341,14 +338,10 @@ impl Builder<'_> {
                         self.cx.error(span, message);
                         return self.emit(InstrKind::Nil, span);
                     }
-                    if safe || bang {
-                        let message = if safe {
-                            format!(
-                                "a block always exists, write it with a dot: `{name}.call(...)`"
-                            )
-                        } else {
-                            Bang::after_call(&format!("{name}.call(...)"))
-                        };
+                    if safe {
+                        let message = format!(
+                            "a block always exists, write it with a dot: `{name}.call(...)`"
+                        );
                         self.cx.error(span, message);
                         self.check_rest("call", args, block);
                         return self.emit(InstrKind::Nil, span);
@@ -368,11 +361,6 @@ impl Builder<'_> {
             owner = name;
             ty = self.cx.types.lambda(field.hint);
         }
-        if bang && ty.is_some() {
-            let dot = if safe { "?." } else { "." };
-            let message = Bang::after_call(&format!("{owner}{dot}call(...)"));
-            self.cx.error(span, message);
-        }
         let receiver = self.before_dot(receiver, safe);
         let what = format!("lambda `{owner}`");
         let values = match &ty {
@@ -390,14 +378,8 @@ impl Builder<'_> {
             }
         };
         let block = self.method_block("call", block);
-        let call = self.method_call(receiver, "call", bang, values, args, block);
-        self.guarded(bang, span, |b| {
-            let value = b.emit_call(call, ty.as_deref(), span);
-            if bang {
-                return b.not_nil("call!", value, Some(receiver), span);
-            }
-            value
-        })
+        let call = self.method_call(receiver, "call", values, args, block);
+        self.emit_call(call, ty.as_deref(), span)
     }
 
     /// The type of this value if it is a lambda. In a dynamic file only a written type counts.

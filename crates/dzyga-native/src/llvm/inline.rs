@@ -1,6 +1,8 @@
 //! What is left of calls whose code stands right in this function, see `dzyga_ir::Inline`.
 
 use dzyga_ir::{Inline, Ty, VarId};
+use dzyga_runtime::error_kind::ErrorKind;
+use dzyga_runtime::no_elements;
 use dzyga_syntax::Span;
 
 use super::Code;
@@ -27,6 +29,11 @@ impl Code<'_, '_> {
                     _ => "int",
                 };
                 self.line(&format!("call void @dzyga_sort_{ty}({items})"));
+            }
+            Inline::Empty(name) => {
+                let reason = ErrorKind::Empty.title(&no_elements(name));
+                let reason = self.module.text(&reason);
+                self.panic_if("true", "dzyga_panic_ready", &reason, span);
             }
             Inline::Last(range) => {
                 let range = self.range_args(*range);

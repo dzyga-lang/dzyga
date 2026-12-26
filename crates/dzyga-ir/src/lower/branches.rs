@@ -337,7 +337,6 @@ impl Builder<'_> {
                     let read = InstrKind::Method {
                         receiver: value,
                         name: field.name.as_str().into(),
-                        bang: false,
                         args: Vec::new(),
                         written: Written::default(),
                         block: None,

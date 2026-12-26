@@ -5,9 +5,9 @@
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, Expr, ExprKind};
 
+use super::Builder;
 use super::library::DURATION;
 use super::raises::{Fault, error_list};
-use super::{Builder, split_bang};
 use crate::names::{AFTER, ASYNC, WITHIN};
 use crate::{InstrKind, SpreadCall, Ty, VarId};
 
@@ -34,7 +34,7 @@ pub fn taken(name: &str) -> Option<&'static str> {
 
 /// Whether a call with this name can be only the beginning of a message.
 pub fn is_beginning(written: &str) -> bool {
-    matches!(split_bang(written).0, ASYNC | WITHIN)
+    matches!(written, ASYNC | WITHIN)
 }
 
 impl Builder<'_> {
@@ -67,7 +67,7 @@ impl Builder<'_> {
         if !is_beginning(call.0) || !self.is_actor_value(actor) {
             return None;
         }
-        Some(match split_bang(call.0).0 {
+        Some(match call.0 {
             WITHIN => self.within(actor, call, span),
             _ => self.async_of(actor, call, span),
         })
@@ -102,7 +102,7 @@ impl Builder<'_> {
             let message = format!("`within` takes `Duration`, found `{got}`: `30.seconds`");
             self.type_error(arg.value.span, message);
         }
-        let call = self.method_call(actor, WITHIN, false, vec![time], &[], None);
+        let call = self.method_call(actor, WITHIN, vec![time], &[], None);
         let ty = self.f.vars[actor].ty;
         let value = self.emit(call, span);
         self.f.vars[value].ty = ty;
@@ -124,7 +124,7 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
-        let call = self.method_call(actor, ASYNC, false, Vec::new(), &[], None);
+        let call = self.method_call(actor, ASYNC, Vec::new(), &[], None);
         let ty = self.f.vars[actor].ty;
         let value = self.emit(call, span);
         self.f.vars[value].ty = ty;
@@ -132,10 +132,8 @@ impl Builder<'_> {
         value
     }
 
-    /// `acc.async.find!(1)`: there is no answer yet. And what the language itself gives to every
-    /// value is not a message.
-    pub fn check_sent(&mut self, receiver: VarId, written: &str, span: Span) {
-        let (name, bang) = split_bang(written);
+    /// What the language itself gives to every value is not a message.
+    pub fn check_sent(&mut self, receiver: VarId, name: &str, span: Span) {
         let is_sent = self.f.sent.contains(&receiver);
         if !is_sent && !self.f.limited.contains(&receiver) {
             return;
@@ -143,11 +141,6 @@ impl Builder<'_> {
         if matches!(name, "to_s" | "hash") {
             let after = if is_sent { ASYNC } else { WITHIN };
             let message = format!("not supported yet: `{name}` after `{after}`");
-            self.cx.error(span, message);
-        } else if bang && is_sent {
-            let message = format!(
-                "there is no answer yet, `!` goes after `await`: `acc.async.{name}(...).await!`"
-            );
             self.cx.error(span, message);
         }
     }

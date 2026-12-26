@@ -4,11 +4,11 @@
 use std::rc::Rc;
 
 use dzyga_ir::{
-    ASYNC, Access, Bang, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Function, Literal,
-    Method, MethodParam, Program, WITHIN, Written, closed_hook, is_hook, missing_argument,
-    rest_by_name,
+    ASYNC, Access, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Function, Literal, Method,
+    MethodParam, Program, WITHIN, Written, closed_hook, is_hook, missing_argument, rest_by_name,
 };
 use dzyga_runtime::error_kind::ErrorKind;
+use dzyga_syntax::bang_hint;
 
 use crate::actors::Serving;
 use crate::assert::Failed;
@@ -78,14 +78,6 @@ pub enum Steps {
         copy: Rc<Object>,
         /// In reverse order.
         rest: Vec<(FieldId, Value)>,
-    },
-    /// Calls a method with `!` whose name is known only now.
-    Bang {
-        /// `None` when it has already been called.
-        call: Option<Box<Frame>>,
-        name: String,
-        /// Whether `nil` is allowed.
-        keeps_nil: bool,
     },
     /// An actor processes a message.
     Serve(Serving),
@@ -233,15 +225,6 @@ impl Steps {
                 }
                 Ok(Step::Done(Value::Struct(copy.clone())))
             }
-            Self::Bang {
-                call,
-                name,
-                keeps_nil,
-            } => match (call.take(), result) {
-                (Some(call), _) => Ok(Step::Call(call)),
-                (None, Value::Nil) if !*keeps_nil => Err(Fault::got_nil(name, true)),
-                (None, value) => Ok(Step::Done(value)),
-            },
             Self::Assert(failed) => failed.next(program, result),
             Self::Json { first, building } => match first.take() {
                 Some(call) => Ok(Step::Call(call)),
@@ -322,11 +305,10 @@ pub fn call_method(
     let class = &program.classes[object.class];
     let name = call.name;
     if let Some(ready) = ready::find(program, call.receiver, name, call.args.len()) {
-        call.check_bang(ready::bang(name, call.args.len()), program)?;
         return ready::call(program, &ready, call);
     }
     if class.is_actor() && name == ASYNC {
-        call.check_async(program)?;
+        call.check_async()?;
         let address = Address {
             actor: object.clone(),
             limit: Limit::default(),
@@ -345,7 +327,6 @@ pub fn call_method(
             ));
         }
         check_method(program, method, (call.class, call.package))?;
-        call.check_bang(method.bang, program)?;
         if name == "to_s" {
             return call.into_text(program);
         }
@@ -377,7 +358,6 @@ pub fn call_method(
     }
     if let Some(id) = class.field(name) {
         check_read(program, &class.fields[id], call.class)?;
-        call.check_bang(class.fields[id].bang, program)?;
         if !call.args.is_empty() || call.block.is_some() {
             let class = class.title();
             return Err(Fault::new(
@@ -391,15 +371,12 @@ pub fn call_method(
         };
     }
     if name == "to_s" {
-        call.check_bang(Bang::Useless, program)?;
         return call.into_text(program);
     }
     if name == "hash" {
-        call.check_bang(Bang::Useless, program)?;
         return call.into_hash(program);
     }
     if name == "with" && class.is_struct() {
-        call.check_bang(Bang::Useless, program)?;
         return with(program, call, class);
     }
     if let Some(method) = extensions::find(program, call.receiver, name, call.place()) {
@@ -422,7 +399,11 @@ pub fn call_method(
         });
     Err(Fault::new(
         ErrorKind::NoMethod,
-        format!("`{}` has no method `{name}`{hint}", class.name),
+        format!(
+            "`{}` has no method `{name}`{hint}{}",
+            class.name,
+            bang_hint(name)
+        ),
     ))
 }
 
@@ -517,7 +498,6 @@ pub fn member(
     let call = MethodCall {
         receiver: target,
         name,
-        bang: false,
         is_dynamic,
         args: Vec::new(),
         written: &Written::default(),
@@ -863,30 +843,24 @@ pub fn check_method(
     ))
 }
 
-/// What `!` does after `object.name`, if there is such a method or a field for the class `from`.
-pub fn find_name(
+/// Whether the class `from` can call `object.name`: a method or a field.
+pub fn has_name(
     program: &Program,
     object: &Object,
     name: &str,
     (from, package): (Option<ClassId>, &dzyga_ir::Package),
-) -> Option<Bang> {
+) -> bool {
     let class = &program.classes[object.class];
     if let Some(method) = class.method(name) {
-        let is_open = check_method(program, method, (from, package)).is_ok()
+        return check_method(program, method, (from, package)).is_ok()
             && !(class.is_actor() && is_hook(name));
-        return is_open.then_some(method.bang);
     }
     if let Some(id) = class.field(name) {
-        let field = &class.fields[id];
-        return check_read(program, field, from)
-            .is_ok()
-            .then_some(field.bang);
+        return check_read(program, &class.fields[id], from).is_ok();
     }
-    if class.has_library(name) {
-        return Some(ready::bang(name, 0));
-    }
-    let is_common = matches!(name, "to_s" | "hash") || name == "with" && class.is_struct();
-    is_common.then_some(Bang::Useless)
+    class.has_library(name)
+        || matches!(name, "to_s" | "hash")
+        || name == "with" && class.is_struct()
 }
 
 /// A `private` field is visible only in the text of its class.

@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{check, check_dynamic, check_panic, execute};
+use common::{check, check_dynamic, check_panic};
 
 const AGES: &str = "ages = {\"Anya\" => 30, \"Boris\" => 25}\n";
 
@@ -268,21 +268,12 @@ fn array_of_keys_is_separate() {
 }
 
 #[test]
-fn removal_with_a_bang() {
-    let source =
-        "ages = {\"Anya\" => 30}\nputs ages.delete!(\"Anya\")\nputs ages.delete!(\"Anya\")";
-    let (out, panic) = execute(source);
-    assert_eq!(out, "30\n");
-    let message = "PanicError: `delete!` got `nil` instead of a value".to_string();
-    assert_eq!(panic, Some(("ages.delete!(\"Anya\")", message)));
-}
-
-#[test]
-fn bang_that_changes_nothing() {
+fn no_methods_with_a_bang() {
     for name in ["size", "keys", "values"] {
         let code = format!("ages.{name}!");
         let message = format!(
-            "CallError: `!` after `{name}` changes nothing: the type there is not `T?`. Write `{name}`"
+            "NoMethodError: `Hash` has no method `{name}!`, `!` does not come by itself: write \
+             `{name} ?? panic(\"...\")`, and an error from `raises` goes further without it"
         );
         check_ages_panic(&code, &code, &message);
     }

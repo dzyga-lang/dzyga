@@ -206,18 +206,18 @@ fn taken_name() {
 #[test]
 fn type_without_json() {
     let words: &[&str] = &["`Point` has no JSON"];
-    wrong("load!(\"\", Point)", &[("load!(\"\", Point)", words)]);
-    wrong("through!(\"\", Point)", &[("through!(\"\", Point)", words)]);
+    wrong("load(\"\", Point)", &[("load(\"\", Point)", words)]);
+    wrong("through(\"\", Point)", &[("through(\"\", Point)", words)]);
     wrong(
-        "load!(\"\", Array(Point?))",
-        &[("load!(\"\", Array(Point?))", words)],
+        "load(\"\", Array(Point?))",
+        &[("load(\"\", Array(Point?))", words)],
     );
     let keys: &[&str] = &["keys in JSON are strings"];
     wrong(
-        "load!(\"\", Hash(Int, Int))",
-        &[("load!(\"\", Hash(Int, Int))", keys)],
+        "load(\"\", Hash(Int, Int))",
+        &[("load(\"\", Hash(Int, Int))", keys)],
     );
-    fine("load!(\"\", User)\nthrough!(\"\", Hash(String, Array(User)))");
+    fine("load(\"\", User)\nthrough(\"\", Hash(String, Array(User)))");
 }
 
 /// A subclass reads the type from JSON, and the call sees only its parent.
@@ -228,11 +228,11 @@ fn json_only_in_a_subclass() {
         "class Base\n{read}    nil\n  end\nend\nclass Child < Base\n{read}    \
          JSON.parse(text, type)\n  end\nend\nb : Base = Child.new\n"
     );
-    fine(&format!("{code}b.read!(\"\", User)"));
+    fine(&format!("{code}b.read(\"\", User)"));
     let words: &[&str] = &["`Point` has no JSON"];
     wrong(
-        &format!("{code}b.read!(\"\", Point)"),
-        &[("b.read!(\"\", Point)", words)],
+        &format!("{code}b.read(\"\", Point)"),
+        &[("b.read(\"\", Point)", words)],
     );
 }
 

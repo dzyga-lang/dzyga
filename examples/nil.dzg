@@ -61,8 +61,8 @@ spins = 3
 speed = if spins > 5 then "fast" end
 puts speed ?? "slow"
 
-# first of an empty array is nil. With ! there would be an error instead of nil.
+# first of an empty array is nil. With ! it is an error instead of nil.
 empty : Array(Int) = []
 puts empty.first ?? 0
 puts [3, 4].first!
-puts find!(2).name
+puts (find(2) ?? panic("there is no user 2")).name

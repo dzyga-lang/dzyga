@@ -573,16 +573,16 @@ actor Shop
     self.cart = Cart.spawn
   end
   def cart : Cart
-    cart!
+    cart ?? panic(\"none\")
   end
   def fail : Int
     [1][7]
   end
   def wait : Int
-    cart!.fail
+    (cart ?? panic(\"none\")).fail
   end
   def run : Int
-    (1..4).each { |i| cart!.fail rescue 0 }
+    (1..4).each { |i| (cart ?? panic(\"none\")).fail rescue 0 }
     1
   end
 end
@@ -609,7 +609,7 @@ fn owner_has_fallen() {
 fn owner_was_waiting() {
     let source = "actor Cart\n  def on_start\n    puts \"cart\"\n  end\n  def fail : Int\n    \
                   10 / 0\n  end\nend\nactor Shop\n  cart : Cart? = nil\n  def open : Cart\n    \
-                  self.cart = Cart.spawn\n    cart!\n  end\n  def wait : Int\n    cart!.fail\n  \
+                  self.cart = Cart.spawn\n    cart ?? panic(\"none\")\n  end\n  def wait : Int\n    (cart ?? panic(\"none\")).fail\n  \
                   end\n  def is_empty : Bool\n    cart == nil\n  end\nend\nshop = Shop.spawn\n\
                   old = shop.open\nputs (shop.wait rescue 0)\nputs shop.is_empty\n\
                   puts (old.fail rescue 5)";
@@ -645,7 +645,7 @@ fn many_actors_of_one_owner() {
 #[test]
 fn long_chain_of_owners() {
     let source = "actor Node\n  child : Node? = nil\n  def grow : Node\n    self.child = Node.spawn\n    \
-                  child!\n  end\n  def fail : Int\n    1 / 0\n  end\nend\nfirst = Node.spawn\n\
+                  child ?? panic(\"none\")\n  end\n  def fail : Int\n    1 / 0\n  end\nend\nfirst = Node.spawn\n\
                   last = first\n(1..50000).each { |i| last = last.grow }\nfirst.fail rescue 0\n\
                   last.fail rescue 0\nputs 1";
     check(source, "1\n");

@@ -120,6 +120,8 @@ pub fn allocating(
                     | "index"
                     | "to_i"
                     | "to_f"
+                    | "to_i!"
+                    | "to_f!"
                     | "to_s"
             ),
             kind => shown(program, function, kind).is_some_and(|value| {

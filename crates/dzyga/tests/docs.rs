@@ -463,14 +463,13 @@ fn without_a_description() {
 
     let all = "enum Status\n  ok\nend\nmacro m\n  quote\n  end\nend\nLIMIT = 5\ndef f\nend\n\
                mixin Named\nend\nclass A\n  x : Int = 0\n  def self.to_s2 : Int\n    1\n  end\n  \
-               def go\n  end\nend\nexit!(0) if false\n";
+               def go\n  end\nend\n";
     let expected = "lib/a.dzg:1: Status has no description\nlib/a.dzg:4: m has no description\n\
                     lib/a.dzg:9: f has no description\nlib/a.dzg:11: Named has no description\n\
                     lib/a.dzg:13: A has no description\n\
                     lib/a.dzg:15: A.self.to_s2 has no description\n\
                     lib/a.dzg:18: A.go has no description\n";
-    let all = all.replace("exit!(0) if false\n", "");
-    check_remarks("all_kinds", &[&all], expected);
+    check_remarks("all_kinds", &[all], expected);
 
     let closed = "# Text.\nclass Cart\n  private def check\n  end\n  def to_s : String\n    \"a\"\n  \
                   end\nend\ninternal class Parser\n  def go\n  end\nend\n";

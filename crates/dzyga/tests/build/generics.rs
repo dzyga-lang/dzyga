@@ -285,8 +285,8 @@ puts or(none(1.5), 2)
         output.starts_with("\n1\n1.5\nPoint(x: 1, y: nil)\n\n3\n4\n2.5\n"),
         "{output}"
     );
-    let source = format!("{source}puts some!(3), none!(1)\n");
-    same_panic("generics_nil_panic", &source, "80:16", "`none!` got `nil`");
+    let source = format!("{source}puts some(3) ?? 0, none(1) ?? panic(\"nothing\")\n");
+    same_panic("generics_nil_panic", &source, "80:31", "nothing");
 }
 
 #[test]

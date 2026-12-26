@@ -83,16 +83,6 @@ impl ErrorKind {
         }
     }
 
-    /// The error of a call with `!` that has got `nil`. `name` is without `!`.
-    pub fn of_nil(name: &str, is_method: bool) -> Self {
-        match name {
-            _ if !is_method => Self::Panic,
-            "first" | "last" | "max" | "min" => Self::Empty,
-            "to_i" | "to_f" => Self::Parse,
-            _ => Self::Panic,
-        }
-    }
-
     /// How an error that nobody has caught is shown.
     pub fn title(self, message: &str) -> String {
         format!("{self}: {message}")

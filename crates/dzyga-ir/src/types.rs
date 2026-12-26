@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{ClassKind, Type, TypeKind};
-use dzyga_syntax::{Error, Span};
+use dzyga_syntax::{Error, Span, bang_hint};
 
 pub use self::collections::{
     Parts, block_methods, block_of, builtin_methods, changes_literals, common, compared_place,
@@ -24,7 +24,7 @@ use crate::names::{ASYNC, AWAIT, WITHIN};
 use crate::parallel::PARALLEL_MAP;
 use crate::structs::{Misfit, Use, arrange, is_exact};
 use crate::{
-    Bang, BinaryOp, Class, ClassId, Classes, ConstId, EnumId, Enums, FieldId, FuncId, FunctionType,
+    BinaryOp, Class, ClassId, Classes, ConstId, EnumId, Enums, FieldId, FuncId, FunctionType,
     InstrKind, Literal, Method, MethodParam, OuterVar, Package, ParamId, Spread, SpreadCall, Ty,
     TypeId, Types, UnaryOp, Var, VarId, Written,
 };
@@ -57,6 +57,8 @@ enum Gives {
 const TEXT_METHODS: &[&str] = &[
     "to_i",
     "to_f",
+    "to_i!",
+    "to_f!",
     "strip",
     "downcase",
     "upcase",
@@ -99,6 +101,8 @@ fn text_method(name: &str) -> Option<(usize, &'static [Ty], Gives)> {
     let text = Gives::Type(Ty::Text);
     Some(match name {
         "to_i" | "to_f" => (0, &[], Gives::Maybe),
+        "to_i!" => (0, &[], Gives::Type(Ty::Int)),
+        "to_f!" => (0, &[], Gives::Type(Ty::Float)),
         "strip" | "downcase" | "upcase" => (0, &[], text),
         "size" => (0, &[], Gives::Type(Ty::Int)),
         "empty?" => (0, &[], Gives::Type(Ty::Bool)),
@@ -166,24 +170,12 @@ impl Wants {
 /// `x.name(...)`
 struct Dotted<'a> {
     name: &'a str,
-    /// `name!`
-    bang: bool,
     args: &'a [VarId],
     written: &'a Written,
     /// Whether there is a block.
     block: bool,
     /// Set for a call with `*items`: `args` here are those before the unpacking.
     spread: Option<&'a Spread>,
-}
-
-impl Dotted<'_> {
-    fn check_bang(&self, bang: Bang) -> Result<(), String> {
-        if self.bang {
-            bang.check(self.name)
-        } else {
-            Ok(())
-        }
-    }
 }
 
 impl Ty {
@@ -908,11 +900,6 @@ impl Known<'_> {
                 self.field(*class, *field)
             }
             InstrKind::Variant { of, .. } => Ty::Enum(*of),
-            InstrKind::NotNil { value, .. } => match ty(value) {
-                // `save!`: the method has `raises` and gives nothing.
-                Ty::Nil => Ty::Nil,
-                ty => self.without_nil(ty),
-            },
             InstrKind::Timer { .. } => Ty::Nil,
             InstrKind::Publish(event) => {
                 let got = ty(event);
@@ -1026,7 +1013,6 @@ impl Known<'_> {
                 let written = Written::default();
                 let call = Dotted {
                     name,
-                    bang: false,
                     args: &[],
                     written: &written,
                     block: false,
@@ -1037,14 +1023,12 @@ impl Known<'_> {
             InstrKind::Method {
                 receiver,
                 name,
-                bang,
                 args,
                 written,
                 block,
             } => {
                 let call = Dotted {
                     name,
-                    bang: *bang,
                     args,
                     written,
                     block: block.is_some(),
@@ -1226,10 +1210,6 @@ impl Known<'_> {
             }
             (None, Ty::Enum(_) | Ty::Error(_)) => self.special(receiver, call),
             (None, Ty::Function(id)) if call.name == "call" => {
-                if call.bang {
-                    let text = (self.source)(object).map_or("f".into(), |source| source.text);
-                    return Err(Bang::after_call(&format!("{text}.call(...)")).into());
-                }
                 if call.block {
                     return Err(no_block("call").into());
                 }
@@ -1249,6 +1229,10 @@ impl Known<'_> {
             name if is_by_name(name) => return Err(only_dynamic(name).into()),
             name => {
                 let receiver = self.name(receiver);
+                if name.ends_with('!') {
+                    let hint = bang_hint(name);
+                    return Err(format!("`{receiver}` has no method `{name}`{hint}").into());
+                }
                 let message = format!(
                     "`{receiver}` has no method `{name}`, wait for the answer first: \
                      `f.await.{name}`"
@@ -1256,14 +1240,6 @@ impl Known<'_> {
                 return Err(message.into());
             }
         }
-        let is_optional = matches!(answer.result, Ty::Optional(_) | Ty::Unknown | Ty::Never);
-        call.check_bang(match answer.raises.is_empty() {
-            false => Bang::Raises {
-                optional: is_optional,
-            },
-            true if is_optional => Bang::Optional,
-            true => Bang::Useless,
-        })?;
         if !call.args.is_empty() || call.spread.is_some() {
             return Err(wrong_count(AWAIT, 0, 0).into());
         }
@@ -1275,9 +1251,6 @@ impl Known<'_> {
 
     /// A method that the language has by itself.
     fn ready_method(&self, receiver: Ty, call: &Dotted) -> Outcome {
-        if call.bang {
-            self.check_bang(receiver, call.name, call.args.len())?;
-        }
         if call.block {
             self.with_block(receiver, call)
         } else if let Some(spread) = call.spread {
@@ -1443,8 +1416,6 @@ impl Known<'_> {
                 self.with_found(method)
             }
             Use::Field(id_there) => {
-                let field = &class.fields[id_there];
-                call.check_bang(field.bang)?;
                 if !args.is_empty() || call.block {
                     let class = class.title();
                     let message = format!(
@@ -1455,7 +1426,6 @@ impl Known<'_> {
                 return Ok(self.field(id, id_there));
             }
             Use::With => {
-                call.check_bang(Bang::Useless)?;
                 if call.block {
                     return Err(no_block("with").into());
                 }
@@ -1472,7 +1442,6 @@ impl Known<'_> {
             }
             Use::Common => return self.common(call),
         };
-        call.check_bang(method.bang)?;
         let title = format!("`{name}` of {}", class.title());
         let fits = |param: &MethodParam, arg: usize| {
             let what = format!("argument `{}` of `{name}`: ", param.name);
@@ -1507,7 +1476,6 @@ impl Known<'_> {
 
     /// The built-in `to_s` and `hash`.
     fn common(&self, call: &Dotted) -> Outcome {
-        call.check_bang(Bang::Useless)?;
         if !call.args.is_empty() {
             return Err(wrong_count(call.name, 0, 0).into());
         }
@@ -1530,7 +1498,6 @@ impl Known<'_> {
         let hint = match receiver {
             Ty::Enum(_) => ", get the data of a variant with an `in` branch",
             _ if name == "message" && call.args.is_empty() && !call.block => {
-                call.check_bang(Bang::Useless)?;
                 return Ok(Ty::Text);
             }
             _ => "",
@@ -1538,8 +1505,8 @@ impl Known<'_> {
         if is_by_name(name) {
             return Err(only_dynamic(name).into());
         }
-        let receiver = self.name(receiver);
-        Err(format!("`{receiver}` has no method `{name}`{hint}").into())
+        let (receiver, bang) = (self.name(receiver), bang_hint(name));
+        Err(format!("`{receiver}` has no method `{name}`{hint}{bang}").into())
     }
 
     /// `e.name`, where `e` is one of several errors: only a field that all of them have.
@@ -1577,9 +1544,6 @@ impl Known<'_> {
                 Some(_) => {}
                 None => found = Some((ty, *id)),
             }
-        }
-        if call.bang {
-            self.check_bang(self.ty(object), name, 0)?;
         }
         Ok(found.map_or_else(told, |(ty, _)| ty))
     }
@@ -1790,10 +1754,16 @@ impl Known<'_> {
         }
         if let Ty::Param(_) = receiver {
             let receiver = self.name(receiver);
-            let message = format!("`{receiver}` can be any type, it has no method `{name}`");
+            let message = format!(
+                "`{receiver}` can be any type, it has no method `{name}`{}",
+                bang_hint(name)
+            );
             return Err(message.into());
         }
-        let advice = self.method_advice(receiver, name);
+        let mut advice = self.method_advice(receiver, name);
+        if advice.is_empty() {
+            advice = bang_hint(name);
+        }
         let receiver = self.name(receiver);
         Err(format!("`{receiver}` has no method `{name}`{advice}").into())
     }
@@ -1805,19 +1775,6 @@ impl Known<'_> {
         param.map_or(String::new(), |ty| {
             format!(": `{}` can be any type", self.name(ty))
         })
-    }
-
-    /// `!` only changes something after a method that can give `nil`.
-    fn check_bang(&self, receiver: Ty, name: &str, args: usize) -> Result<(), Problem> {
-        let optional = match receiver {
-            Ty::Never | Ty::Unknown => true,
-            Ty::Text => text_method(name).is_none_or(|(.., gives)| matches!(gives, Gives::Maybe)),
-            _ => self.may_give_nil(receiver, name, args),
-        };
-        if optional || self.builtin_names(receiver, name).is_none() {
-            return Ok(());
-        }
-        Bang::Useless.check(name).map_err(Problem::from)
     }
 
     /// A built-in method with `*items`: how many arguments there will be is seen only at run time.

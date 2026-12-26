@@ -1121,7 +1121,10 @@ impl Gen {
                 // Without a value this is a `panic`.
                 let (pick, value) = (self.expr(Ty::Bool, 1), self.expr(ty, 1));
                 let pick = if self.wild { pick } else { "true".into() };
-                self.line(&format!("puts pick_{}!({pick}, {value})", ty.field()));
+                self.line(&format!(
+                    "puts pick_{}({pick}, {value}) ?? panic(\"none\")",
+                    ty.field()
+                ));
             }
         }
     }
@@ -1260,7 +1263,12 @@ impl Gen {
             }
             (Ty::Int, 3) => {
                 let way = *self.rng.pick(&["max", "min", "first"]);
-                format!("({items}.{way} ?? -8)")
+                // Without elements this is an `EmptyError`.
+                if self.wild && self.rng.percent(30) {
+                    format!("{items}.{way}!")
+                } else {
+                    format!("({items}.{way} ?? -8)")
+                }
             }
             (Ty::Int, _) if self.rng.percent(50) => {
                 let block = self.block_of(&one, 20, Ty::Bool, depth);

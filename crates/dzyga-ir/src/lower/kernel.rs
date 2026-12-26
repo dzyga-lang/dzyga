@@ -3,10 +3,10 @@
 
 use dzyga_syntax::ast::{Arg, BlockArg, Def, Expr, ExprKind, StrPiece};
 use dzyga_syntax::names::is_root;
-use dzyga_syntax::{Keyword, Op, Span};
+use dzyga_syntax::{Keyword, Op, Span, bang_hint};
 
 use super::scopes::path_names;
-use super::{BUILTINS, Builder, split_bang};
+use super::{BUILTINS, Builder};
 use crate::names::similar;
 use crate::{InstrKind, VarId};
 
@@ -51,13 +51,13 @@ fn first_call(def: &Def) -> Option<Span> {
         };
     }
     let is_same = match &first.kind {
-        ExprKind::Name(name) => split_bang(name).0 == def.name,
+        ExprKind::Name(name) => *name == def.name,
         ExprKind::Call {
             receiver: None,
             name,
             args,
             ..
-        } => split_bang(name).0 == def.name && args.iter().all(|arg| is_simple(&arg.value)),
+        } => *name == def.name && args.iter().all(|arg| is_simple(&arg.value)),
         _ => false,
     };
     is_same.then_some(first.span)
@@ -109,18 +109,19 @@ impl Builder<'_> {
     /// `Kernel.puts "a"`
     pub fn kernel(
         &mut self,
-        written: &str,
+        name: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        let (name, _) = split_bang(written);
         let problem = if !FUNCTIONS.contains(&name) {
             Some(if is_word(name) {
                 format!(
                     "`{name}` is a word of the language, it has no full name: write it without \
                      `Kernel.`"
                 )
+            } else if name.ends_with('!') {
+                format!("`Kernel` has no function `{name}`{}", bang_hint(name))
             } else if let Some(known) = similar(name, FUNCTIONS.iter()) {
                 format!("`Kernel` has no function `{name}`, maybe you meant `Kernel.{known}`")
             } else {
@@ -141,7 +142,7 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
-        self.builtin_call(written, args, block, span)
+        self.builtin_call(name, args, block, span)
     }
 
     /// An own `puts` that calls `puts` before anything else never ends.

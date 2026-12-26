@@ -229,7 +229,11 @@ fn wrong_operation_with_a_collection() {
             ["`include?`", "one argument"],
         ),
         ("ids.size(1)", "ids.size(1)", ["`size`", "no arguments"]),
-        ("ids.delete!(2)", "ids.delete!(2)", ["`!`", "`delete`"]),
+        (
+            "ids.delete!(2)",
+            "ids.delete!(2)",
+            ["`delete!`", "`delete ?? panic"],
+        ),
         (
             "(1..3).sort_in_place",
             "(1..3).sort_in_place",
@@ -359,11 +363,11 @@ fn return_from_a_lambda() {
 }
 
 #[test]
-fn bang_after_a_call_of_a_lambda() {
+fn call_of_a_lambda_with_bang() {
     let code = "job = Job.new(load: ->() { 1 })\njob.load.call!";
-    wrong(code, "job.load.call!", &["job.load.call(...) ?? panic"]);
+    wrong(code, "job.load.call!", &["`call!`", "`call ?? panic"]);
     let code = "handlers = [->(x : Int) { puts x }]\nhandlers[0].call!(1)";
-    wrong(code, "handlers[0].call!(1)", &["?? panic"]);
+    wrong(code, "handlers[0].call!(1)", &["`call!`", "?? panic"]);
 }
 
 // `&`

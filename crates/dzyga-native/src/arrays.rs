@@ -333,7 +333,6 @@ impl<'a> Arrays<'a> {
             | InstrKind::Bound(from)
             | InstrKind::Old(from)
             | InstrKind::Ready(from)
-            | InstrKind::NotNil { value: from, .. }
             | InstrKind::Inline(Inline::Take(from))
             | InstrKind::Binary {
                 op: BinaryOp::Push,
@@ -413,8 +412,6 @@ impl<'a> Arrays<'a> {
             | InstrKind::CheckParts { .. }
             | InstrKind::Part { .. }
             | InstrKind::Rest { .. } => kind.uses(),
-            // `items.find! { ... }`: only the error of a wrong call needs the array itself.
-            InstrKind::NotNil { receiver, .. } => receiver.iter().copied().collect(),
             InstrKind::Binary {
                 op: BinaryOp::Eq | BinaryOp::NotEq,
                 left,

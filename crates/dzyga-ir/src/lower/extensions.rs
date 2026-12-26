@@ -15,7 +15,7 @@ use super::classes::{BUILTIN_TYPES, ClassInfo, is_operator};
 use super::kernel::KERNEL;
 use super::library::{self, is_library};
 use super::scopes::{Missing, Named, Scope, ScopeId};
-use super::{Builder, Context, FuncId, Infer, Item, Signature, split_bang, told};
+use super::{Builder, Context, FuncId, Infer, Item, Signature, told};
 use crate::types::{block_methods, builtin_methods};
 use crate::{
     ClassId, Extension, InstrKind, Library, Package, Params, Target, Ty, VarId, closed_extension,
@@ -850,11 +850,10 @@ impl Builder<'_> {
     pub fn extension_call(
         &mut self,
         object: VarId,
-        (written, args, block): (&str, &[Arg], Option<&BlockArg>),
+        (name, args, block): (&str, &[Arg], Option<&BlockArg>),
         hint: Ty,
         span: Span,
     ) -> Option<VarId> {
-        let (name, _) = split_bang(written);
         let ty = self.f.vars[object].ty;
         if self.is_dynamic {
             self.want_ready_extension(ty, name);
@@ -879,8 +878,8 @@ impl Builder<'_> {
             _ => object,
         };
         self.f.call_place = hint;
-        let value = self.call_function(written, &signature, Some(object), args, block, span);
-        Some(self.banged(written, signature.bang, value, span))
+        let value = self.call_function(name, &signature, Some(object), args, block, span);
+        Some(value)
     }
 
     /// `T` in `extend Array` is the type of the elements.

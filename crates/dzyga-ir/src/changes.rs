@@ -332,8 +332,14 @@ impl<'a> Origins<'a> {
 
     /// `object.name`
     fn member(&self, object: VarId, name: &str, path: &str) -> Origin {
-        let Some(id) = self.function.vars[object].ty.class() else {
-            return Origin::Unknown;
+        let ty = self.function.vars[object].ty;
+        let Some(id) = ty.class() else {
+            // `points.first!`: such types have methods, but no fields.
+            return if ty.is_known() {
+                Origin::Copy
+            } else {
+                Origin::Unknown
+            };
         };
         let classes = &self.program.classes;
         let from = self.function.sees(classes, id, name);

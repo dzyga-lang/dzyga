@@ -5,7 +5,7 @@ PAGES = hash{<"/"> => <"Welcome">, <"/about"> => <"About us">, <"/news"> => <"Ne
 def download(url : String) : String raises NotFound { (PAGES[$url] ?? raise NotFound.new(url: $url)) }
 def download_all(urls : Array(String)) : Array(String) raises NotFound { $urls.parallel_map(limit: 10) {|url| download($url) } }
 urls = [<"/news">, <"/">, <"/about">]
-puts(download_all!($urls))
+puts(download_all($urls))
 begin { puts(download_all([<"/">, <"/shop">, <"/about">])) } rescue $e : NotFound { puts(<"no page " #{$e.url()}>) }
 puts([<"/">, <"/shop">].parallel_map(limit: 10) {|url| (download($url) rescue <"none">) })
 rows = [[3, 1], [2]]

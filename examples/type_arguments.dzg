@@ -30,11 +30,11 @@ def pick(type : Type(T), a : T) : T forall T
   a
 end
 
-user = load!("{\"id\": 5, \"name\": \"Ann\"}", User)
+user = load("{\"id\": 5, \"name\": \"Ann\"}", User)
 puts user.name
-puts load!("[1, 2]", Array(Int))
-puts load_all!("[{\"id\": 1}, {\"id\": 2}]", User).map { |one| one.id }
-puts Repo.find!(User, 7).id
+puts load("[1, 2]", Array(Int))
+puts load_all("[{\"id\": 1}, {\"id\": 2}]", User).map { |one| one.id }
+puts Repo.find(User, 7).id
 
 numbers = none_of(Int)
 numbers << 3

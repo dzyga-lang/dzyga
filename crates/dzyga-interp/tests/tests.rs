@@ -377,9 +377,10 @@ fn input_and_arguments_are_empty() {
         "test \"a\" do\n  assert gets == nil\n  assert ARGS.empty?\nend",
         &[""],
     );
-    let (_, failures) = launch_all("test \"a\" do\n  puts gets!\nend").swap_remove(0);
+    let (_, failures) =
+        launch_all("test \"a\" do\n  puts gets ?? panic(\"no input\")\nend").swap_remove(0);
     assert_eq!(failures.len(), 1);
-    assert_eq!(failures[0].0, "gets!");
+    assert_eq!(failures[0].0, "panic(\"no input\")");
 }
 
 // Parts of a test one by one: `before` and `after` are functions of other tests.
@@ -540,7 +541,9 @@ fn what_a_group_cannot_do() {
     for source in place("balance(5)") {
         check_error(&source, "balance(5)", message);
     }
-    let message = "`!` after `n` changes nothing: the type there is not `T?`. Write `n`";
+    let message = "unknown name `n!`: there is no variable or function called that, `!` does not come \
+                   by itself: write `n ?? panic(\"...\")`, and an error from `raises` goes further \
+                   without it";
     let source = group("let n : Int = 1\nit \"a\" do\n  puts n!\nend");
     check_error(&source, "n!", message);
 }
@@ -585,18 +588,6 @@ fn let_in_blocks_lambdas_and_strings() {
     let code = "let point = Point.new(x: 1)\nit \"a\" do\n  point.x += 1\n  puts point.x\nend";
     let source = format!("struct Point\n  x : Int\nend\n{}", group(code));
     check_passed(&source, &["2\n"]);
-}
-
-#[test]
-fn let_with_a_bang() {
-    let code = "let a : Int? = nil\nlet b = \"x\".to_i\nit \"a\" do\n  puts a!\nend\n\
-                it \"b\" do\n  puts b!\nend";
-    let source = group(code);
-    let outcomes = launch_all(&source);
-    for (name, (_, failures)) in ["a", "b"].into_iter().zip(outcomes) {
-        let message = format!("PanicError: `{name}!` got `nil` instead of a value");
-        assert_eq!(failures, [(&*format!("{name}!"), message)]);
-    }
 }
 
 #[test]

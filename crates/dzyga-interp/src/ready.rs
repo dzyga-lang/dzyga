@@ -3,7 +3,7 @@
 
 use dzyga_ir::parallel::PARALLEL_MAP;
 use dzyga_ir::{
-    Bang, FuncId, Known, LibraryMethod, Program, SUPER_LIBRARY, Ty, library_method, without_super,
+    FuncId, Known, LibraryMethod, Program, SUPER_LIBRARY, Ty, library_method, without_super,
 };
 use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::range;
@@ -41,16 +41,7 @@ pub fn has_methods(receiver: &Value) -> bool {
     matches!(receiver, Value::Array(_) | Value::Set(_) | Value::Range(_))
 }
 
-/// What `!` does after such a method.
-pub fn bang(name: &str, args: usize) -> Bang {
-    match without_super(name) {
-        "first" if args == 0 => Bang::Optional,
-        "find" | "max" | "min" | "max_by" | "min_by" => Bang::Optional,
-        _ => Bang::Useless,
-    }
-}
-
-/// Starts the method. `!` is already checked.
+/// Starts the method.
 pub fn call(program: &Program, method: &LibraryMethod, call: MethodCall) -> Result<Called, Fault> {
     let name = without_super(call.name);
     if name == PARALLEL_MAP {
@@ -90,7 +81,7 @@ pub fn call(program: &Program, method: &LibraryMethod, call: MethodCall) -> Resu
     let receiver = call.receiver;
     if let Value::Range(range) = receiver.inner() {
         range.check_start(name)?;
-        if matches!(name, "sort" | "max" | "min") {
+        if matches!(name, "sort" | "max" | "min" | "max!" | "min!") {
             return range.best(name).map(Called::Value);
         }
     }

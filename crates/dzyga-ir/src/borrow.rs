@@ -557,7 +557,6 @@ impl<'a> View<'a> {
                 ..
             }
             | InstrKind::Load(from)
-            | InstrKind::NotNil { value: from, .. }
             | InstrKind::SetOuter(_, from)
             | InstrKind::SetConst(_, from)
             | InstrKind::Store { value: from, .. }
@@ -588,9 +587,8 @@ impl<'a> View<'a> {
                 }
                 "first" if has_args(inner(kind)) => return None,
                 _ if self.gives_copies(*receiver) => return None,
-                "first" | "last" | "max" | "min" | "find" | "max_by" | "min_by" => {
-                    deeper(self.paths(*receiver), &Step::Item)
-                }
+                "first" | "last" | "max" | "min" | "find" | "max_by" | "min_by" | "first!"
+                | "last!" | "max!" | "min!" => deeper(self.paths(*receiver), &Step::Item),
                 _ => return None,
             },
             InstrKind::Method { receiver, name, .. } => self.field(*receiver, name)?,
@@ -719,7 +717,6 @@ impl<'a> View<'a> {
             | InstrKind::Quote { .. }
             | InstrKind::Remember { .. }
             | InstrKind::Lambda { .. }
-            | InstrKind::NotNil { .. }
             | InstrKind::Cast { .. }
             | InstrKind::Unary(..)
             | InstrKind::Binary { .. }

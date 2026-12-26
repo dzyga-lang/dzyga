@@ -200,7 +200,7 @@ class Warehouse
 
     cost = 0
     for code, count in needed
-      cost += find!(code).ship!(day, count, order.number)
+      cost += ship!(code, count, order.number)
     end
     Result.shipped(cost)
   end
@@ -227,6 +227,18 @@ class Warehouse
   end
 
   private
+
+  # For codes that have been checked already.
+  def find!(code : String) : Product
+    products[code] ?? panic("there is no product #{code}")
+  end
+
+  # `check` has said that there is enough.
+  def ship!(code : String, count : Int, order : Int) : Int
+    find!(code).ship(day, count, order)
+  rescue e : OutOfStock
+    panic(e.message)
+  end
 
   def check(code : String, count : Int) raises OutOfStock, UnknownProduct
     product = find(code)
@@ -284,8 +296,8 @@ warehouse.wait(8)
 warehouse.report
 puts "To buy: #{join(warehouse.low.map(&:title), ", ")}"
 
-def find_left(warehouse : Warehouse, code : String) : Int
-  warehouse.find!(code).left
+def find_left(warehouse : Warehouse, code : String) : Int raises UnknownProduct
+  warehouse.find(code).left
 end
 
 for (day, movement) in warehouse.find("M").history

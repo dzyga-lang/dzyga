@@ -28,7 +28,7 @@ pub use parser::{
     WORDS_FOR_MACROS, check_from, check_last, check_together, has_use, macro_names, no_borrow,
     not_literal, parse, parse_at, parse_one, parse_part, read_unsure,
 };
-pub use ruby::ruby_hint;
+pub use ruby::{bang_hint, ruby_hint};
 pub use similar::similar;
 pub use sources::{
     Copied, Expanded, Expansion, Layer, LockedPatch, ModuleMacro, Patches, SourceFile, Sources,
