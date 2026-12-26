@@ -1496,8 +1496,6 @@ struct Code {
     ready: Option<Ready>,
     /// The type of the place the next call without a dot goes to.
     call_place: Ty,
-    /// Whether the built-in function is called as `Kernel.name`, for the advice in an error.
-    by_full_name: bool,
     /// The type of the call that is being built, if its signature says more than the function.
     gives: Option<Ty>,
     /// What `T` from `forall` is in this call.
@@ -1562,7 +1560,6 @@ impl Code {
             breaks: Vec::new(),
             ready: None,
             call_place: Ty::Unknown,
-            by_full_name: false,
             gives: None,
             found: None,
             maybe_nil: HashMap::new(),
@@ -3322,7 +3319,7 @@ impl<'a> Builder<'a> {
     fn any_call(&mut self, expr: &Expr, hint: Ty) -> VarId {
         let span = expr.span;
         self.f.call_place = hint;
-        let value = match &expr.kind {
+        match &expr.kind {
             ExprKind::Super { args, block } => {
                 self.super_call(args.as_deref(), block.as_ref(), span)
             }
@@ -3344,8 +3341,7 @@ impl<'a> Builder<'a> {
                 self.dot_call(receiver, *safe, call, hint, span)
             }
             _ => unreachable!("only calls get here"),
-        };
-        value
+        }
     }
 
     /// `receiver.name(...)`. `hint` is what is known about the place of its value.

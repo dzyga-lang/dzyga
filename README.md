@@ -150,14 +150,14 @@ def find(id : Int) : String raises NotFound
 end
 
 def title(id : Int) : String
-  "Name: " + find(id)
+  "Name: #{find(id)}"
 end
 ```
 
 ```
-a.dzg:11:14: `find` can raise `NotFound`, but `title` does not say so. Catch the error with `rescue` or add it to the first line: `raises NotFound`
-  "Name: " + find(id)
-             ^^^^^^^^
+a.dzg:11:12: `find` can raise `NotFound`, but `title` does not say so. Catch the error with `rescue` or add it to the first line: `raises NotFound`
+  "Name: #{find(id)}"
+           ^^^^^^^^
 ```
 
 Errors in the code itself have names too: `ZeroDivisionError`, `IndexError`, `TypeError`, `PanicError` for `panic "text"`. Their parent is `CodeError`. Nobody has to write them in `raises`, and `rescue` catches them, see `examples/code_errors.dzg`:

@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{check, check_panic, execute, launch};
+use common::{check, check_dynamic, check_panic, execute, launch};
 
 /// `find` and `title` are the same as in `examples/errors.dzg`.
 const START: &str = "error NotFound
@@ -200,6 +200,73 @@ fn try_changes_nothing() {
         "struct Point\n  x : Int\nend\np = Point.new(x: 1)\n(try p).x = 5\nputs p.x",
         "5\n",
     );
+}
+
+/// Where there is no call with a name: `a += b`, `a[0] += 1`, `a.n += 1` and a getter in a pattern.
+#[test]
+fn error_without_a_named_call() {
+    let source = r#"error Bad
+end
+struct Vec
+  x : Int = 0
+  def +(o : Vec) : Vec raises Bad
+    raise Bad if o.x > 5
+    Vec.new(x: x + o.x)
+  end
+  def [](i : Int) : Int raises Bad
+    raise Bad if i > 0
+    x
+  end
+  def []=(i : Int, v : Int)
+    self.x = v
+  end
+end
+class Box
+  writable n : Int = 0
+  bad : Bool = false
+  def n : Int raises Bad
+    raise Bad if bad
+    1
+  end
+end
+struct P
+  k : Int = 0
+  def k : Int raises Bad
+    raise Bad
+  end
+end
+a = Vec.new(x: 1)
+a += Vec.new(x: 2)
+begin
+  a += Vec.new(x: 9)
+rescue Bad
+  puts "plus", a.x
+end
+a[0] += 4
+puts a.x
+begin
+  a[1] += 4
+rescue e : Bad
+  puts "index", a.x, e.message
+end
+b = Box.new(bad: true)
+begin
+  b.n += 1
+rescue Bad
+  puts "getter"
+end
+begin
+  case P.new
+    in P(k: 0) then puts 1
+    in _ then puts 2
+  end
+rescue Bad
+  puts "pattern"
+end
+"#;
+    let expected = "plus\n3\n7\nindex\n7\nBad\ngetter\npattern\n";
+    check(source, expected);
+    check_dynamic(source, expected);
 }
 
 // The value of `begin`

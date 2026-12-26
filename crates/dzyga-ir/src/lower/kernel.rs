@@ -136,11 +136,7 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
-        // The arguments of the others may have a call without `Kernel.`.
-        let around = std::mem::replace(&mut self.f.by_full_name, name == "gets");
-        let value = self.builtin_call(written, args, block, span);
-        self.f.by_full_name = around;
-        value
+        self.builtin_call(written, args, block, span)
     }
 
     /// An own `puts` that calls `puts` before anything else never ends.
