@@ -1325,8 +1325,7 @@ fn go_on(
             if let Some(watch) = &mut output.watch
                 && !watch.step()
             {
-                let span = near(&program.functions[frame.func], frame.block);
-                let span = span.unwrap_or(Span { start: 0, end: 0 });
+                let span = place(program, frames);
                 return Err(Stop::Exit { code: 1, span });
             }
             if renews() && !std::mem::take(&mut frames.has_asked) {
