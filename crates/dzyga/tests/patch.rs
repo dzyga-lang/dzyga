@@ -498,6 +498,36 @@ end
 }
 
 #[test]
+fn decorator_of_the_spin() {
+    let http = "module Http
+  decorator logged
+    around do |call|
+      puts \"log #{call.name}\"
+      call.run
+    end
+  end
+  class Page
+    @logged
+    def size(n : Int) : Int
+      n
+    end
+  end
+end
+";
+    let patch = |decorator: &str| {
+        format!(
+            "patch Http::Page\n{decorator}  def size(n : Int) : Int\n    original + 1\n  end\nend\n"
+        )
+    };
+    let main = "puts Http::Page.new.size(1)\n";
+    let app = patched("logged", http, &patch(""), main, "log size\n2\n");
+    for decorator in ["  @logged\n", "  @Http.logged\n"] {
+        app.save("app/patches/a.dzg", &patch(decorator));
+        app.runs("log size\nlog size\n2\n");
+    }
+}
+
+#[test]
 fn all_kinds_of_methods() {
     let http = "module Http
   class Stack(T)
