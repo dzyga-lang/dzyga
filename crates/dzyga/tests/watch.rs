@@ -1106,6 +1106,39 @@ fn changes_that_start_the_program_again() {
     watch.end();
 }
 
+/// A new body goes into the running program, but a program without `on_error` is another one.
+#[cfg(unix)]
+#[test]
+fn on_error_changes() {
+    let main = "actor Job\n  def run(n : Int) : Int\n    1 / n\n  end\nend\njob = Job.spawn\nputs \
+                \"ready\"\nloop do\n  line = gets\n  break if !line\n  \
+                puts line\n  job.run(0) rescue 0\nend\n";
+    let handler = |word: &str| format!("on_error do |e|\n  puts \"{word} #{{e.message}}\"\nend\n");
+    let files = [
+        ("Spinfile", ""),
+        ("main.dzg", main),
+        ("lib/errors.dzg", &handler("old")),
+    ];
+    let mut watch = Watch::start("on_error", &files, &["main.dzg"]);
+    watch.out.expect(&["ready"]);
+    watch.say("a");
+    watch.out.expect(&["a", "old division by zero"]);
+    let program = watch.program();
+    let log = "[error] actor down name=\"Job\" error=\"division by zero\" at=\"main.dzg:3:5\"";
+    watch.save("lib/errors.dzg", &handler("new"));
+    watch.errors.expect(&[log, &reloaded("lib/errors.dzg")]);
+    watch.say("b");
+    watch.out.expect(&["b", "new division by zero"]);
+    assert_eq!(watch.program(), program);
+    watch.save("lib/errors.dzg", "# Nothing.\n");
+    watch.errors.expect(&[log, &changed("lib/errors.dzg")]);
+    watch.out.expect(&["ready"]);
+    watch.say("c");
+    watch.out.expect(&["c"]);
+    watch.errors.expect(&[log]);
+    watch.end();
+}
+
 /// The file for a macro changes while the program waits.
 #[test]
 fn file_for_a_macro_while_the_program_works() {

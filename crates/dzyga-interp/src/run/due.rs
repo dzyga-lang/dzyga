@@ -163,7 +163,8 @@ pub(super) fn no_errors(program: &Program, actor: &Object, func: FuncId, exit: E
                 error.title(program)
             );
             let span = error.place.expect("`raise` has recorded the place");
-            Exit::Panic(Broken::new(What::Actor, span, message), fall)
+            let what = What::Actor(Some(Value::Error(error)));
+            Exit::Panic(Broken::new(what, span, message), fall)
         }
         exit => exit,
     }
@@ -237,6 +238,7 @@ pub(super) fn publish_next(program: &Program, frames: &mut Stack) {
     called.discard = true;
     let caller = frames[top - 1].sender_place();
     let future = event_future(program, &caller, actor, &name);
+    future.is_quiet.set(frames.is_quiet());
     frames.add_hook(called, &caller, &future);
 }
 
@@ -258,6 +260,7 @@ pub(super) fn skip_late(program: &Program, frames: &mut Stack) {
     let caller = frames[top - 1].sender_place();
     let future = event_future(program, &caller, actor, &name);
     let broken = Broken::miss(Miss::Late, future.span, text, None);
+    future.is_quiet.set(frames.is_quiet());
     future.set(Answer::Miss(Miss::Late, broken));
     frames.mail.note_failed(future);
 }

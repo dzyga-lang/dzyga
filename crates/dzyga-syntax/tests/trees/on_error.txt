@@ -1,0 +1,17 @@
+error NotFound
+  id : Int
+end
+single actor Reporter
+  def send(text : String) { puts(<"report: " #{$text}>) }
+end
+on_error(e : Error, place : String, actor : String?) { from = ($actor ?? <"the program">); Reporter.async().send(<#{$e.message()} ", " #{$place} ", " #{$from}>) }
+actor Prices
+  def per_item(sum : Int, items : Int) : Int { ($sum / $items) }
+  def find(id : Int) : Int raises NotFound { if ($id > 100) { raise NotFound.new(id: $id) }; ($id * 2) }
+end
+prices = Prices.spawn()
+puts(($prices.per_item(100, 0) rescue 0))
+puts(($prices.find(500) rescue 0))
+$prices.async().find(700)
+puts($prices.per_item(100, 4))
+puts((10 / 0))

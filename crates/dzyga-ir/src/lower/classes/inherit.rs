@@ -29,6 +29,7 @@ impl Context {
             | Item::Const(..)
             | Item::Table(..)
             | Item::Supervisor(..)
+            | Item::OnError(..)
             | Item::Test(..)
             | Item::Setup(_) => None,
         });

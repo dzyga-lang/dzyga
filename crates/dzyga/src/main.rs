@@ -532,6 +532,7 @@ fn run_to(
         Ok(()) => return Ok(0),
         Err(Stop::Exit { code, .. }) => return Ok(code),
         Err(Stop::Panic(error) | Stop::Raised(error)) => project.show_stop(error),
+        Err(Stop::Shown) => {}
         Err(Stop::Output(error)) => wrong_output(error),
     }
     Err(())

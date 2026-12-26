@@ -14,9 +14,9 @@ use dzyga_syntax::{Error, Span};
 
 use crate::actors::{self, State};
 use crate::falls::Record;
-use crate::fault::{Broken, Fault};
+use crate::fault::{Broken, Fault, What};
 use crate::renew::Moved;
-use crate::run::{Called, Exit, Frame, MethodCall, no_args, no_block};
+use crate::run::{Called, Exit, Frame, MethodCall, Report, no_args, no_block};
 use crate::steps::Steps;
 use crate::timeouts::{Address, Limit};
 use crate::timers::Hook;
@@ -51,6 +51,8 @@ pub struct Future {
     answer: RefCell<Option<Answer>>,
     /// Somebody has got the answer from `await`.
     is_seen: Cell<bool>,
+    /// The message comes from `on_error`, so its error goes only to the log.
+    pub is_quiet: Cell<bool>,
     /// Set for a message from a timer or from `Events`: no code has its `Future`.
     pub hook: Option<Hook>,
 }
@@ -94,18 +96,24 @@ impl Future {
 
     /// A record for the log about an answer that nobody has asked for.
     fn record(&self, program: &Program) -> Option<Record> {
-        let error = match &*self.answer.borrow() {
-            Some(Answer::Raise(Value::Error(error))) => Error {
-                span: error.place.expect("`raise` has recorded the place"),
-                message: error.title(program),
-            },
-            Some(Answer::Panic(broken) | Answer::Miss(_, broken)) => Error {
-                span: broken.span,
-                message: broken.reason().into(),
-            },
+        let broken = match &*self.answer.borrow() {
+            Some(Answer::Raise(error)) => Broken::raised(program, error.clone()),
+            Some(Answer::Panic(broken) | Answer::Miss(_, broken)) => broken.clone(),
             _ => return None,
         };
-        Some(Record::new("async failed", self.title(program), error))
+        let error = Error {
+            span: broken.span,
+            message: match &broken.what {
+                What::Raised(Value::Error(error)) => error.title(program),
+                _ => broken.reason().into(),
+            },
+        };
+        let is_wanted = !self.is_quiet.get() && !broken.is_told && !broken.is_final();
+        let report = is_wanted.then_some(Report {
+            broken,
+            actor: Some(self.actor.class),
+        });
+        Some(Record::new("async failed", self.title(program), error).with(report))
     }
 
     /// `Account.withdraw`
@@ -157,6 +165,18 @@ impl Queue {
         let message = self.messages.borrow_mut().pop_front()?;
         self.taken.set(self.taken.get() + 1);
         Some(message)
+    }
+
+    /// Only messages from `on_error` stay.
+    fn forget(&self) {
+        let mut messages = self.messages.borrow_mut();
+        let count = messages.len();
+        messages.retain(|message| {
+            let reply = message.sender.reply();
+            reply.is_some_and(|future| future.is_quiet.get())
+        });
+        let gone = count - messages.len();
+        self.taken.set(self.taken.get() + gone as u64);
     }
 
     /// See `Frame::stay_in_old`.
@@ -376,21 +396,28 @@ impl Mail {
         self.failed.push(future);
     }
 
-    /// `exit` has ended the program: nobody will take the messages that wait in queues.
+    /// The program has ended before the end of its code: nobody will take the messages that wait in
+    /// queues, except for those from `on_error`.
     pub fn forget(&mut self, program: &Program) {
         self.sent.retain(|sent| {
             let Some(future) = sent.upgrade().filter(|future| !future.is_ready()) else {
                 return false;
             };
-            if future.actor.is_parked() {
+            if future.actor.is_parked() || future.is_quiet.get() {
                 return true;
             }
-            while queue(&future.actor).take().is_some() {}
+            queue(&future.actor).forget();
             let name = &program.classes[future.actor.class].name;
             let text = format!("{name} takes no messages after `exit`");
             future.set(missed(&future, text));
             false
         });
+    }
+
+    /// Whether a message from `on_error` waits.
+    pub fn has_quiet(&self) -> bool {
+        let mut sent = self.sent.iter().filter_map(Weak::upgrade);
+        sent.any(|future| future.is_quiet.get() && !future.is_ready())
     }
 
     /// Records about the messages that did not end before the program. The actors have not answered in
@@ -467,6 +494,7 @@ impl Future {
             span,
             answer: RefCell::default(),
             is_seen: Cell::default(),
+            is_quiet: Cell::default(),
             hook: None,
         }
     }

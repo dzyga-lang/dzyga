@@ -18,7 +18,7 @@ use dzyga_syntax::{Error, Sources, Span, is_hidden, shown_method};
 use crate::futures::Mail;
 use crate::input::Input;
 use crate::output::Output;
-use crate::run::{Stop, execute, no_constants};
+use crate::run::{Reports, Stop, execute, no_constants};
 use crate::rust::Running;
 use crate::settings::Settings;
 use crate::stopping::Living;
@@ -646,6 +646,7 @@ impl Runner<'_> {
             clock: None,
             fallen: None,
             mail: Mail::default(),
+            reports: Reports::default(),
             team: Team::default(),
             living: Living::default(),
             rust: self.rust.clone(),

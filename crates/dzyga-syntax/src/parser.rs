@@ -22,6 +22,7 @@ mod helpers;
 mod keyed;
 mod macros;
 mod meaning;
+mod on_error;
 pub mod patches;
 mod rust;
 mod singles;
@@ -745,6 +746,7 @@ impl Parser<'_> {
             _ if self.at_config() => self.config()?,
             _ if self.at_shared() => self.shared_table()?,
             _ if self.at_supervisor() => self.supervisor()?,
+            _ if self.at_on_error() => self.on_error()?,
             Some(TokenKind::Name(word)) if self.at_extension(word) => self.extension()?,
             Some(TokenKind::Name(word)) if self.at_patch(word) => self.patch()?,
             Some(TokenKind::Keyword(Keyword::Macro)) if self.is_macro_place() => {
@@ -772,6 +774,7 @@ impl Parser<'_> {
                 | ExprKind::Config(_)
                 | ExprKind::Table(_)
                 | ExprKind::Supervisor(_)
+                | ExprKind::OnError(_)
         );
         if self.in_stop {
             self.no_declaration(&statement, declaration)?;
@@ -1886,6 +1889,9 @@ impl Parser<'_> {
         }
         if self.at_supervisor() {
             return fail(self.span(), supervisors::ONLY_IN_FILE);
+        }
+        if self.at_on_error() {
+            return fail(self.span(), on_error::ONLY_IN_FILE);
         }
         if word == "actor"
             && !self.locals.iter().any(|name| name == word)
@@ -3108,6 +3114,7 @@ impl Parser<'_> {
             _ if self.at_rust(self.pos) => self.rust_def(),
             _ if self.at_type_declaration() => self.type_declaration(),
             _ if self.at_config() => self.config(),
+            _ if self.at_on_error() => self.on_error(),
             Some(TokenKind::Keyword(Keyword::Include)) => fail(self.span(), NO_INCLUDE),
             Some(TokenKind::Keyword(Keyword::Macro)) => self.macro_line(),
             _ if self.at_constant() => self.assignment(),

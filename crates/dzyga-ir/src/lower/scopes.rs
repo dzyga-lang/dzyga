@@ -245,6 +245,7 @@ impl Context {
                 }
                 ExprKind::Table(table) => self.collect_table(scope, table, items),
                 ExprKind::Supervisor(supervisor) => self.collect_supervisor(supervisor, items),
+                ExprKind::OnError(def) => self.collect_on_error(def, items, next_id),
                 _ => {}
             }
         }

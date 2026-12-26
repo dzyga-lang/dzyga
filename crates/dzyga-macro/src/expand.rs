@@ -1011,7 +1011,7 @@ fn stopped(
     let name = &call.name;
     let error = match stop {
         Stop::Panic(error) | Stop::Raised(error) => error,
-        Stop::Exit { .. } | Stop::Output(_) => {
+        Stop::Exit { .. } | Stop::Shown | Stop::Output(_) => {
             return now.error(call.head, format!("macro `{name}` has stopped"));
         }
     };

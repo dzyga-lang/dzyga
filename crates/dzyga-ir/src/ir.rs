@@ -50,6 +50,8 @@ pub struct Program {
     pub before_worker: Vec<(FuncId, Span)>,
     /// `supervisor Root`, or the default one.
     pub root: Root,
+    /// `on_error`: up to three parameters, the error, its place and the name of the actor.
+    pub on_error: Option<FuncId>,
     /// `ActorDown` and `ActorTimeout` of the language, if the program has actors.
     pub misses: [Option<ClassId>; 2],
     /// `CodeError` of the language and its heirs from the library, if the program can catch them.

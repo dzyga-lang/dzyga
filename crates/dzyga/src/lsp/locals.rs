@@ -418,7 +418,7 @@ impl<'a> Finder<'a> {
                 finder.all(&lambda.body)
             }),
             ExprKind::Stub(stub) => self.scope(|finder| finder.def(&stub.def)),
-            ExprKind::Def(def) => self.alone(|finder| finder.def(def)),
+            ExprKind::Def(def) | ExprKind::OnError(def) => self.alone(|finder| finder.def(def)),
             ExprKind::Class(class) => self.alone(|finder| finder.class(class)),
             ExprKind::Extend(extend) => self.alone(|finder| finder.class(&extend.class)),
             ExprKind::Patch(patch) => self.alone(|finder| finder.class(&patch.class)),

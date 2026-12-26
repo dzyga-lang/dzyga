@@ -48,6 +48,13 @@ pub fn check(
             });
             continue;
         }
+        if let ExprKind::OnError(_) = &expr.kind {
+            errors.push(Error {
+                span: expr.span,
+                message: "a spin cannot have `on_error`, only the application can".into(),
+            });
+            continue;
+        }
         let what = match &expr.kind {
             ExprKind::Use(_) => continue,
             kind if is_for_tests(kind) => continue,

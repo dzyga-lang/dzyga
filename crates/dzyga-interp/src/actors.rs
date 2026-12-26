@@ -348,7 +348,8 @@ fn join(value: &Value, parts: Vec<Value>, copy: Option<&Value>) -> Option<Value>
         (Value::Error(error), _) => {
             let object = error.object.without_parts();
             object.fill(&error.object, parts);
-            return Some(Raised::value(renew::note(object), error.place));
+            let object = renew::note(object);
+            return Some(Raised::told(object, error.place, error.is_told));
         }
         (Value::Array(_), Some(Value::Array(copy))) => *copy.items.borrow_mut() = parts,
         (Value::Hash(table) | Value::Set(table), Some(Value::Hash(copy) | Value::Set(copy))) => {

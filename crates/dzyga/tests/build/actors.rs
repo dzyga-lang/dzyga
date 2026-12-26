@@ -29,3 +29,12 @@ fn an_actor_is_not_supported_yet() {
         &[("3:12", "not supported yet: actor `Mailer`")],
     );
 }
+
+#[test]
+fn on_error_is_not_supported_yet() {
+    check_errors(
+        "on_error",
+        "puts 1\non_error do |e|\n  puts e.message\nend\n",
+        &[("2:1", "not supported yet: `on_error`")],
+    );
+}

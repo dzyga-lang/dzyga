@@ -60,6 +60,7 @@ const EXTRA: &[&str] = &[
     "single actor",
     "main actor",
     "supervisor Root",
+    "on_error do |e, place, actor|",
     "restart :all",
     "limit 1, within: 5.seconds",
     "child A",

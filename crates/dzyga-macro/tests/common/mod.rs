@@ -57,7 +57,9 @@ pub fn launch_with(files: &[(&str, &str)], for_macros: &Files) -> Outcome {
             match dzyga_interp::run(&program, env) {
                 Ok(()) => {}
                 Err(Stop::Panic(error) | Stop::Raised(error)) => stop = Some(error),
-                Err(Stop::Exit { .. } | Stop::Output(_)) => panic!("an unexpected end"),
+                Err(Stop::Exit { .. } | Stop::Shown | Stop::Output(_)) => {
+                    panic!("an unexpected end")
+                }
             }
         }
         Err(found) => errors.extend(found.into_iter().map(|error| sources.explain(error))),

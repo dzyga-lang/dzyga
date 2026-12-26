@@ -241,6 +241,22 @@ fn runs_examples() {
     }
 }
 
+/// An error stops it at the end.
+#[test]
+fn runs_on_error_example() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
+        .args(["run", "on_error.dzg"])
+        .current_dir(&examples)
+        .output()
+        .unwrap();
+    let read = |name: &str| fs::read_to_string(examples.join(name)).unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), read("on_error.out"));
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), read("on_error.err"));
+}
+
 /// The command from `examples/README.md`.
 #[test]
 fn runs_script_example() {

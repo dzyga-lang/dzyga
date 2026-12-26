@@ -332,7 +332,7 @@ fn console(source: &str, mut out: Option<&mut dyn Write>) -> Checked {
         ir.keep(&vars, |id| session.has_constant(id));
         match result {
             Err(Stop::Panic(error) | Stop::Raised(error)) => check_errors(&[error], &sources)?,
-            Err(Stop::Exit { .. } | Stop::Output(_)) => break,
+            Err(Stop::Exit { .. } | Stop::Shown | Stop::Output(_)) => break,
             Ok(_) => {}
         }
     }
@@ -402,6 +402,7 @@ fn interpret(source: &str) -> Result<(String, Option<String>), Problem> {
             Some(error.message)
         }
         Some(Stop::Exit { code, .. }) => Some(format!("exit {code}")),
+        Some(Stop::Shown) => Some("an error, `on_error` has run after it".into()),
         Some(Stop::Output(error)) => Some(error.to_string()),
     };
     let out = String::from_utf8(out.0)

@@ -113,6 +113,64 @@ fn program_without_actors() {
     assert_eq!((&*out, status.signal()), ("", Some(15)));
 }
 
+/// It ends its work first, and one that never ends gets 5 seconds.
+#[test]
+fn during_on_error() {
+    let start = "actor A\n  def fail(n : Int) : Int\n    1 / n\n  end\n  def on_stop\n    puts \"stop\"\n  \
+                 end\nend\na = A.spawn\n";
+    for (name, body, told) in [
+        (
+            "short",
+            "puts gets rescue \"none\"\n  puts \"told\"",
+            "told\n",
+        ),
+        ("long", "loop { }", ""),
+    ] {
+        let text = format!(
+            "{start}on_error do\n  Log.info(\"ready\")\n  {body}\nend\na.fail(0) rescue 0\n\
+             puts \"never\""
+        );
+        let folder = save_project(
+            &format!("signal_on_error_{name}"),
+            &[("a.dzg", text.as_bytes())],
+        );
+        let mut process = Running(
+            Command::new(env!("CARGO_BIN_EXE_dzyga"))
+                .args(["run", "a.dzg"])
+                .current_dir(folder)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut log = BufReader::new(process.0.stderr.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("ready") {
+            line.clear();
+            assert!(log.read_line(&mut line).unwrap() > 0, "{name}");
+        }
+        kill("TERM", process.0.id());
+        let mut out = String::new();
+        let mut stdout = process.0.stdout.take().unwrap();
+        stdout.read_to_string(&mut out).unwrap();
+        let status = process.0.wait().unwrap();
+        let mut rest = String::new();
+        log.read_to_string(&mut rest).unwrap();
+        assert!(
+            out.ends_with(&format!("{told}stop\n")),
+            "{name}: {out}\n{rest}"
+        );
+        assert!(!out.contains("never"), "{name}: {out}");
+        assert_eq!(status.code(), Some(143), "{name}: {rest}");
+        assert_eq!(
+            rest.contains("did not end in 5 seconds"),
+            told.is_empty(),
+            "{rest}"
+        );
+    }
+}
+
 #[test]
 fn waiting_for_a_timer() {
     for (signal, code) in [("TERM", 143), ("INT", 130)] {

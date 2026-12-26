@@ -239,6 +239,7 @@ impl Names<'_> {
             | ExprKind::Config(_)
             | ExprKind::Table(_)
             | ExprKind::Supervisor(_)
+            | ExprKind::OnError(_)
             | ExprKind::Group(_) => {}
             ExprKind::Str(pieces) => {
                 for piece in pieces {
