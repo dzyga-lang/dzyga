@@ -16,6 +16,10 @@ error JsonError
   message : String = "#{line}:#{column}: #{problem}"
 end
 
+error NoItems < CodeError
+  message : String = "an order without items"
+end
+
 # workaround: no String#chars and no way to read one character of a string.
 # Strings can only be compared, so every character is found by a binary search in this table.
 ASCII = [
@@ -305,7 +309,7 @@ def total(order : Json) : Float
       for item in items
         sum += number(dig(item, "price")) * number(dig(item, "count"))
       end
-    in _ then panic "an order without items"
+    in _ then raise NoItems.new
   end
   sum
 end

@@ -300,6 +300,7 @@ impl<'a> Finder<'a> {
             | ExprKind::Config(_)
             | ExprKind::Use(_)
             | ExprKind::Table(_)
+            | ExprKind::TypeName(_)
             | ExprKind::RustCode
             | ExprKind::Debugger(_) => Step::Continue(()),
             ExprKind::Str(pieces) => self.all(pieces.iter().filter_map(|piece| match piece {
@@ -351,7 +352,7 @@ impl<'a> Finder<'a> {
                 match &target.kind {
                     // The parser has not seen it before.
                     ExprKind::Name(name) if !self.fields.contains(&&**name) => {
-                        self.add(name, target.span, ty.as_ref())
+                        self.add(name, target.span, ty.as_deref())
                     }
                     _ => self.expr(target),
                 }

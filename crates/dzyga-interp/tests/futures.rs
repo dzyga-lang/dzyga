@@ -215,7 +215,7 @@ fn names_with_a_bang() {
             panic!("{errors:?}");
         };
         assert_eq!(&text[error.span.start..error.span.end], code);
-        let words = format!("write `{name} ?? panic");
+        let words = format!("write `{name} ?? raise ...");
         assert!(error.message.contains(&words), "{error:?}");
     }
 }

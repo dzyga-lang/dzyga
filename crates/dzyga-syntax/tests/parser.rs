@@ -174,6 +174,14 @@ fn expr(e: &Expr) -> String {
         }
         ExprKind::Extend(extend) => show_extend(extend),
         ExprKind::Patch(patch) => show_patch(patch),
+        ExprKind::TypeName(named) => {
+            let params: Vec<&str> = named.params.iter().map(|one| one.name.as_str()).collect();
+            let params = match params.is_empty() {
+                true => String::new(),
+                false => format!("({})", params.join(", ")),
+            };
+            format!("type {}{params} = {}", named.name, ty(&named.ty))
+        }
         ExprKind::Use(name) => format!("use {}", name.path.join("::")),
         ExprKind::Decorator(decorator) => show_decorator(decorator),
         ExprKind::Stub(stub) => {
@@ -584,15 +592,17 @@ fn show_class(class: &Class) -> String {
         };
         format!(" < {}{args}", parent.path.join("::"))
     });
-    let mut text = format!(
-        "{word} {}{}{parent}\n",
-        class.name,
+    let params = if class.is_wrapper {
+        let field = &class.fields[0];
+        format!("({} : {})", field.name, ty(&field.ty))
+    } else {
         in_parens(&class.params)
-    );
+    };
+    let mut text = format!("{word} {}{params}{parent}\n", class.name);
     let above = |span: dzyga_syntax::Span| class.privates.contains(&span);
     let line = |span: &dzyga_syntax::Span| (span.start, "  private\n".to_string());
     let mut lines: Vec<(usize, String)> = class.privates.iter().map(line).collect();
-    for field in &class.fields {
+    for field in class.fields.iter().skip(usize::from(class.is_wrapper)) {
         let mark = match field.mark {
             Some((_, span)) if above(span) => "",
             Some((Mark::Private, _)) => "private ",
@@ -1722,7 +1732,6 @@ fn reports_all_text_errors_but_first_parse_error() {
 #[test]
 fn types_with_parameters() {
     check("enum Option(T)\n  none\nend", "enum Option(T)\n  none\nend");
-    check("struct Pair(A, B)\nend", "struct Pair(A, B)\nend");
     check("class Stack(T)\nend", "class Stack(T)\nend");
     check(
         "class IntStack < Shop::Stack(Array(Int))\nend",
@@ -1759,6 +1768,104 @@ fn types_with_parameters() {
         assert!(message.starts_with(&format!("{place} ")), "{message}");
         assert!(message.contains(words), "{message}");
     }
+}
+
+/// In the tree the type inside is shown together with the name of the field.
+#[test]
+fn structs_of_one_value() {
+    check("struct OrderId(Int)", "struct OrderId(value : Int)\nend");
+    check(
+        "struct OrderId(Int)\nstruct UserId(Int)\n\n# Text.\ndef show(id : OrderId) : String\n  \
+         id.to_s\nend",
+        "struct OrderId(value : Int)\nend; struct UserId(value : Int)\nend; \
+         def show(id : OrderId) : String { $id.to_s() }",
+    );
+    check(
+        "struct Email(String)\n  # Text.\n  def domain : String\n    value\n  end\nend",
+        "struct Email(value : String)\n  def domain() : String { value }\nend",
+    );
+    check(
+        "struct Email(String)\n  invariant value.size > 0\nend",
+        "struct Email(value : String)\n  invariant (value.size() > 0)\nend",
+    );
+    for (inside, shown) in [
+        ("Array(String)", "Array(String)"),
+        ("String?", "String?"),
+        ("(Int, Int)", "tuple(Int, Int)"),
+        ("Int -> String", "fn(Int) -> [String]"),
+        ("Shop::Id", "Shop::Id"),
+        ("UserId", "UserId"),
+        ("\n  Int,\n", "Int"),
+    ] {
+        let expected = format!("struct Box(value : {shown})\nend; 5");
+        check(&format!("struct Box({inside})\n5"), &expected);
+    }
+    // Inside a module the indent of the line with `struct` counts.
+    check(
+        "module Shop\n  struct Id(Int)\n  struct Name(String)\nend",
+        "module Shop\n  struct Id(value : Int)\n  end\n  struct Name(value : String)\n  end\nend",
+    );
+}
+
+#[test]
+fn one_name_after_a_struct() {
+    check(
+        "struct Box(T)\n  item : T\nend",
+        "struct Box(T)\n  item : T\nend",
+    );
+    // An old body without an indent.
+    check(
+        "struct Box(T)\nitem : T\nend",
+        "struct Box(T)\n  item : T\nend",
+    );
+    check(
+        "struct Row(T)\n  include Items(T)\nend",
+        "struct Row(T)\n  include Items(T)\nend",
+    );
+    check(
+        "struct Owner(UserId)\n  include Named\n  def id : UserId\n    value\n  end\nend",
+        "struct Owner(value : UserId)\n  include Named\n  def id() : UserId { value }\nend",
+    );
+    check(
+        "struct Owner(UserId)\n  invariant value.value > 0\nend",
+        "struct Owner(value : UserId)\n  invariant (value.value() > 0)\nend",
+    );
+}
+
+#[test]
+fn errors_in_structs_of_one_value() {
+    check_errors(&[
+        (
+            "struct Pair(Int, String)",
+            "1:18 `struct Pair(Int)` has one value. For several values write fields inside",
+        ),
+        ("struct Pair(A, B)\n5", "1:16 `struct Pair(A)` has one"),
+        ("struct Pair(A, B)\nend", "1:16 `struct Pair(A)` has one"),
+        (
+            "struct OrderId(Int)\n  note : String\nend",
+            "2:3 `struct OrderId(...)` has only one value, `value`. For more fields",
+        ),
+        (
+            "struct Email(String)\ndef domain : String\n  value\nend\nend",
+            "5:1 unexpected `end`. If it closes `struct Email(String)`, the body must have a deeper indent",
+        ),
+        ("struct Email(String)\n  puts 1\nend", "2:3 "),
+        (
+            "struct Email(String)\n  def f\n  end\n",
+            "1:1 missing `end`",
+        ),
+        ("struct Email()", "1:14 expected type"),
+        ("struct Email(String", "1:20 expected"),
+        ("struct Email(String) 5", "1:22 expected new line"),
+        (
+            "struct Email(String) < Base\nend",
+            "1:22 `struct` has no inheritance",
+        ),
+        (
+            "struct Box(T)\n  item : T\n  invariant item > 0\nend",
+            "3:3 `invariant` is only allowed in `class`, `actor` and a struct of one value",
+        ),
+    ]);
 }
 
 #[test]
@@ -3167,7 +3274,7 @@ fn module_inside_a_module() {
 
 #[test]
 fn errors_in_modules() {
-    let only = "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared`, `macro`, `decorator` and modules";
+    let only = "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `type`, `config`, `shared`, `macro`, `decorator` and modules";
     let cases = [
         (
             "module shop\nend",
@@ -3849,7 +3956,7 @@ fn size_of_nodes() {
     assert_eq!(size_of::<Expr>(), 112);
     assert_eq!(size_of::<Pattern>(), 128);
     assert_eq!(size_of::<Arg>(), 136);
-    assert_eq!(size_of::<Param>(), 248);
+    assert_eq!(size_of::<Param>(), 264);
     assert_eq!(size_of::<BlockArg>(), 32);
 }
 
@@ -3887,7 +3994,8 @@ fn errors_in_patterns() {
             "2:14 write a variant without data without parentheses: `:pending`",
         ),
         ("Point()", "2:11 name at least one field"),
-        ("Point(0, 5)", "2:12 fields need names"),
+        ("Point(n, x: 5)", "2:15 "),
+        ("Point(0, 5)", "2:15 fields need names"),
         (
             "Point(x: 0, x: 1)",
             "2:18 field `x` is already used in this branch",
@@ -3998,7 +4106,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 59] = [
+const EXAMPLES: [&str; 61] = [
     "actors",
     "hello",
     "variables",
@@ -4025,6 +4133,8 @@ const EXAMPLES: [&str; 59] = [
     "strings",
     "numbers",
     "structs",
+    "struct_of_one",
+    "type_names",
     "arrays",
     "script",
     "tests",
@@ -6126,7 +6236,7 @@ fn internal() {
     check_internal(body, &["A.a", "A.b", "A::C"]);
     check_internal("extend Int\n  internal def a\n  end\nend", &["Int.a"]);
 
-    let only = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum`, \
+    let only = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum`, `type`, \
                 `actor` and `def`, directly in a file, a module or a type and never with `private`";
     for (source, place) in [
         ("class A\n  internal private def a\n  end\nend", "2:3"),
@@ -6268,7 +6378,7 @@ fn wrong_contracts() {
         (
             "struct A\n  a : Int\n  invariant a > 0\nend",
             "3:3",
-            "in `class` and `actor`",
+            "in `class`, `actor` and a struct of one value",
         ),
         (
             "mixin A\n  invariant a > 0\nend",
@@ -6833,5 +6943,36 @@ fn places_of_patches() {
                 .contains("`patch` is only allowed directly in a file"),
             "{found:?}"
         );
+    }
+}
+
+#[test]
+fn second_names_of_types() {
+    check(
+        "type Rows = Array(Int)\ninternal type Pairs(T) =\n  Array((T, T))",
+        "type Rows = Array(Int); type Pairs(T) = Array(tuple(T, T))",
+    );
+    check("type = 5\ntype", "type = 5; $type");
+    for (source, expected) in [
+        ("type Rows", ""),
+        (
+            "type rows = Array(Int)",
+            "1:6 the name of a type starts with a capital letter",
+        ),
+        (
+            "type Id = Int | String",
+            "1:15 a value of several types is an `enum`",
+        ),
+        (
+            "def f\n  type Rows = Array(Int)\nend",
+            "2:3 `type` inside other code",
+        ),
+    ] {
+        if expected.is_empty() {
+            assert!(parse(source).is_ok(), "{source}");
+        } else {
+            let error = error(source);
+            assert!(error.starts_with(expected), "{source}: {error}");
+        }
     }
 }

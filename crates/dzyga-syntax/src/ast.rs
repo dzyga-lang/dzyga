@@ -107,7 +107,7 @@ pub enum ExprKind {
         /// `Local`, `Name`, `Const`, `Index` or `Call` without arguments.
         /// `Name` is a new variable or a field of the own class. `Chain` never appears here.
         target: Box<Expr>,
-        ty: Option<Type>,
+        ty: Option<Box<Type>>,
         /// `Assign`, `PlusAssign` and others.
         op: Op,
         value: Box<Expr>,
@@ -184,6 +184,8 @@ pub enum ExprKind {
     Matcher(Box<Matcher>),
     /// `shared Sessions : Table(String, User)`, only allowed directly in a file or a module.
     Table(Box<SharedTable>),
+    /// `type Rows = Hash(String, Array(Row))`, directly in a file, a module or a type.
+    TypeName(Box<TypeName>),
     /// `supervisor Root ... end`, only allowed directly in a file.
     Supervisor(Box<Supervisor>),
     /// `on_error do |e| ... end`, only allowed directly in a file. It is a function with a hidden name.
@@ -736,6 +738,8 @@ impl Pattern {
 pub struct FieldPattern {
     pub name: String,
     pub name_span: Span,
+    /// `false` for `n` in `OrderId(n)`: the field is `value` there.
+    pub is_named: bool,
     /// For `y:` it is the name `y`.
     pub pattern: Pattern,
 }
@@ -761,6 +765,16 @@ pub struct Variant {
 #[derive(Clone, Debug, PartialEq)]
 pub struct VariantData {
     pub name: String,
+    pub ty: Type,
+}
+
+/// `type Pairs(T) = Array((T, T))`: a second name, not a new type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeName {
+    pub name: String,
+    pub name_span: Span,
+    pub params: Vec<TypeParam>,
+    /// The full type.
     pub ty: Type,
 }
 
@@ -857,6 +871,8 @@ pub struct Class {
     pub idle_stop: Option<IdleStop>,
     pub name: String,
     pub name_span: Span,
+    /// `struct OrderId(Int)`: the only field is `value`, its place is the type in parentheses.
+    pub is_wrapper: bool,
     /// `T` in `class Stack(T)`. An `error` and a mixin never have them.
     pub params: Vec<TypeParam>,
     /// `Animal` in `class Dog < Animal`. Only a class can have it.
@@ -1027,6 +1043,13 @@ pub struct Field {
     pub span: Span,
 }
 
+impl Field {
+    /// Whether it is the only field of `struct OrderId(Int)`: its name is not written.
+    pub fn is_unnamed(&self) -> bool {
+        self.span == self.ty.span
+    }
+}
+
 /// The word before a field or a method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
@@ -1183,6 +1206,8 @@ pub enum Borrow {
 pub struct Type {
     pub kind: TypeKind,
     pub span: Span,
+    /// The name the code has here, if this type was put in place of `Rows` or `Pairs(Int)`.
+    pub named: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -38,7 +38,7 @@ impl Code<'_, '_> {
         let func = from.map_or(self.id, |from| from.func);
         let blames = from.and_then(|from| from.blames);
         if kind == ContractKind::Invariant {
-            return self.broken_invariant(func, span);
+            return self.broken_invariant(func, span, blames);
         }
         let module = &mut self.module;
         let reason = contracts::broken(module.program, func, span, module.sources);
@@ -55,16 +55,18 @@ impl Code<'_, '_> {
         self.line(&format!("call void @dzyga_panic_ready({site}, {reason})"));
     }
 
-    /// `%site` is the one who is to blame, or it says after which method this is.
-    fn broken_invariant(&mut self, func: FuncId, span: Span) {
+    /// `%site` is the one who is to blame, or it says after which method this is. If the check of a
+    /// struct of one value is right in the code of the caller, the place is `blames`.
+    fn broken_invariant(&mut self, func: FuncId, span: Span, blames: Option<Span>) {
         let module = &mut self.module;
+        let site = blames.map_or("ptr %site".into(), |call| module.site(call));
         let name = contracts::shown_name(module.program, func);
         let class = name.strip_suffix(".invariant").unwrap_or(&name);
         let class = module.text(class);
         let text = contracts::written(span, module.sources);
         let (own, text) = (module.site(span), module.text(&text));
         self.line(&format!(
-            "call void @dzyga_panic_invariant(ptr %site, {own}, {class}, {text})"
+            "call void @dzyga_panic_invariant({site}, {own}, {class}, {text})"
         ));
     }
 }

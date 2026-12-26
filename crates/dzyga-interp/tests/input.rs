@@ -234,8 +234,8 @@ fn with_a_bang() {
         panic!("{errors:?}");
     };
     assert_eq!((span.start, span.end), (7, 12));
-    assert!(message.contains("write `gets ?? panic"), "{message}");
-    for code in ["gets rescue nil", "gets rescue panic(\"no input\")"] {
+    assert!(message.contains("write `gets ?? raise ..."), "{message}");
+    for code in ["gets rescue nil", "gets rescue \"no input\""] {
         let source = format!("def ask\n  line = {code}\n  puts line\nend\nask");
         with_input(&source, "a\n", "a\n");
     }

@@ -9,6 +9,7 @@ use dzyga_syntax::{Error, ModuleMacro, Sources, Span, Tree};
 use super::classes::no_text;
 use super::debugger::{Point, Stopped};
 use super::library::TextId;
+use super::type_names::{Unfolded, has_names, unfold_input};
 use super::{
     Builder, Context, Item, LocalKind, Owner, Place, bodies, extensions, internals, is_declaration,
     lower_items, with_library,
@@ -161,6 +162,10 @@ impl Console {
         let merged = extensions::merge(&[&tree.body]).unwrap_or_default();
         let body = merged.files.first().map_or(&tree.body, |body| body);
         cx.outside_text.extend(merged.outside);
+        let unfolded = self.unfolded(tree, body, library)?;
+        let body = unfolded.files.first().map_or(body, |body| body);
+        cx.wrong_names = unfolded.wrong;
+        cx.errors.extend(unfolded.errors);
         let first = self.program.functions.len();
         let mut items = Vec::new();
         let mut next_id = first + 1;
@@ -273,6 +278,30 @@ impl Console {
         })
     }
 
+    /// The input with full types in place of second names. There are no files if nothing changes.
+    fn unfolded(
+        &self,
+        tree: &Tree,
+        body: &[Expr],
+        library: &[TextId],
+    ) -> Result<Unfolded, Vec<TextId>> {
+        if self.cx.type_names.is_empty() && !has_names(body) {
+            return Ok(Unfolded::default());
+        }
+        let mut cx = self.cx.for_input(tree.start);
+        cx.internals.extend(&tree.internals);
+        let (mut items, mut next_id) = (Vec::new(), self.program.functions.len() + 1);
+        cx.collect_main(body, &mut items, &mut next_id);
+        cx.collect_library(library, &mut items, &mut next_id);
+        let unfolded = unfold_input(&mut cx, &items, body);
+        let wanted = cx.wanted.take();
+        if wanted.is_empty() {
+            Ok(unfolded)
+        } else {
+            Err(wanted)
+        }
+    }
+
     /// After an input has run, keeps what the run got to. `vars` says for each variable in order
     /// whether it has a value, `has_value` says the same about a constant.
     pub fn keep(&mut self, vars: &[bool], has_value: impl Fn(ConstId) -> bool) {
@@ -306,6 +335,7 @@ impl Context {
             classes,
             enums,
             constants: self.constants.clone(),
+            type_names: self.type_names.clone(),
             root: self.root.clone(),
             on_error: self.on_error,
             key_params: self.key_params.clone(),

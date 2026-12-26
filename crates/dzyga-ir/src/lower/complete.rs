@@ -194,7 +194,7 @@ fn object_names(class: &Class, from: Option<ClassId>, package: &Package) -> Vec<
     let fields = fields.filter(|field| sees(field.access == Access::Private, field.owner));
     let library = library_names().map(|(name, _)| name);
     let library = library.filter(|name| class.has_library(name));
-    let with = class.is_struct().then_some("with");
+    let with = (class.is_struct() && !class.is_wrapper).then_some("with");
     methods
         .map(|method| &*method.name)
         .chain(fields.map(|field| &*field.name))

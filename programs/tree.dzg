@@ -1,5 +1,10 @@
 # A sorted map on an AVL tree with String keys: insert, delete, ranges, and its own check.
 
+error NothingToRotate < CodeError
+  key : String
+  message : String = "nothing to rotate at #{key}"
+end
+
 class Node
   writable key : String
   writable value : Int
@@ -197,14 +202,14 @@ class SortedMap
   end
 
   def rotate_right(node : Node) : Node
-    top = node.left ?? panic("nothing to rotate")
+    top = node.left ?? raise NothingToRotate.new(key: node.key)
     node.left = top.right
     top.right = node
     finish_rotation(node, top)
   end
 
   def rotate_left(node : Node) : Node
-    top = node.right ?? panic("nothing to rotate")
+    top = node.right ?? raise NothingToRotate.new(key: node.key)
     node.right = top.left
     top.left = node
     finish_rotation(node, top)

@@ -256,7 +256,7 @@ class Calculator
       in "*" then a * b
       in "/" then b == 0 ? raise MathError.new(message: "division by zero") : a / b
       in "^" then power(a, b)
-      in _   then panic "unknown operator `#{operator}`"
+      in _   then raise MathError.new(message: "unknown operator `#{operator}`")
     end
   end
 end

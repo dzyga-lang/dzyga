@@ -5,9 +5,10 @@ use super::{Error, Keyword, Op, Parsed, Parser, TokenKind, fail};
 use crate::ast::{Class, ClassKind, Contract, ContractKind, Expr, ExprKind};
 
 pub const NO_INVARIANT: &str = "`invariant` is only allowed in `class` and `actor`";
-const NO_INVARIANT_IN_STRUCT: &str = "`invariant` is only allowed in `class` and `actor`: the \
-                                      fields of a struct can be changed from outside without a \
-                                      method";
+pub const NO_INVARIANT_IN_STRUCT: &str = "`invariant` is only allowed in `class`, `actor` and a \
+                                          struct of one value like `struct Email(String)`: the \
+                                          fields of other structs can be changed from outside \
+                                          without a method";
 const AT_THE_START: &str = "is written at the start of a `def`, on its own line before the code";
 const RESULT: &str = "result";
 const OLD: &str = "old";
@@ -60,6 +61,9 @@ impl Parser<'_> {
     pub(super) fn invariant(&mut self, class: &mut Class) -> Parsed<()> {
         match class.kind {
             ClassKind::Class | ClassKind::Actor => {}
+            // One name in parentheses: only the end of the body tells whether it is a parameter.
+            ClassKind::Struct
+                if class.is_wrapper || class.params.len() == 1 && class.fields.is_empty() => {}
             ClassKind::Struct => return fail(self.span(), NO_INVARIANT_IN_STRUCT),
             ClassKind::Mixin | ClassKind::Error => return fail(self.span(), NO_INVARIANT),
         }

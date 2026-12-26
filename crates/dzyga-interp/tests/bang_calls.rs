@@ -7,7 +7,7 @@ use common::{check, check_panic, execute};
 /// The end of an error about an unknown name with `!`.
 fn hint(name: &str) -> String {
     format!(
-        ", `!` does not come by itself: write `{name} ?? panic(\"...\")`, and an error from \
+        ", `!` does not come by itself: write `{name} ?? raise ...`, and an error from \
          `raises` goes further without it"
     )
 }

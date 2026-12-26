@@ -16,6 +16,7 @@ use super::library::is_library;
 use super::log::NOT_A_VALUE;
 use super::macros::NO_FILE;
 use super::tables::no_assignment;
+use super::type_names::TypeNameId;
 use super::typing::ConstCode;
 use super::{BUILTINS, Context, Item, Signature};
 use crate::names::EVENTS;
@@ -60,6 +61,8 @@ pub enum Named {
     Table(ConstId),
     /// `supervisor Root`
     Root,
+    /// `type Rows = Array(Int)`
+    TypeName(TypeNameId),
 }
 
 /// Why a name was not found.
@@ -202,14 +205,14 @@ impl Context {
                     });
                     let code = ConstCode {
                         scope,
-                        ty: ty.clone(),
+                        ty: ty.as_deref().cloned(),
                         value: (**value).clone(),
                     };
                     self.constant_code.insert(id, Rc::new(code));
                     self.declare(scope, name, Named::Const(id), statement.span);
                     // A constant of the file being run is computed right in its place.
                     if scope != Scope::FILE || !self.in_main {
-                        items.push(Item::Const(scope, id, ty.as_ref(), value));
+                        items.push(Item::Const(scope, id, ty.as_deref(), value));
                         self.body_constants.push(BodyConst {
                             id,
                             scope,
@@ -246,6 +249,9 @@ impl Context {
                 ExprKind::Table(table) => self.collect_table(scope, table, items),
                 ExprKind::Supervisor(supervisor) => {
                     self.collect_supervisor(supervisor, items, next_id);
+                }
+                ExprKind::TypeName(one) => {
+                    self.collect_type_name(scope, one, statement.span, items);
                 }
                 ExprKind::OnError(def) => self.collect_on_error(def, items, next_id),
                 _ => {}
@@ -384,6 +390,7 @@ impl Context {
             (Named::Module(_), _) => (span, format!("module `{name}` already exists")),
             (Named::Table(_), _) => (span, format!("shared table `{name}` already exists")),
             (Named::Root, _) => (span, format!("supervisor `{name}` already exists")),
+            (Named::TypeName(_), _) => (span, format!("type `{name}` already exists")),
         };
         let other = if at == span { known_span } else { span };
         self.repeated(at, message, other);
@@ -406,6 +413,7 @@ impl Context {
             Named::Module(_) => "the module",
             Named::Table(_) => "the shared table",
             Named::Root => "the supervisor",
+            Named::TypeName(_) => "the type",
         }
     }
 
@@ -555,9 +563,10 @@ impl Context {
         rest: &[&str],
         parent: &dyn Fn(ClassId) -> Result<Option<ClassId>, Missing>,
     ) -> Result<Named, Missing> {
-        let open = |found| match self.closed_name(user, found) {
-            Some(message) => Err(Missing::Error(message)),
-            None => Ok(found),
+        let open = |found| match (self.closed_name(user, found), found) {
+            (Some(message), _) => Err(Missing::Error(message)),
+            (None, Named::TypeName(id)) if self.type_names[id].is_wrong => Err(Missing::Told),
+            (None, _) => Ok(found),
         };
         let mut found = open(first)?;
         for name in rest {
@@ -582,6 +591,7 @@ impl Context {
                     let message = format!("`{name}` is an `enum`, it cannot have `::` after it");
                     return Err(Missing::Error(message));
                 }
+                Named::TypeName(id) => return Err(Missing::Error(self.not_a_name(id))),
                 Named::Class(id) => {
                     let next = self.find_in_class(id, name, parent)?;
                     let what = match self.classes[id].kind {
@@ -774,8 +784,9 @@ impl Context {
         let next = |scope: &ScopeId| self.scopes[*scope].outer;
         let around = std::iter::successors(Some(scope), next);
         let names = around.flat_map(|scope| &self.scopes[scope].names);
-        let types =
-            names.filter(|(_, (named, _))| matches!(named, Named::Class(_) | Named::Enum(_)));
+        let types = names.filter(|(_, (named, _))| {
+            matches!(named, Named::Class(_) | Named::Enum(_) | Named::TypeName(_))
+        });
         let mut names: Vec<String> = types.map(|(name, _)| name.clone()).collect();
         names.sort_unstable();
         names
@@ -814,7 +825,9 @@ impl Context {
             });
         };
         let named = self.follow(user, found, &path[1..], parent);
-        let what = match named.map_err(|missing| self.advised(missing, outer, found, &written))? {
+        let named = named.map_err(|missing| self.advised(missing, outer, found, &written))?;
+        let what = match self.class_behind(named) {
+            Named::TypeName(id) => return error(self.not_a_name(id)),
             Named::Class(id)
                 if kind == ClassKind::Error
                     && self.is_miss(id)
@@ -862,7 +875,10 @@ impl Context {
             Some(found) => {
                 let parent = |id: ClassId| Ok(self.classes[id].parent);
                 let named = self.follow(user, found, &path[1..], &parent);
-                match named.map_err(|missing| self.advised(missing, outer, found, &written))? {
+                let named =
+                    named.map_err(|missing| self.advised(missing, outer, found, &written))?;
+                match self.class_behind(named) {
+                    Named::TypeName(id) => return Err(Missing::Error(self.not_a_name(id))),
                     Named::Class(id) if self.classes[id].kind == ClassKind::Mixin => return Ok(id),
                     named => self.with_article(named),
                 }
@@ -897,6 +913,7 @@ impl Context {
             Named::Const(_) => "a constant",
             Named::Table(_) => "a shared table",
             Named::Root => "a supervisor",
+            Named::TypeName(_) => "a second name of a type",
         }
     }
 

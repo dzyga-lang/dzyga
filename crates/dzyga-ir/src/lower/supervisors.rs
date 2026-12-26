@@ -120,7 +120,7 @@ impl Context {
         let name = path.join("::");
         let what = match self.find_path(Scope::FILE, &path) {
             Ok(Named::Class(id)) if self.classes[id].is_actor() => return Some(id),
-            Ok(Named::Class(id)) => with_article(self.classes[id].kind).into(),
+            Ok(Named::Class(id)) => with_article(self.classes[id].kind),
             Ok(named) => self.with_article(named),
             Err(Missing::Error(_)) if path.len() == 1 => {
                 self.error(written.span, format!("there is no actor `{name}`"));

@@ -736,3 +736,49 @@ fn piece_is_whole_after_any_sign() {
     let pattern = "case 5\n      in 1 | $x then puts \"yes\"\n      in _ then puts \"no\"\n    end";
     check(&quote(pattern, "m(5)"), "yes\n");
 }
+
+#[test]
+fn struct_of_one_value() {
+    let ids = "macro ids(name, type)\n  quote\n    struct $name($type)\n    \
+               struct Late($type)\n      def twice : $type\n        value * 2\n      end\n    \
+               end\n  end\nend\n";
+    check(
+        &with(
+            ids,
+            "ids OrderId, Int\nputs [OrderId.new(5)], Late.new(2).twice",
+        ),
+        "[OrderId(5)]\n4\n",
+    );
+}
+
+#[test]
+fn second_names_of_types() {
+    let named = "macro named(name, item)\n  quote\n    type $name = Array($item)\n  end\nend\n";
+    check(
+        &with(named, "named Rows, Int\nx : Rows = [1]\nputs x"),
+        "[1]\n",
+    );
+    // `Rows` of the module, where the macro is written.
+    let shop = "module Shop\n  type Rows = Array(Int)\n  macro add\n    quote\n      \
+                def rows : Rows\n        [1]\n      end\n    end\n  end\nend\n\
+                type Rows = String\n";
+    check(
+        &with(shop, "Shop.add\nx : Array(Int) = rows\nputs x"),
+        "[1]\n",
+    );
+    let taking = "macro m(type)\n  quote\n    x : $type = [2]\n    puts x\n  end\nend\n";
+    check(&with(taking, "type Rows = Array(Int)\nm Rows"), "[2]\n");
+}
+
+/// `use` is for macros, a second name of a type still needs its module.
+#[test]
+fn use_does_not_open_second_names() {
+    let shop = "module Shop\n  type Rows = Array(Int)\n  macro add\n    quote\n      puts 1\n    \
+                end\n  end\nend\nuse Shop\nadd\n";
+    check(&with(shop, "x : Shop::Rows = [2]\nputs x"), "1\n[2]\n");
+    check_error(
+        &with(shop, "x : Rows = [2]"),
+        "Rows",
+        &["there is no type `Rows`"],
+    );
+}

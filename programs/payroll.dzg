@@ -6,6 +6,11 @@ error InvalidHours
   message : String = "#{name} cannot work #{hours} hours a month"
 end
 
+error NoManager
+  name : String
+  message : String = "#{name} has no manager"
+end
+
 # workaround: no Array#join
 def join(parts : Array(String), separator : String) : String
   first, *rest = parts.empty? ? [""] : parts
@@ -272,7 +277,7 @@ egor = Trainee.new(name: "Egor", hired: 125, salary: 20_000)
 boris.report_to(anna)
 vera.report_to(boris)
 gleb.report_to(boris)
-egor.report_to(vera.manager ?? panic("Vera has no manager"))
+egor.report_to(vera.manager ?? raise NoManager.new(name: vera.name))
 dina.report_to(anna)
 
 company = Company.new

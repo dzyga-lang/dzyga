@@ -827,3 +827,21 @@ fn blocks_and_lambdas_in_its_own() {
                 add.call(x) }\n  end\n";
     check(&own(root, "One.fail(0) rescue 0"), "2\n3\n", 0);
 }
+
+/// A second name of a type works in the body too.
+#[test]
+fn second_name_of_a_type() {
+    check(
+        "type Numbers = Array(Int)\non_error do |e|\n  all : Numbers = [1, 2]\n  puts all.size\nend\n1 / 0",
+        "2\n",
+        1,
+    );
+}
+
+/// The second name can stand for the actor and in the body.
+#[test]
+fn second_names_in_a_supervisor() {
+    let root = "  on_error First do |e|\n    all : Numbers = [1, 2]\n    puts all.size\n  end\n";
+    let code = "type First = One\ntype Numbers = Array(Int)\nOne.fail(0) rescue 0";
+    check(&own(root, code), "2\n", 0);
+}

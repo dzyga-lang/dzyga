@@ -1,0 +1,15 @@
+5
+[OrderId(5)]
+/orders/5
+6
+order number 5
+draft
+true
+tea
+120
+[Money(120), Money(300)]
+420
+example.com
+not an email
+{"id":5,"user":7,"email":"anya@example.com"}
+Order(id: OrderId(6), user: UserId(7), email: nil)

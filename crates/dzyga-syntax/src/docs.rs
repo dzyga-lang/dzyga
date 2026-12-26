@@ -1,7 +1,8 @@
 //! Comments right above declarations: which one belongs to what and which lines in it are code.
 
 use crate::ast::{
-    Body, Class, Decorator, Def, Enum, Expr, ExprKind, Field, Macro, Mark, Method, Module, Variant,
+    Body, Class, Decorator, Def, Enum, Expr, ExprKind, Field, Macro, Mark, Method, Module,
+    TypeName, Variant,
 };
 use crate::{Error, Sources, Span, TokenKind, Tree, is_hidden, lex_at};
 
@@ -33,6 +34,7 @@ pub enum DeclaredKind<'a> {
     Field(&'a Field),
     Variant(&'a Variant),
     Macro(&'a Macro),
+    TypeName(&'a TypeName),
     /// The assignment.
     Const(&'a Expr),
 }
@@ -107,6 +109,7 @@ impl<'a> Finder<'a> {
                 _ => return,
             },
             ExprKind::Table(table) => (&table.name, DeclaredKind::Const(expr)),
+            ExprKind::TypeName(one) => (&one.name, DeclaredKind::TypeName(one)),
             _ => return,
         };
         self.add((outer, "::", name), kind, (at, at), hidden);

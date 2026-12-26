@@ -12,7 +12,11 @@ file = <"report.csv">
 puts($file.start_with?(<"report">))
 puts($file.end_with?(<".txt">))
 puts($file.include?(<".">))
-def value(line : String) : String { at = ($line.index(<"=">) ?? panic(<"no value in " #{$line}>)); $line[(($at + 1)..)].strip() }
+error NoValue
+  line : String
+  message : String = <"no value in " #{line}>
+end
+def value(line : String) : String raises NoValue { at = ($line.index(<"=">) ?? raise NoValue.new(line: $line)); $line[(($at + 1)..)].strip() }
 puts(value(<"name = Anya">))
 puts((<"abc">.index(<"x">) == nil))
 puts(<"a-b-c">.sub(<"-">, <"+">))

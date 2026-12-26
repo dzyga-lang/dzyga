@@ -203,6 +203,13 @@ impl<'a> Code<'a> {
             }
             object
         };
-        self.emit(InstrKind::Ready(object), ty)
+        let ready = self.emit(InstrKind::Ready(object), ty);
+        let about = &self.program.classes[class];
+        if about.is_wrapper {
+            for func in &about.invariants {
+                self.call(*func, vec![ready], Ty::Nil, None);
+            }
+        }
+        ready
     }
 }
