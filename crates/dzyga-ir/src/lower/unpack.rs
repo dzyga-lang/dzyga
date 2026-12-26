@@ -65,6 +65,8 @@ impl Builder<'_> {
         } else if let Some((_, LocalKind::Call { of_test, .. })) = self.local(name) {
             let message = super::only_calls(name, *of_test);
             self.cx.error(span, message);
+        } else if let Some((_, LocalKind::Method)) = self.local(name) {
+            self.cx.error(span, super::not_replaced(name));
         } else {
             self.check_name(name, span, "the variable");
         }

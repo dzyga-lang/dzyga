@@ -231,6 +231,7 @@ impl Context {
             package: own.package.clone(),
             name: own.name.clone(),
             scope: own.scope,
+            marks: own.marks.clone(),
             parent: parent_id,
             params: own.params.clone(),
             kin,

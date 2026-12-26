@@ -714,6 +714,8 @@ impl<'a> View<'a> {
             | InstrKind::SetSlot { .. }
             | InstrKind::Recall(_)
             | InstrKind::Sequence(_)
+            | InstrKind::Marks { .. }
+            | InstrKind::OnlyMarks { .. }
             | InstrKind::Quote { .. }
             | InstrKind::Remember { .. }
             | InstrKind::Lambda { .. }

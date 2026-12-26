@@ -1133,6 +1133,50 @@ fn decorators_of_modules() {
 }
 
 #[test]
+fn marks_in_the_editor() {
+    let text = "\
+class Route
+  path : String
+  handler : Int -> Int
+end
+decorator get(path : String)
+  mark do |method|
+    Route.new(path: path, handler: method)
+  end
+end
+class Site
+  @get(\"/\")
+  def a(x : Int) : Int
+    x
+  end
+end
+routes = marks(Site.new, Route)
+puts routes.size
+";
+    let path = save_project(
+        "lsp_marks",
+        &[("Spinfile", b""), ("main.dzg", text.as_bytes())],
+    );
+    let path = path.join("main.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, text);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    assert_eq!(editor.code(&path, "§routes = "), "routes : Array(Route)");
+    assert_eq!(editor.definition(&path, "@§get"), ["main.dzg:5:10-13"]);
+    assert_eq!(
+        editor.definition(&path, "handler: §method"),
+        ["main.dzg:6:11-17"]
+    );
+    editor.change(&path, &text.replace("def a(x : Int)", "def a(x : String)"));
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with("error 10:2-11") && problems[0].contains("`String -> Int`"),
+        "{problems:?}"
+    );
+}
+
+#[test]
 fn renamed_macro_of_a_spin_is_not_saved() {
     let main = "use Spec\nSpec.it \"works\" do\n  assert 1 == 1\nend\n";
     let folder = with_spec("lsp_module_unsaved", main);

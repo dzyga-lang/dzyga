@@ -77,6 +77,8 @@ pub struct ClassInfo {
     pub name: Rc<str>,
     /// The body of this class.
     pub scope: ScopeId,
+    /// See `Class::marks`.
+    pub marks: Vec<crate::Mark>,
     pub parent: Option<ClassId>,
     /// `T` in `class Stack(T)`.
     pub params: Params,
@@ -572,6 +574,17 @@ impl ClassInfo {
     }
 
     /// What is needed at run time.
+    /// Whether the method that is called by this number is `private`.
+    pub fn is_private(&self, method: FuncId) -> bool {
+        let mut methods = self.methods.iter();
+        methods.any(|one| one.signature.id == method && one.private)
+    }
+
+    /// Whether it is the class of a test group.
+    pub fn is_hidden(&self) -> bool {
+        self.hidden != Hidden::No
+    }
+
     pub fn describe(&self, types: &Types) -> crate::Class {
         let fields = self.fields.iter().map(|field| Field {
             name: field.name.clone(),
@@ -627,6 +640,7 @@ impl ClassInfo {
             methods: methods.collect(),
             class_methods: class_methods.collect(),
             invariants: self.invariants.clone(),
+            marks: self.marks.clone(),
         }
     }
 }
@@ -657,6 +671,7 @@ impl Generic for Rc<ClassInfo> {
             package: self.package.clone(),
             name: self.name.clone(),
             scope: self.scope,
+            marks: self.marks.clone(),
             parent: self.parent,
             params: self.params.clone(),
             kin: self
@@ -877,6 +892,7 @@ impl Context {
             package,
             name,
             scope,
+            marks: Vec::new(),
             parent: None,
             params,
             kin: None,

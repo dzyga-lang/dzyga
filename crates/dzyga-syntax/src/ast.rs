@@ -1110,10 +1110,12 @@ pub struct Decorator {
     pub params: Vec<Param>,
     /// All with values and without modifiers.
     pub fields: Vec<Field>,
-    /// `call` in `around do |call|`
+    /// Whether it has `mark` instead of `around`: it does not change the call of the method.
+    pub is_mark: bool,
+    /// `call` in `around do |call|` or `method` in `mark do |method|`
     pub call: String,
     pub call_span: Span,
-    /// The body of `around`.
+    /// The body of `around` or `mark`.
     pub body: Body,
 }
 

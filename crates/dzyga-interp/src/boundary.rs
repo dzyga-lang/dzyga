@@ -213,7 +213,7 @@ pub fn check_write(
     }
 }
 
-fn fits(program: &Program, want: Ty, value: &Value) -> bool {
+pub fn fits(program: &Program, want: Ty, value: &Value) -> bool {
     let types = &program.types;
     match (want, value.inner()) {
         // What stands for `T` is not known here.

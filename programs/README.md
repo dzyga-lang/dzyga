@@ -23,6 +23,7 @@ Bigger programs than in [`examples`](../examples): they show how the language fe
 | `payroll` | salaries of different employees |
 | `poker` | names and compares hands |
 | `regex` | regular expressions |
+| `router` | a web router: `@get("/orders")` above a method, no server |
 | `scheduler` | tasks that depend on each other, several workers |
 | `sudoku` | solves sudoku |
 | `tictactoe` | a computer player that never loses |

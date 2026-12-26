@@ -18,6 +18,7 @@ const TAKEN: &[&str] = &[
     "gets",
     "dbg",
     "loop",
+    "marks",
     "debugger",
     "assert",
     "assert_raises",

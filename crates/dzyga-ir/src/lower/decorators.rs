@@ -27,15 +27,15 @@ pub const BLOCK: &str = "call.&";
 pub const CALL: &str = "call.";
 
 pub struct DecoratorInfo {
-    text: Decorator,
+    pub text: Decorator,
     /// The file or the module: its names are looked up there.
-    scope: ScopeId,
+    pub scope: ScopeId,
     /// The only package that sees it.
     internal: Option<Package>,
     /// Together with `end`.
-    place: Span,
+    pub place: Span,
     /// Whether its own text has errors: then there is no need to repeat them for each method.
-    is_wrong: bool,
+    pub is_wrong: bool,
     is_checked: bool,
 }
 
@@ -284,7 +284,12 @@ impl Context {
         // Nobody will call this function.
         let id = FuncId::MAX;
         let home = Owner::scope(self, scope);
-        let mut function = Builder::new(self, Place::Around(None), home, id, &text.body);
+        let place = if text.is_mark {
+            Place::Mark
+        } else {
+            Place::Around(None)
+        };
+        let mut function = Builder::new(self, place, home, id, &text.body);
         function.is_dynamic = function.cx.is_dynamic(text.name_span);
         function.file = function.cx.unit(text.name_span);
         let typed = function.typed(text.params.iter());
@@ -302,7 +307,11 @@ impl Context {
             values.push(value);
         }
         function.check_no_errors("but no error can leave the default value of a parameter");
-        function.around(text, &values, None, None);
+        if text.is_mark {
+            function.mark(text, &values);
+        } else {
+            function.around(text, &values, None, None);
+        }
         function.finish(text.name.clone(), 0);
         self.blocks.truncate(blocks);
         self.unsupported.truncate(unsupported);
@@ -383,7 +392,7 @@ impl Context {
 
     /// The text of the decorator is right by itself, so its errors are about the method. The first
     /// one is enough.
-    fn blame_decorator(&mut self, before: Before, is_wrong: bool, decorated: &Decorated) {
+    pub fn blame_decorator(&mut self, before: Before, is_wrong: bool, decorated: &Decorated) {
         self.warnings.truncate(before.warnings);
         for (errors, first) in [
             (&mut self.errors, before.errors),
@@ -440,7 +449,7 @@ impl Builder<'_> {
     }
 
     /// `code` sees the object and the class of the method.
-    fn as_method<T>(&mut self, owner: Owner, code: impl FnOnce(&mut Self) -> T) -> T {
+    pub fn as_method<T>(&mut self, owner: Owner, code: impl FnOnce(&mut Self) -> T) -> T {
         self.class = owner.class;
         self.object = owner.object;
         let result = code(self);
@@ -450,7 +459,7 @@ impl Builder<'_> {
     }
 
     /// The arguments after `@name` in the order of parameters, `None` for the ones with defaults.
-    fn decorator_args(
+    pub fn decorator_args(
         &mut self,
         info: &DecoratorInfo,
         decorated: &Decorated,
@@ -471,14 +480,11 @@ impl Builder<'_> {
         given.params
     }
 
-    /// The code of `around` up to the end of the function. `object` is the variable with `self`,
-    /// it holds the fields.
-    fn around(
+    /// The parameters of the decorator as variables.
+    pub fn decorator_params(
         &mut self,
         text: &Decorator,
         values: &[impl Copy + Into<Option<VarId>>],
-        object: Option<VarId>,
-        def: Option<&Def>,
     ) {
         for (param, value) in text.params.iter().zip(values) {
             let ty = self.cx.param_type(self.scope, param);
@@ -495,6 +501,18 @@ impl Builder<'_> {
             self.declare(&param.name, ty, InstrKind::Copy(value), param.span);
             self.set_declared(&param.name, ty);
         }
+    }
+
+    /// The code of `around` up to the end of the function. `object` is the variable with `self`,
+    /// it holds the fields.
+    fn around(
+        &mut self,
+        text: &Decorator,
+        values: &[impl Copy + Into<Option<VarId>>],
+        object: Option<VarId>,
+        def: Option<&Def>,
+    ) {
+        self.decorator_params(text, values);
         for (index, field) in text.fields.iter().enumerate() {
             let default = field.default.as_ref().expect("the parser asks for a value");
             let ty = self.cx.written(self.scope, &field.ty);
@@ -634,7 +652,7 @@ impl Builder<'_> {
         matches!(self.local(name), Some((_, LocalKind::Call { .. })))
     }
 
-    fn read_local(&mut self, name: &str, span: Span) -> VarId {
+    pub fn read_local(&mut self, name: &str, span: Span) -> VarId {
         let kind = ExprKind::Local(name.to_string());
         self.value(&Expr { kind, span })
     }

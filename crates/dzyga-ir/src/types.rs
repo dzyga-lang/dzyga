@@ -829,6 +829,7 @@ impl Known<'_> {
             InstrKind::SetSlot { cell, .. } => ty(cell),
             InstrKind::Recall(_) | InstrKind::Quote { .. } => Ty::Dynamic,
             InstrKind::Remember { .. } => Ty::Nil,
+            InstrKind::Marks { .. } | InstrKind::OnlyMarks { .. } => Ty::Unknown,
             InstrKind::Outer(var) => (self.outer)(*var),
             InstrKind::IsLiteral { .. }
             | InstrKind::InRange { .. }

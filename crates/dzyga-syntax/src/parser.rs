@@ -105,10 +105,11 @@ const IN_MIXIN: &str = "directly in a mixin there can only be fields, `lazy`, `l
                         `def`, `abstract def`, `include`, `macro` and a `private` line";
 const IN_EXTENSION: &str = "an extension only adds methods: inside there can only be `def`, `include` and a \
                             `private` line";
-const IN_DECORATOR: &str =
-    "directly in a decorator there can only be fields and one `around do |call| ... end`";
-const NEEDS_AROUND: &str = "a decorator needs one `around do |call| ... end`";
-const NO_LEAVING: &str = "in `around` use `return` to leave the method";
+const IN_DECORATOR: &str = "directly in a decorator there can only be fields and one `around do |call| ... end`, or only one \
+     `mark do |method| ... end`";
+const NEEDS_AROUND: &str = "a decorator needs one `around do |call| ... end`, or one \
+                            `mark do |method| ... end` if it does not change the call";
+const NO_LEAVING: &str = "there is no loop here, in `around` and `mark` use `return` to leave";
 const IN_GROUP: &str = "directly in `describe` and `context` there can only be `it`, `let`, \
                         `before`, `after`, `around`, `describe`, `context`, `include`, \
                         `it_behaves_like`, `should` and calls of macros";
@@ -3493,12 +3494,13 @@ impl Parser<'_> {
         let mut around = None;
         while self.peek().is_some() && !self.at_keyword(Keyword::End) {
             let start = self.span();
+            let is_mark = matches!(self.peek(), Some(TokenKind::Name(word)) if word == "mark");
             let at_around = matches!(self.peek(), Some(TokenKind::Name(word)) if word == "around");
-            if at_around && !self.next_is(Op::Colon) {
+            if (at_around || is_mark) && !self.next_is(Op::Colon) {
                 if around.is_some() {
                     return fail(start, NEEDS_AROUND);
                 }
-                around = Some(self.around(&all_fields)?);
+                around = Some((is_mark, self.around(&all_fields)?));
             } else {
                 let field = self.decorator_field(&params)?;
                 if fields.iter().any(|known| known.name == field.name) {
@@ -3514,14 +3516,20 @@ impl Parser<'_> {
         self.close(word)?;
         self.locals = outer;
         self.gone = outer_gone;
-        let Some((call, call_span, body)) = around else {
+        let Some((is_mark, (call, call_span, body))) = around else {
             return fail(name_span, NEEDS_AROUND);
         };
+        if let Some(field) = fields.first().filter(|_| is_mark) {
+            let message = "a decorator with `mark` cannot have fields: they live between calls, and \
+                           `mark` does not change the call";
+            return fail(field.span, message);
+        }
         let decorator = Decorator {
             name,
             name_span,
             params,
             fields,
+            is_mark,
             call,
             call_span,
             body,
@@ -3529,20 +3537,22 @@ impl Parser<'_> {
         Ok(self.expr(word.start, ExprKind::Decorator(Box::new(decorator))))
     }
 
-    /// `around do |call| ... end`: the name of the call, its place and the body. It sees all fields of
-    /// the decorator as variables, also the ones below.
+    /// `around do |call| ... end` or `mark do |method| ... end`: the name of the parameter, its place
+    /// and the body. It sees all fields of the decorator as variables, also the ones below.
     fn around(&mut self, fields: &[String]) -> Parsed<(String, Span, Body)> {
         let word = self.bump_span();
+        let (name, param, what) = match self.text(word) {
+            "mark" => ("mark", "method", "method"),
+            _ => ("around", "call", "call"),
+        };
         if !self.at_keyword(Keyword::Do) {
             let place = if self.at_op(Op::LBrace) {
                 self.span()
             } else {
                 word
             };
-            return fail(
-                place,
-                "`around` is written like this: `around do |call| ... end`",
-            );
+            let message = format!("`{name}` is written like this: `{name} do |{param}| ... end`");
+            return fail(place, message);
         }
         let open = self.bump_span();
         let visible = self.locals.len();
@@ -3552,13 +3562,14 @@ impl Parser<'_> {
             }
         }
         if !self.eat_op(Op::Pipe) {
-            let message = "`around` needs a parameter for the call: `around do |call|`";
+            let message =
+                format!("`{name}` needs a parameter for the {what}: `{name} do |{param}|`");
             return fail(word, message);
         }
         let call_span = self.span();
         let call = self.new_param("block")?;
         if !self.eat_op(Op::Pipe) {
-            let message = "`around` has only one parameter: `around do |call|`";
+            let message = format!("`{name}` has only one parameter: `{name} do |{param}|`");
             return fail(self.span(), message);
         }
         self.in_def = true;
