@@ -12,7 +12,7 @@ use dzyga_syntax::ast::{self, ExprKind, Macro, Quote, StrPiece};
 use dzyga_syntax::names::{self, Found, Origins, name_places};
 use dzyga_syntax::{
     Broken, CallPlace, Error, Expanded, Expansion, Known, Layer, MARK, MacroCall, Macros,
-    ModuleMacro, Part, Sources, Span, Tree, macro_names, read_unsure,
+    ModuleMacro, Part, Sources, Span, Targets, Tree, macro_names, read_unsure,
 };
 
 use crate::Env;
@@ -33,6 +33,7 @@ const MAX_TEXT: usize = 1 << 20;
 pub struct Expander {
     declared: Declared,
     known: Known,
+    targets: Rc<Targets>,
     quotes: HashMap<usize, Arc<Quote>>,
     /// The code of the macros. `None` if there are none.
     program: Option<Rc<MacroProgram>>,
@@ -136,8 +137,15 @@ impl Expander {
 
     fn renew(&mut self) {
         self.known = self.declared.known();
+        self.known.targets = Rc::clone(&self.targets);
         let macros = self.declared.macros.iter();
         self.known.declared = macros.map(|m| (m.span.start, m.span.end)).collect();
+    }
+
+    /// Remembers what the patches of the program fix.
+    pub fn set_targets(&mut self, targets: Targets) {
+        self.targets = Rc::new(targets);
+        self.renew();
     }
 
     /// Adds functions, types and constants that macros have made in these files.
@@ -168,7 +176,7 @@ impl Expander {
             let file = &sources.files()[*file];
             let mut part = Part::new(&file.text, file.start);
             part.macros = Macros::Known(&self.known);
-            part.spin = file.spin;
+            part.spin = file.home();
             part.read().map_or_else(|_| tree.clone(), |read| read.tree)
         });
         let trees: Vec<Tree> = read.collect();
@@ -252,6 +260,13 @@ impl Expander {
     ) -> Result<Tree, Vec<Error>> {
         let trees = [tree];
         let before = self.clone();
+        let is_patch = |expr: &&ast::Expr| matches!(expr.kind, ExprKind::Patch(_));
+        if let Some(patch) = trees[0].body.iter().find(is_patch) {
+            return Err(vec![Error {
+                span: patch.span,
+                message: "`patch` is only allowed in a file of the project".into(),
+            }]);
+        }
         self.declare_from(sources, &trees, around.vars, true)?;
         let wrong = self.declared.wrong_uses(&trees, sources, true);
         if !wrong.is_empty() {
@@ -338,7 +353,7 @@ impl Expander {
         part.is_expanded = true;
         part.origins = origins(&file.text, file.start, expansion);
         part.file = file_of(is_input, expansion.origin);
-        part.spin = file.spin;
+        part.spin = file.home();
         let read = part.read();
         read.map(|read| read.tree)
             .map_err(|broken| sources.explain_all(broken.errors))
@@ -378,7 +393,7 @@ impl Expander {
         part.is_expanded = true;
         part.origins = plain.map(|plain| moved(&plain, &text, &shown.text, base));
         part.file = file.start;
-        part.spin = file.spin;
+        part.spin = file.home();
         let read = part.read().map_err(|broken| broken.errors)?;
         let mut full = read.full;
         full.sort_by_key(|(span, _)| span.start);
@@ -423,7 +438,7 @@ impl Expander {
         part.is_example = true;
         part.origins = origins(&file.text, file.start, expansion);
         part.file = sources.file(start).start;
-        part.spin = file.spin;
+        part.spin = file.home();
         let read = part.read();
         read.map(|read| read.tree)
             .map_err(|broken| sources.explain_all(broken.errors))
@@ -463,7 +478,7 @@ impl Expander {
             written,
             around,
             file: file_of(written.is_input, file),
-            spin: sources.spin(start),
+            spin: sources.home(start),
         };
         loop {
             let step = expansion.layers.len();
@@ -672,7 +687,7 @@ impl Expander {
         let (args, pieces) = self.args(now, call)?;
         let program = self.program.as_ref().expect("there is a macro");
         let files = env.files;
-        let spin = sources.spin(now.expansion.origin);
+        let spin = sources.home(now.expansion.origin);
         let env = MacroEnv {
             sources,
             errors: env.log,

@@ -44,6 +44,8 @@ pub struct BodyNames {
     pub constants: HashSet<String>,
     /// The macros of a module and of files.
     pub macros: HashMap<String, usize>,
+    /// The decorators of a module and of files. `true` if only its own package sees it.
+    pub decorators: HashMap<String, bool>,
     /// The parent of a class.
     pub parent: Option<Vec<String>>,
     pub includes: Vec<Vec<String>>,
@@ -85,6 +87,8 @@ pub struct Names {
     pub homes: Vec<Home>,
     /// Macros from `use` by the start of the file.
     pub used: HashMap<usize, HashMap<String, Vec<Used>>>,
+    /// The modules of decorators from `use`, also by the start of the file.
+    pub used_decorators: HashMap<usize, HashMap<String, Vec<Vec<String>>>>,
     /// Whether the language has such a type or a module.
     pub in_language: Option<fn(&str) -> bool>,
 }
@@ -376,6 +380,23 @@ impl Names {
         })
     }
 
+    /// The modules of the decorator that a bare name means here, an empty path is for the files of
+    /// the project. There are several only if several `use` give it.
+    pub fn decorator(&self, place: Place, name: &str) -> Vec<Vec<String>> {
+        let last = usize::from(place.spin.is_some());
+        let own = (last..=place.path.len()).rev().find_map(|count| {
+            let path = &place.path[..count];
+            let body = self.bodies.get(path)?;
+            body.decorators.contains_key(name).then(|| path.to_vec())
+        });
+        if let Some(own) = own {
+            return vec![own];
+        }
+        let used = self.used_decorators.get(&place.file);
+        let used = used.and_then(|used| used.get(name));
+        used.cloned().unwrap_or_default()
+    }
+
     /// The advice about a macro of some module that code of this package can call.
     pub fn advice(&self, spin: Option<usize>, name: &str) -> Option<String> {
         let modules = self.bodies.iter().filter(|(path, _)| !path.is_empty());
@@ -393,6 +414,18 @@ pub fn macro_advice(module: &[String], name: &str) -> String {
     let module = module.join("::");
     format!(
         ". There is also macro `{module}.{name}`: write its full name or `use {module}` in the file"
+    )
+}
+
+/// The error about a decorator that several `use` give.
+pub fn several_decorators(name: &str, modules: &[Vec<String>]) -> String {
+    let full = modules.iter();
+    let full: Vec<String> = full
+        .map(|module| format!("`@{}.{name}`", module.join("::")))
+        .collect();
+    format!(
+        "several `use` have decorator `{name}`, write its full name: {}",
+        full.join(" or ")
     )
 }
 

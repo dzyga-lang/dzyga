@@ -2,7 +2,8 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::names::Origin;
-use crate::{Error, MARK, Span, Spinfile};
+use crate::parser::timers::plain_names;
+use crate::{Error, MARK, Span, Spinfile, Version};
 
 /// The texts of all files of the program. They stand on one ruler one after another, and `Span`
 /// is a place on it, not in a file.
@@ -19,6 +20,27 @@ pub struct Sources {
     pub no_dynamic: Vec<usize>,
     /// The macros of modules: `use` and errors need them after they are gone from the program.
     pub macros: Vec<ModuleMacro>,
+    pub patches: Patches,
+}
+
+/// What is known about patches outside of the code.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Patches {
+    /// From `Spinfile.lock`.
+    pub locked: Vec<LockedPatch>,
+    /// There are other programs in the repository: a patch for a spin that is not here can be for
+    /// them.
+    pub is_shared: bool,
+    /// The folder with the patches if the project is a member of a repository.
+    pub top: Option<String>,
+}
+
+/// The code of a method that has a patch, as it was when the patch was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockedPatch {
+    /// `Http::Client#read_body`
+    pub name: String,
+    pub code: String,
 }
 
 /// A macro declared directly in a module.
@@ -46,6 +68,8 @@ pub struct Spin {
     pub environments: Vec<String>,
     /// Numbers of the spins from its own `Spinfile`.
     pub uses: Vec<usize>,
+    /// Known only if the program has patches.
+    pub version: Option<Version>,
 }
 
 impl Default for Sources {
@@ -57,6 +81,7 @@ impl Default for Sources {
             uses: Vec::new(),
             no_dynamic: Vec::new(),
             macros: Vec::new(),
+            patches: Patches::default(),
         }
     }
 }
@@ -74,6 +99,18 @@ pub struct SourceFile {
     pub expansion: Option<Expansion>,
     /// The number of the spin that the file is from. `None` for a file of the project itself.
     pub spin: Option<usize>,
+    /// The number of the spin whose methods this file of the project fixes: names in it mean the
+    /// same as in the spin.
+    pub fixes: Option<usize>,
+    /// The file is from the root of the repository, and the project is its member.
+    pub is_common: bool,
+}
+
+impl SourceFile {
+    /// The spin whose names the code sees.
+    pub fn home(&self) -> Option<usize> {
+        self.spin.or(self.fixes)
+    }
 }
 
 /// How the text of a file was made from the file.
@@ -302,6 +339,8 @@ impl Sources {
             dynamic,
             expansion: None,
             spin,
+            fixes: None,
+            is_common: false,
         });
     }
 
@@ -317,6 +356,8 @@ impl Sources {
             dynamic: file.dynamic,
             expansion: Some(expansion),
             spin: file.spin,
+            fixes: file.fixes,
+            is_common: file.is_common,
         });
     }
 
@@ -343,7 +384,8 @@ impl Sources {
         if let Some(name) = name {
             error.message = format!("{} (in the code of macro `{name}`)", error.message);
         }
-        error.message = without_marks(&error.message).into_owned();
+        let message = without_marks(&error.message);
+        error.message = plain_names(&message).into_owned();
         error
     }
 
@@ -365,6 +407,23 @@ impl Sources {
     /// The spin whose code is at this place.
     pub fn spin(&self, at: usize) -> Option<usize> {
         self.file(at).spin
+    }
+
+    /// Tells that patches in the file with this number are for this spin.
+    pub fn set_fixes(&mut self, file: usize, spin: usize) {
+        self.files[file].fixes = Some(spin);
+    }
+
+    /// Tells that the last file is from the root of the repository.
+    pub fn set_common(&mut self) {
+        if let Some(file) = self.files.last_mut() {
+            file.is_common = true;
+        }
+    }
+
+    /// The spin whose names the code at this place sees.
+    pub fn home(&self, at: usize) -> Option<usize> {
+        self.file(at).home()
     }
 
     /// Where the next file will start.

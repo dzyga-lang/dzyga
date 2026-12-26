@@ -137,7 +137,7 @@ def text(payment : Payment) : String
 ^^^
 ```
 
-A function names in `raises` the errors that can leave it. An error of a call goes further by itself, so inside a function it is either caught with `rescue` or named in `raises`. Directly in a file neither is needed. A `rescue` of an error that the code cannot raise is an error too. The word `try` before a call is still allowed and changes nothing.
+A function names in `raises` the errors that can leave it. An error of a call goes further by itself, so inside a function it is either caught with `rescue` or named in `raises`. Directly in a file neither is needed. A `rescue` of an error that the code cannot raise is an error too.
 
 ```ruby
 error NotFound
@@ -384,6 +384,8 @@ spin "money", "~> 1.2", git: "https://example.com/money"
 The program sees `Http` and `JsonApi`, and a spin sees only what its own `Spinfile` names. See [programs/shop](programs/shop), a project with two spins.
 
 `dzyga install` downloads spins from git with the installed `git` and writes their exact versions to `Spinfile.lock`, keep this file in git. The other commands do not use the network. A version is a tag like `v1.2.0`, and the project has one version of every spin. `dzyga install --update` takes new versions, `dzyga add money --git https://example.com/money` adds a spin. Downloaded spins are in `~/.cache/dzyga`, the variable `DZYGA_CACHE` changes the place.
+
+To fix a method of a spin without a fork, run `dzyga patch http Http::Client#read_body`: it writes the method to `patches/http_client.dzg`, the program and the spin itself use this version, and `original` calls the former one. If a new version of the spin changes the method, the program does not start until you check the patch.
 
 A spin with `# dynamic` files is marked in `Spinfile.lock`. `allow_dynamic false` in the `Spinfile` of the project forbids such spins, `allow_dynamic false, except: ["mocks"]` allows only the named ones.
 

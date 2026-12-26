@@ -751,3 +751,29 @@ puts Lazy.new.value
     let folder = app("macro", &[("a.dzg", code)]);
     check_refused(&folder, &["run", "a.dzg"], "a.dzg:2:3: ", &["macro"]);
 }
+
+#[test]
+fn patch() {
+    let patch =
+        "patch Calc\n  def add(a : Int, b : Int = 1) : Int\n    original * 10\n  end\nend\n";
+    let folder = app(
+        "patch",
+        &[("patches/a.dzg", patch), ("a.dzg", "puts Calc.add(2)\n")],
+    );
+    let done = |args: &[&str]| {
+        let out = command(&folder, args).output().unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (text(out.stdout), text(out.stderr), out.status.code())
+    };
+    assert_eq!(done(&["install"]).2, Some(0));
+    let (out, errors, code) = done(&["run", "a.dzg"]);
+    assert_eq!((&*out, code), ("30\n", Some(0)), "{errors}");
+    // A draft calls the function in Rust, its code cannot be copied.
+    fs::remove_file(folder.join("patches/a.dzg")).unwrap();
+    assert_eq!(done(&["patch", "calc", "Calc.add"]).0, "patches/calc.dzg\n");
+    let draft = "patch Calc\n  # Adds two numbers.\n  def add(a : Int, b : Int = 1) : Int\n    original\n  end\nend\n";
+    let text = fs::read_to_string(folder.join("patches/calc.dzg")).unwrap();
+    assert_eq!(text, draft);
+    let (out, errors, code) = done(&["run", "a.dzg"]);
+    assert_eq!((&*out, code), ("3\n", Some(0)), "{errors}");
+}

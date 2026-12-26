@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::meaning::{Made, WORDS_FOR_MACROS};
+use super::patches::Targets;
 use super::{
     Around, Class, ClassKind, Expr, ExprKind, Parsed, Parser, ast, fail, is_assign, ruby_hint,
     starts_argument,
@@ -47,6 +48,8 @@ pub struct Known {
     pub declared: HashMap<usize, usize>,
     /// Everything that the program declares, with the macros of modules and files.
     pub names: Rc<Names>,
+    /// What the patches of the program fix.
+    pub targets: Rc<Targets>,
 }
 
 /// Where the result of a macro goes.
@@ -586,6 +589,7 @@ impl Parser<'_> {
             | ExprKind::Module(_)
             | ExprKind::Decorator(_)
             | ExprKind::Extend(_)
+            | ExprKind::Patch(_)
             | ExprKind::Use(_)
             | ExprKind::Macro(_)
             | ExprKind::Assert(_)

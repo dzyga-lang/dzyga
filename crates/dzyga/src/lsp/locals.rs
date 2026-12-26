@@ -49,6 +49,7 @@ fn look_around(body: &[Expr], at: usize, found: &mut Around) {
         }
         ExprKind::Class(class) => (class.name.clone(), &**class),
         ExprKind::Extend(extend) => (extend.ty.path.join("::"), &extend.class),
+        ExprKind::Patch(patch) => (patch.class.name.clone(), &patch.class),
         _ => return,
     };
     // The parent and the name itself are written outside.
@@ -320,7 +321,7 @@ impl<'a> Finder<'a> {
                 self.args(args)?;
                 self.block(block.as_ref())
             }
-            ExprKind::Super { args, block } => {
+            ExprKind::Super { args, block, .. } => {
                 self.args(args.as_deref().unwrap_or_default())?;
                 self.block(block.as_ref())
             }
@@ -329,7 +330,6 @@ impl<'a> Finder<'a> {
                 self.all(args)
             }
             ExprKind::Unary { value, .. }
-            | ExprKind::Try { value, .. }
             | ExprKind::Assert(value)
             | ExprKind::Splat(value)
             | ExprKind::Raise(value)
@@ -421,6 +421,7 @@ impl<'a> Finder<'a> {
             ExprKind::Def(def) => self.alone(|finder| finder.def(def)),
             ExprKind::Class(class) => self.alone(|finder| finder.class(class)),
             ExprKind::Extend(extend) => self.alone(|finder| finder.class(&extend.class)),
+            ExprKind::Patch(patch) => self.alone(|finder| finder.class(&patch.class)),
             ExprKind::Module(module) => self.alone(|finder| finder.all(&module.body)),
             ExprKind::Decorator(one) => self.alone(|finder| {
                 finder.params(&one.params)?;

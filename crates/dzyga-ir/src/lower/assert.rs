@@ -7,12 +7,10 @@ use super::Builder;
 use crate::{BinaryOp, Checked, InstrKind};
 
 impl Builder<'_> {
-    /// The place does not include a `try` before the condition, and `a && b` is two checks in a
-    /// row.
+    /// `a && b` is two checks in a row.
     pub fn assert(&mut self, condition: &Expr) {
         let span = condition.span;
         let (op, left, right) = match &condition.kind {
-            ExprKind::Try { value, .. } => return self.assert(value),
             ExprKind::Binary {
                 op: Op::AndAnd,
                 left,

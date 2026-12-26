@@ -15,6 +15,7 @@ use members::{Together, all_projects};
 use spins::{Found, find_spins};
 
 pub mod members;
+pub mod patches;
 pub mod spins;
 #[cfg(test)]
 pub mod tests;
@@ -110,7 +111,7 @@ impl Project {
     ) -> Result<(Self, usize), ()> {
         let shown = |path: &Path| shown_path(path, current);
         let found = find_good_spins(root, &shown, &mut |path| fs::read_to_string(path))?;
-        let mut sources = found.sources;
+        let mut sources = found.sources.clone();
         let main = given.as_ref().map(|given| given.real);
         let mut all_read = true;
         let mut files: Vec<(Option<usize>, PathBuf)> = Vec::new();
@@ -136,6 +137,12 @@ impl Project {
                 Ok(text) => sources.add_of(*spin, name, text),
                 Err(()) => all_read = false,
             }
+        }
+        let place = found.place(root, code);
+        let read = &mut |path: &Path| fs::read_to_string(path);
+        for (path, error) in patches::prepare(&mut sources, &place, &shown, read) {
+            cannot_read(&shown(&path), &error);
+            all_read = false;
         }
         if !all_read {
             return Err(());
@@ -183,9 +190,14 @@ impl Project {
         };
         let full = |path: &Path| path.display().to_string();
         let found = find_spins(root, &full, &mut |path| read(path));
-        sources = found.sources;
+        sources = found.sources.clone();
         let unread = |(path, error): (PathBuf, io::Error)| Wrong::File(path, reason(&error));
-        wrong.extend(found.unread.into_iter().map(unread));
+        wrong.extend(
+            found
+                .unread
+                .iter()
+                .map(|(path, error)| Wrong::File(path.clone(), reason(error))),
+        );
         let code = sources.files().len();
         for (spin, folder) in all_folders(&found.folders, root) {
             let (mut files, problems) = find_files(folder, None);
@@ -209,6 +221,9 @@ impl Project {
                 sources.add_of(spin, full(&path), text);
             }
         }
+        let place = found.place(root, code);
+        let problems = patches::prepare(&mut sources, &place, &full, &mut |path| read(path));
+        wrong.extend(problems.into_iter().map(unread));
         if !found.errors.is_empty() {
             wrong.push(Wrong::Spinfile(found.errors));
         }
@@ -296,6 +311,7 @@ pub fn read_each(
         let mut project = Project::read_all(folder);
         if let Ok(read) = &project {
             let errors = together.add(&read.sources, &read.spins, &read.unknown, &shown);
+            together.add_patches(&read.sources, read.code);
             first.get_or_insert_with(|| read.sources.clone());
             if !errors.is_empty() {
                 show(&read.sources, errors);

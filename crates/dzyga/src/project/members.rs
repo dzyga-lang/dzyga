@@ -180,6 +180,8 @@ pub struct Together {
     spins: BTreeMap<String, (PathBuf, String)>,
     /// Names after `except:` that no project has met. `None` before the first one.
     unknown: Option<Vec<(String, Span)>>,
+    /// The same about spins that patches are for.
+    patches: Option<Vec<(String, Error)>>,
 }
 
 impl Together {
@@ -219,10 +221,23 @@ impl Together {
         errors
     }
 
+    /// Remembers patches that this program does not need.
+    pub fn add_patches(&mut self, sources: &Sources, code: usize) {
+        let foreign = dzyga_macro::foreign_patches(sources, code);
+        match &mut self.patches {
+            None => self.patches = Some(foreign),
+            Some(known) => {
+                known.retain(|(name, _)| foreign.iter().any(|(other, _)| other == name));
+            }
+        }
+    }
+
     /// The rest, after all programs. The places are in the `Spinfile` of the first one.
     pub fn end(self) -> Vec<Error> {
         let unknown = self.unknown.into_iter().flatten();
-        unknown.map(|(name, span)| no_spin(&name, span)).collect()
+        let errors = unknown.map(|(name, span)| no_spin(&name, span));
+        let patches = self.patches.into_iter().flatten();
+        errors.chain(patches.map(|(_, error)| error)).collect()
     }
 }
 

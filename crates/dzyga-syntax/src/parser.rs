@@ -22,6 +22,7 @@ mod helpers;
 mod keyed;
 mod macros;
 mod meaning;
+pub mod patches;
 mod rust;
 mod singles;
 mod supervisors;
@@ -84,7 +85,7 @@ const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the t
 
 const INTERNAL: &str = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum`, \
                         `actor` and `def`, directly in a file, a module or a type and never with `private`, \
-                        and before `macro` directly in a file or a module";
+                        and before `macro` and `decorator` directly in a file or a module";
 const ACTOR_NAME: &str = "the name of an actor starts with a capital letter: `actor Account`";
 const ONLY_IN_MIXIN: &str = "`abstract def` is only allowed in a `mixin`";
 const NO_INCLUDE: &str = "`include` is only allowed in `class`, `struct`, `mixin`, `extend`, a group \
@@ -350,6 +351,7 @@ fn read_part(part: Part) -> Result<Read, Broken> {
         internals: Vec::new(),
         top: 1,
         in_stop: false,
+        in_patch: false,
         macros: state,
     };
     if let Some(stop) = stop {
@@ -549,6 +551,8 @@ struct Parser<'a> {
     top: usize,
     /// Whether the code was typed at a `debugger`.
     in_stop: bool,
+    /// In a method of a `patch`: `original` is there.
+    in_patch: bool,
     macros: macros::State<'a>,
 }
 
@@ -741,6 +745,7 @@ impl Parser<'_> {
             _ if self.at_shared() => self.shared_table()?,
             _ if self.at_supervisor() => self.supervisor()?,
             Some(TokenKind::Name(word)) if self.at_extension(word) => self.extension()?,
+            Some(TokenKind::Name(word)) if self.at_patch(word) => self.patch()?,
             Some(TokenKind::Keyword(Keyword::Macro)) if self.is_macro_place() => {
                 self.macro_line()?
             }
@@ -753,6 +758,7 @@ impl Parser<'_> {
                 | ExprKind::Enum(_)
                 | ExprKind::Module(_)
                 | ExprKind::Extend(_)
+                | ExprKind::Patch(_)
                 | ExprKind::Use(_)
                 | ExprKind::Decorator(_)
                 | ExprKind::Macro(_)
@@ -1010,7 +1016,7 @@ impl Parser<'_> {
         }
         let inside = command.then_some(self.pos);
         let outer = std::mem::replace(&mut self.command_at, inside);
-        let value = Box::new(self.try_value()?);
+        let value = Box::new(self.open_range()?);
         self.command_at = outer;
         if let ExprKind::Str(_) = value.kind {
             let message = "only an error can be raised, not a string. For a bug in the code there \
@@ -1033,11 +1039,6 @@ impl Parser<'_> {
 
     fn two_comparisons(&self) -> Parsed<Expr> {
         let message = "two comparisons in a row are not allowed, join them with `&&`";
-        fail(self.span(), message)
-    }
-
-    fn try_inside(&self) -> Parsed<Expr> {
-        let message = "put `try` in the middle of an expression in parentheses: `(try ...)`";
         fail(self.span(), message)
     }
 
@@ -1830,6 +1831,9 @@ impl Parser<'_> {
             return Ok(());
         }
         let next = self.tokens.get(self.pos + 1);
+        if next.is_some_and(|next| next.kind == TokenKind::Op(Op::At)) {
+            return fail(self.span(), INTERNAL);
+        }
         let Some(next) = next.filter(|next| {
             let kind = &next.kind;
             next.space_before
@@ -1846,7 +1850,8 @@ impl Parser<'_> {
                 ) || self.is_actor(self.pos + 1)
                     || self.at_rust(self.pos + 1)
                     || self.single(self.pos + 1).is_some()
-                    || *kind == TokenKind::Keyword(Keyword::Macro)
+                    || (*kind == TokenKind::Keyword(Keyword::Macro)
+                        || self.declares_decorator(self.pos + 1))
                         && self.class_fields.is_none()
                         && !self.is_loose())
         }) else {
@@ -1906,6 +1911,9 @@ impl Parser<'_> {
                 )
         });
         let declares = name_follows && (DECLARATIONS.contains(&word) || MODIFIERS.contains(&word));
+        if declares && word == "patch" {
+            return fail(self.span(), "`patch` is only allowed directly in a file");
+        }
         let taken = word == "test"
             && !self.locals.iter().any(|name| name == word)
             && next.is_some_and(|t| t.space_before && starts_expression(&t.kind));
@@ -1922,10 +1930,15 @@ impl Parser<'_> {
             return fail(self.span(), "`test` is only allowed directly in a file");
         }
         if declares && matches!(word, "extend" | "use" | "decorator") {
-            if word != "use" && self.in_module && !self.in_def {
+            if word == "extend" && self.in_module && !self.in_def {
                 return self.unsupported(&format!("`{word}` inside a module"));
             }
-            let message = format!("`{word}` is only allowed directly in a file");
+            let place = if word == "decorator" {
+                " or a module"
+            } else {
+                ""
+            };
+            let message = format!("`{word}` is only allowed directly in a file{place}");
             return fail(self.span(), message);
         }
         if declares && word == "secret" {
@@ -2079,7 +2092,7 @@ impl Parser<'_> {
     fn assert(&mut self) -> Parsed<Expr> {
         let start = self.bump_span().start;
         let outer = self.command_at.replace(self.pos);
-        let condition = Box::new(self.try_value()?);
+        let condition = Box::new(self.open_range()?);
         self.command_at = outer;
         match self.peek() {
             Some(TokenKind::Op(Op::Comma)) => {
@@ -3080,6 +3093,10 @@ impl Parser<'_> {
         if self.at_shared() {
             return self.shared_table();
         }
+        if self.at_decorator() {
+            let word = self.bump_span();
+            return self.decorator(word);
+        }
         self.reject_declaration()?;
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Def)) => {
@@ -3101,7 +3118,7 @@ impl Parser<'_> {
             Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
                 self.span(),
-                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared`, `macro` and modules",
+                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared`, `macro`, `decorator` and modules",
             ),
         }
     }
@@ -3317,16 +3334,27 @@ impl Parser<'_> {
         while self.at_op(Op::At) {
             let start = self.start();
             let at = self.bump_span();
+            let path_start = self.start();
+            let path = self.decorator_module()?;
+            // Without the dot.
+            let path_end = match path.is_empty() {
+                true => path_start,
+                false => self.tokens[self.pos - 2].span.end,
+            };
+            let path_span = Span {
+                start: path_start,
+                end: path_end,
+            };
             let name_span = self.span();
             let name = match self.peek() {
                 Some(TokenKind::Name(name)) if !self.space_before() => name.clone(),
-                Some(TokenKind::Const(name)) if !self.space_before() => {
+                Some(TokenKind::Const(name)) if !path.is_empty() => {
                     let message = format!(
-                        "the name of a decorator starts with a small letter and has no path, found \
-                         `@{name}`"
+                        "the name of a decorator starts with a small letter, found `{name}`"
                     );
                     return fail(name_span, message);
                 }
+                _ if !path.is_empty() => return self.expected("name of a decorator"),
                 _ => {
                     let message = "the name of a decorator comes right after `@`: `@logged`";
                     return fail(at, message);
@@ -3337,7 +3365,10 @@ impl Parser<'_> {
             }
             self.pos += 1;
             // `@count += 1`
-            if matches!(self.peek(), Some(TokenKind::Op(_))) && !self.at_op(Op::LParen) {
+            if path.is_empty()
+                && matches!(self.peek(), Some(TokenKind::Op(_)))
+                && !self.at_op(Op::LParen)
+            {
                 return fail(at, field_with_at(&name));
             }
             let args = self.call_args()?.unwrap_or_default();
@@ -3351,8 +3382,12 @@ impl Parser<'_> {
                     return fail(arg.value.span, message);
                 }
             }
+            let (path, is_own) = self.decorator_path(path_start, path, &name, name_span)?;
             last = self.span_from(start);
             self.decorators.push(Decorated {
+                path,
+                path_span,
+                is_own,
                 name,
                 name_span,
                 args: args.list,
@@ -3374,6 +3409,62 @@ impl Parser<'_> {
         // The `def` can still come in the next line.
         self.note_end();
         fail(last, "a decorator is only allowed before `def`")
+    }
+
+    /// `Web::Admin.` between `@` and the name of a decorator. `::Web` has an empty name first.
+    fn decorator_module(&mut self) -> Parsed<Vec<String>> {
+        if self.space_before() {
+            return Ok(Vec::new());
+        }
+        let mut path = Vec::new();
+        if self.at_op(Op::ColonColon) {
+            self.pos += 1;
+            path.push(String::new());
+        }
+        loop {
+            let span = self.span();
+            let Some(TokenKind::Const(name)) = self.peek().cloned() else {
+                return match self.peek() {
+                    Some(TokenKind::Name(name)) if path.iter().any(|name| !name.is_empty()) => {
+                        let module = path.join("::");
+                        let message = format!(
+                            "a decorator stands after its module with a dot: `@{module}.{name}`"
+                        );
+                        fail(span, message)
+                    }
+                    Some(TokenKind::Name(_)) if !path.is_empty() => fail(span, ONLY_CAPITAL),
+                    _ if path.is_empty() => Ok(path),
+                    _ => self.expected("name with a capital letter"),
+                };
+            };
+            self.pos += 1;
+            path.push(name.clone());
+            if self.eat_op(Op::Dot) {
+                return Ok(path);
+            }
+            if !self.eat_op(Op::ColonColon) {
+                let message = format!(
+                    "the name of a decorator starts with a small letter: `@logged`, or \
+                     `@{name}.logged` for a decorator of a module"
+                );
+                return fail(span, message);
+            }
+        }
+    }
+
+    fn at_decorator(&self) -> bool {
+        self.declares_decorator(self.pos)
+    }
+
+    /// Whether `decorator logged` starts at this token. A name with a capital letter is an error
+    /// later.
+    fn declares_decorator(&self, at: usize) -> bool {
+        let next = self.tokens.get(at + 1);
+        let word = self.tokens.get(at).map(|token| &token.kind);
+        matches!(word, Some(TokenKind::Name(word)) if word == "decorator")
+            && next.is_some_and(|t| {
+                t.space_before && matches!(t.kind, TokenKind::Const(_) | TokenKind::Name(_))
+            })
     }
 
     fn decorator(&mut self, word: Span) -> Parsed<Expr> {
@@ -5191,7 +5282,7 @@ impl Parser<'_> {
     fn value(&mut self) -> Parsed<Expr> {
         let start = self.start();
         let outer = self.command_at.replace(self.pos);
-        let value = self.try_value()?;
+        let value = self.open_range()?;
         self.command_at = outer;
         if !self.eat_keyword(Keyword::Rescue) {
             return Ok(value);
@@ -5204,30 +5295,17 @@ impl Parser<'_> {
     /// An argument: a call without parentheses is not allowed inside it.
     fn arg_value(&mut self) -> Parsed<Expr> {
         let outer = self.command_at.take();
-        let value = self.try_value()?;
+        let value = self.open_range()?;
         self.command_at = outer;
         Ok(value)
     }
 
-    fn try_value(&mut self) -> Parsed<Expr> {
+    /// The same as `range`, but a range can have no start: `..5`.
+    fn open_range(&mut self) -> Parsed<Expr> {
         if self.at_range() {
             return self.range_to();
         }
-        if !self.at_keyword(Keyword::Try) {
-            return self.range();
-        }
-        self.enter()?;
-        let start = self.start();
-        let leads = self.command_at == Some(self.pos);
-        self.pos += 1;
-        if leads {
-            self.command_at = Some(self.pos);
-        }
-        let value = Box::new(self.try_value()?);
-        self.depth -= 1;
-        let end = start + "try".len();
-        let word = Span { start, end };
-        Ok(self.expr(start, ExprKind::Try { word, value }))
+        self.range()
     }
 
     /// A range, `?:` or something that binds tighter.
@@ -5315,9 +5393,6 @@ impl Parser<'_> {
     /// The value after `?` or `:`. A call without parentheses is not allowed in it.
     fn ternary_part(&mut self) -> Parsed<Box<Expr>> {
         self.skip_newlines();
-        if self.at_keyword(Keyword::Try) {
-            return self.try_inside().map(Box::new);
-        }
         if self.at_keyword(Keyword::Raise) {
             return self.raise_in_part();
         }
@@ -5496,9 +5571,6 @@ impl Parser<'_> {
             {
                 return self.or_raise(op, left);
             }
-            if self.at_keyword(Keyword::Try) {
-                return self.try_inside();
-            }
             let right = Box::new(self.binary(power + 1)?);
             left = self.join(op, left, right);
         }
@@ -5572,9 +5644,10 @@ impl Parser<'_> {
             ExprKind::Name(_) | ExprKind::Call { .. } => {
                 matches!(self.tokens[self.pos - 1].kind, TokenKind::Name(_))
             }
-            ExprKind::Super { args: None, .. } => {
-                self.tokens[self.pos - 1].kind == TokenKind::Keyword(Keyword::Super)
-            }
+            ExprKind::Super { args: None, .. } => matches!(
+                self.tokens[self.pos - 1].kind,
+                TokenKind::Keyword(Keyword::Super) | TokenKind::Name(_)
+            ),
             _ => false,
         };
         let spaced = self.space_before();
@@ -5867,6 +5940,29 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// `try x` from old code, the word itself is already read. A call `try 5` and a macro with this
+    /// name are not allowed either.
+    fn no_try(&self, name: &str) -> Parsed<()> {
+        let is_old = name == "try"
+            && !self.locals.iter().any(|local| local == name)
+            && !self.is_field(name)
+            && (self.value_follows(self.pos) || self.at_op(Op::At) || self.whole_if_follows());
+        if is_old {
+            return self.ruby_call(self.tokens[self.pos - 1].span);
+        }
+        Ok(())
+    }
+
+    /// `if a then 1 else 2 end` and not `if` at the end of a line.
+    fn whole_if_follows(&self) -> bool {
+        let line = self.tokens[self.pos..].iter().map(|token| &token.kind);
+        let mut line = line.take_while(|kind| **kind != TokenKind::Newline);
+        matches!(
+            line.next(),
+            Some(TokenKind::Keyword(Keyword::If | Keyword::Unless))
+        ) && line.any(|kind| *kind == TokenKind::Keyword(Keyword::Then))
+    }
+
     /// `ready and go`: `and` or `or` between a name and a value.
     fn no_and(&self) -> Parsed<()> {
         if let Some(TokenKind::Name(name)) = self.peek()
@@ -5949,7 +6045,9 @@ impl Parser<'_> {
                 *list = args.list;
                 *block = args.block;
             }
-            ExprKind::Super { args: list, block } => {
+            ExprKind::Super {
+                args: list, block, ..
+            } => {
                 *list = Some(args.list);
                 *block = args.block;
             }
@@ -5988,13 +6086,15 @@ impl Parser<'_> {
     /// A call together with the block that starts here.
     fn with_block(&mut self, start: usize, callee: Expr) -> Parsed<Expr> {
         if matches!(callee.kind, ExprKind::Super { args: None, .. }) {
-            let message = "`super` with a block needs parentheses: `super(...) { ... }`";
+            let word = super_word(&callee.kind);
+            let message =
+                format!("`{word}` with a block needs parentheses: `{word}(...) {{ ... }}`");
             return fail(self.span(), message);
         }
         let mut call = self.make_call(callee)?;
         let name = match &call.kind {
             ExprKind::Call { name, .. } => name.clone(),
-            _ => "super".to_string(),
+            kind => super_word(kind).to_string(),
         };
         if let ExprKind::Call { block, .. } | ExprKind::Super { block, .. } = &mut call.kind {
             if block.is_some() {
@@ -6530,7 +6630,7 @@ impl Parser<'_> {
                 parts,
             } => return self.tagged_string(&tag, &parts),
             TokenKind::Name(name) => return self.name_or_call(start, name),
-            TokenKind::Keyword(Keyword::Super) => return self.super_call(start),
+            TokenKind::Keyword(Keyword::Super) => return self.super_call(start, false),
             // `-2` is one number: `-2.abs` gives 2.
             TokenKind::Op(Op::Minus) if self.at_negative_number() => {
                 self.pos += 1;
@@ -6592,8 +6692,13 @@ impl Parser<'_> {
         if is_debugger(&name) {
             return fail(self.span(), DEBUGGER);
         }
+        if self.in_patch && self.in_def && name == patches::ORIGINAL && !self.locals.contains(&name)
+        {
+            return self.super_call(start, true);
+        }
         self.pos += 1;
         self.no_hole(&name)?;
+        self.no_try(&name)?;
         if self.contract.is_some()
             && let Some(old) = self.contract_name(start, &name)?
         {
@@ -6637,16 +6742,19 @@ impl Parser<'_> {
         Ok(self.expr(start, kind))
     }
 
-    fn super_call(&mut self, start: usize) -> Parsed<Expr> {
+    /// `super` and `original`.
+    fn super_call(&mut self, start: usize, is_original: bool) -> Parsed<Expr> {
         self.pos += 1;
         let kind = match self.call_args()? {
             Some(args) => ExprKind::Super {
                 args: Some(args.list),
                 block: args.block,
+                is_original,
             },
             None => ExprKind::Super {
                 args: None,
                 block: None,
+                is_original,
             },
         };
         Ok(self.expr(start, kind))
@@ -7314,6 +7422,16 @@ fn is_inherited(classes: &HashMap<&str, Vec<&Class>>, read: &GoneRead) -> bool {
     false
 }
 
+/// The word of this call of another method.
+fn super_word(callee: &ExprKind) -> &'static str {
+    match callee {
+        ExprKind::Super {
+            is_original: true, ..
+        } => patches::ORIGINAL,
+        _ => "super",
+    }
+}
+
 /// Whether a block can come after this. `with_block` reports `super` without parentheses.
 fn takes_block(callee: &ExprKind) -> bool {
     matches!(
@@ -7400,7 +7518,6 @@ fn starts_expression(kind: &TokenKind) -> bool {
                 | Keyword::Case
                 | Keyword::Begin
                 | Keyword::Raise
-                | Keyword::Try
                 | Keyword::Quote
         ),
         TokenKind::Op(op) => matches!(

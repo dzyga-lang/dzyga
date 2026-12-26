@@ -14,7 +14,7 @@ use dzyga_ir::{
 };
 use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
-use dzyga_syntax::{Error, MARK, Sources, Span};
+use dzyga_syntax::{Error, MARK, Sources, Span, plain_names};
 
 use crate::actors::{self, Closed, Serving, State};
 use crate::assert::{Failed, Sides, wrong_result};
@@ -3819,7 +3819,7 @@ pub fn accept(
     if let (Some(block), Some(need)) = (&block, function.block_params) {
         let given = program.functions[block.func()].params;
         if need != given {
-            let (what, name) = (block.what(), &function.name);
+            let (what, name) = (block.what(), plain_names(&function.name));
             let need = match need {
                 0 => "must have no parameters".into(),
                 1 => "must have one parameter".into(),

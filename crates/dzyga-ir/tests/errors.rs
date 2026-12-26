@@ -355,6 +355,10 @@ fn ruby_words() {
     check_hints("puts when", &["when"], "`in 1`");
     check_hints("puts and", &["and"], "`&&`");
     check_hints("puts or", &["or"], "`||`");
+    let find = "def find(id : Int) : Int\n  id\nend\n";
+    let call = format!("{find}puts try(find(1))");
+    check_hints(&call, &["try(find(1))"], "just remove it");
+    check_hints("puts try", &["try"], "just remove it");
 }
 
 /// The name hides an outer variable without a warning.

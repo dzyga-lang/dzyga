@@ -3,6 +3,7 @@
 
 use dzyga_ir::{ClassId, EnumId, FieldId, FuncId, Known, Program, Ty, accepts, type_name};
 use dzyga_runtime::error_kind::ErrorKind;
+use dzyga_syntax::plain_names;
 
 use crate::extensions;
 use crate::fault::Fault;
@@ -350,7 +351,7 @@ pub fn title(program: &Program, func: FuncId) -> String {
     } else if function.name.starts_with("<lambda") {
         "the lambda".into()
     } else {
-        format!("`{}`", function.name)
+        format!("`{}`", plain_names(&function.name))
     }
 }
 

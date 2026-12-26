@@ -4,11 +4,11 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use dzyga_syntax::Span;
 use dzyga_syntax::ast::{
     Arg, BlockArg, Borrow, Class, ClassKind, Def, Expr, ExprKind, Field, Method, Param, Type,
     TypeKind,
 };
+use dzyga_syntax::{Span, plain_name};
 
 use super::{ClassInfo, FieldInfo, Hidden, MESSAGE, MethodInfo, Turn, is_operator, setter_name};
 use crate::lower::generic::give_types;
@@ -945,10 +945,13 @@ impl Builder<'_> {
     /// Gives the method parameters the names from `super_params`. Called while there are no other
     /// variables.
     pub fn keep_params(&mut self) {
-        let (Some(class), Some(def)) = (self.class, self.def) else {
+        let Some(def) = self.def else {
             return;
         };
-        if self.cx.classes[class].parent.is_none() && !self.in_mixin() {
+        let has_parent = self
+            .class
+            .is_some_and(|class| self.cx.classes[class].parent.is_some() || self.in_mixin());
+        if !has_parent && self.cx.original_of(def).is_none() {
             return;
         }
         for (i, name) in super_params(def).into_iter().enumerate() {
@@ -1017,7 +1020,7 @@ impl Builder<'_> {
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        let name = &def.name;
+        let name = plain_name(&def.name);
         let class = self.cx.classes[class].clone();
         let parent = parent.map(|parent| self.cx.classes[parent].clone());
         let method = if self.object {
@@ -1032,7 +1035,7 @@ impl Builder<'_> {
             .filter(|_| !self.in_mixin())
             .unwrap_or(&class);
         let field = from.visible_field(field_name(name));
-        let is_usual = field.is_some() || ["to_s", "==", "hash"].contains(&name.as_str());
+        let is_usual = field.is_some() || ["to_s", "==", "hash"].contains(&name);
         // What the mixin gets here depends on the type, but the signature is always the same.
         let is_alone = class.kind == ClassKind::Mixin && !is_usual;
         let method = method.or_else(|| class.method(name).filter(|_| is_alone));
@@ -1086,7 +1089,7 @@ impl Builder<'_> {
             return self.wrong_super(message, args, block, span);
         }
 
-        let usual = match (name.as_str(), field) {
+        let usual = match (name, field) {
             ("to_s", _) => Usual::Text,
             ("==", _) => Usual::Same,
             (_, Some(field)) if name.ends_with('=') => Usual::Write(field),

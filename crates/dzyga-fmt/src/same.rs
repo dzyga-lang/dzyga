@@ -5,37 +5,6 @@
 
 use std::collections::HashSet;
 
-use dzyga_syntax::{StrPart, Token, TokenKind, lex};
-
-/// Everything written in the text except spaces and line ends, together with comments.
-pub fn words(source: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    add_words(&lex(source).tokens, &mut found);
-    found
-}
-
-fn add_words(tokens: &[Token], found: &mut Vec<String>) {
-    for token in tokens {
-        match &token.kind {
-            TokenKind::Newline => {}
-            TokenKind::Str { tag, parts } => {
-                found.push(format!("{tag:?}"));
-                for part in parts {
-                    match part {
-                        StrPart::Text(text) => found.push(text.clone()),
-                        StrPart::Code(code) => {
-                            found.push("#{".into());
-                            add_words(code, found);
-                            found.push("}".into());
-                        }
-                    }
-                }
-            }
-            kind => found.push(format!("{kind:?}")),
-        }
-    }
-}
-
 /// The printed tree without places and without the text of quotes: it is compared as words, and
 /// spaces between them stay.
 pub fn without_places(tree: &str) -> String {

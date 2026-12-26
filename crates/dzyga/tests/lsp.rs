@@ -1100,6 +1100,39 @@ fn macros_of_modules() {
 }
 
 #[test]
+fn decorators_of_modules() {
+    let web = "module Web\n  # Answers.\n  decorator get(path : String)\n    around do |call|\n      \
+               call.run\n    end\n  end\nend\n";
+    let main = "use Web\n@get(\"/\")\n@Web.get(\"/a\")\n@::Web.get(\"/b\")\ndef a\nend\ndef get : Int\n  \
+                1\nend\n";
+    let files: &[(&str, &[u8])] = &[
+        ("app/Spinfile", b"spin \"web\", path: \"../web\"\n"),
+        ("app/main.dzg", main.as_bytes()),
+        ("web/Spinfile", b""),
+        ("web/web.dzg", web.as_bytes()),
+    ];
+    let path = save_project("lsp_module_decorators", files).join("app/main.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, main);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    for (part, place) in [
+        ("@§get", "web.dzg:3:12-15"),
+        ("@Web.§get", "web.dzg:3:12-15"),
+        ("@::Web.§get", "web.dzg:3:12-15"),
+        ("@§Web.get", "web.dzg:1:7-10"),
+    ] {
+        assert_eq!(editor.definition(&path, part), [place], "{part}");
+    }
+    for part in ["@§get", "@Web.§get"] {
+        assert_eq!(editor.code(&path, part), "Web.get(path : String)");
+    }
+    editor.change(&path, &main.replace("@Web.get", "@Web.gte"));
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("`@Web.get`"), "{problems:?}");
+}
+
+#[test]
 fn renamed_macro_of_a_spin_is_not_saved() {
     let main = "use Spec\nSpec.it \"works\" do\n  assert 1 == 1\nend\n";
     let folder = with_spec("lsp_module_unsaved", main);
@@ -1829,4 +1862,40 @@ fn style_from_the_root_of_a_repository() {
     editor.open(&main, "if true\n  puts 1\nend\n");
     let new = editor.formatted(&main);
     assert_eq!(new.as_deref(), Some("if true\n    puts 1\nend\n"));
+}
+
+#[test]
+fn a_patch_of_a_spin() {
+    let text = "puts Http.get(\"a\")\n";
+    let (main, http) = with_spin("lsp_patch", text);
+    let patch = main.with_file_name("patch.dzg");
+    let lock =
+        "format 2\n\npatch Http.get\n  | def get(url : String) : String\n  |   url\n  | end\n";
+    fs::write(main.with_file_name("Spinfile.lock"), lock).unwrap();
+    let good = "patch Http\n  def get(url : String) : String\n    name = original\n    \"#{name}#{url}\"\n  end\nend\n";
+    let bad = good.replace("url : String", "url : Int");
+    let mut editor = Editor::new();
+    editor.open(&main, text);
+    editor.open(&patch, &bad);
+    let problems = editor.problems(&patch);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with("error 1:6-9 a patch cannot change"),
+        "{problems:?}"
+    );
+    editor.change(&patch, good);
+    assert_eq!(editor.problems(&patch), [""; 0]);
+    assert_eq!(editor.definition(&patch, "§url}"), ["patch.dzg:2:10-13"]);
+    assert_eq!(editor.definition(&patch, "#{§name}"), ["patch.dzg:3:4-8"]);
+    // The description of the method is in the spin.
+    let hover = editor.hover(&main, "Http.§get");
+    assert!(hover.contains("Gets a page."), "{hover}");
+    // Not saved: the method is not the same any more.
+    editor.open(&http, &HTTP.replace("    url\n", "    url.upcase\n"));
+    let problems = editor.problems(&patch);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("`Http.get` has changed"),
+        "{problems:?}"
+    );
 }

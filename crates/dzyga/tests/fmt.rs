@@ -252,6 +252,18 @@ fn file_with_an_error_stays() {
 }
 
 #[test]
+fn file_with_try_stays() {
+    let old = b"def find(id : Int) : Int\n  id\nend\n\nputs try find(1)\n";
+    let root = save_project("fmt_try", &[("Spinfile", b""), ("a.dzg", old)]);
+    let done = fmt(&root, &[]);
+    assert_eq!((done.code, done.out.as_str()), (Some(1), ""));
+    let text = "there is no `try` keyword, just remove it";
+    assert!(done.errors.starts_with("a.dzg:5:6:"), "{}", done.errors);
+    assert!(done.errors.contains(text), "{}", done.errors);
+    assert_eq!(read(&root, "a.dzg").as_bytes(), old);
+}
+
+#[test]
 fn no_such_file() {
     let root = save_project("fmt_missing", &[("b.dzg", BAD), ("c.dzg", b"\xff")]);
     let done = fmt(&root, &["nope.dzg", "c.dzg", "b.dzg"]);

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::names::is_root;
 use crate::{Error, Op, Span};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +63,8 @@ pub enum ExprKind {
         /// of the method.
         args: Option<Vec<Arg>>,
         block: Option<BlockArg>,
+        /// `original` in a method of a `patch`: the method that was there before.
+        is_original: bool,
     },
     Index {
         target: Box<Expr>,
@@ -83,11 +86,6 @@ pub enum ExprKind {
         /// `None` for an open range: `1..`
         end: Option<Box<Expr>>,
         exclusive: bool,
-    },
-    Try {
-        /// Only the word: the expression can start earlier, with a parenthesis.
-        word: Span,
-        value: Box<Expr>,
     },
     /// `*items` in a call, `[ ]` and `Set[ ]`. Only directly in `Arg.value` when the argument has
     /// no name, and directly in an element.
@@ -159,6 +157,8 @@ pub enum ExprKind {
     /// `quote ... end`, only allowed in a macro.
     Quote(Arc<Quote>),
     Extend(Box<Extend>),
+    /// `patch Http::Client, until: "1.4.0"`
+    Patch(Box<Patch>),
     /// `use TimeUnits`
     Use(TypePath),
     Lambda(Box<Lambda>),
@@ -956,6 +956,25 @@ impl TypePath {
     }
 }
 
+/// `patch Http::Client, until: "1.4.0"`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Patch {
+    /// The full name of the type or the module.
+    pub ty: TypePath,
+    pub until: Option<Until>,
+    /// Known when the spin is read.
+    pub is_module: bool,
+    /// Only `methods` are not empty. For a module these are its functions.
+    pub class: Class,
+}
+
+/// The version of the spin where the patch is not needed any more.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Until {
+    pub version: String,
+    pub span: Span,
+}
+
 /// `include Enumerable(Song)`
 #[derive(Clone, Debug, PartialEq)]
 pub struct Include {
@@ -1075,15 +1094,34 @@ impl ContractKind {
     }
 }
 
-/// `@retry(times: 3)` above a `def`.
+/// `@retry(times: 3)` or `@Web.get("/")` above a `def`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decorated {
+    /// The names before the dot, empty for a bare name. `::Web` has an empty name first. If a
+    /// `quote` wrote the name, the path starts with `ANYWHERE`, even for a bare name.
+    pub path: Vec<String>,
+    /// Where the path is. For a bare name it is empty and stands before the name.
+    pub path_span: Span,
+    /// A `quote` of the package that declares the decorator wrote it: it can be `internal`.
+    pub is_own: bool,
     pub name: String,
     pub name_span: Span,
     /// Only literals, constants and collections of them.
     pub args: Vec<Arg>,
     /// Together with `@` and the arguments.
     pub span: Span,
+}
+
+impl Decorated {
+    /// What a person writes after `@`: `Web.get`.
+    pub fn written(&self) -> String {
+        let path = self.path.iter().filter(|name| !is_root(name));
+        let path: Vec<&str> = path.map(String::as_str).collect();
+        if path.is_empty() {
+            return self.name.clone();
+        }
+        format!("{}.{}", path.join("::"), self.name)
+    }
 }
 
 /// `decorator retry(times : Int)`
