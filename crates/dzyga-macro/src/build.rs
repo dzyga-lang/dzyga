@@ -373,9 +373,7 @@ fn code(value: &Value) -> Outcome<String> {
         Value::Int(value) => value.to_string(),
         Value::Float(value) if value.is_finite() => dzyga_runtime::float_text(*value),
         Value::Float(_) => return Err("this `Float` cannot be written as a number".into()),
-        Value::Symbol(name) if is_name(name.strip_suffix('!').unwrap_or(name)) => {
-            format!(":{name}")
-        }
+        Value::Symbol(name) if is_name(name) => format!(":{name}"),
         Value::Symbol(name) => return Err(format!("symbol `{name}` cannot be written in code")),
         Value::Str(text) => format!("\"{}\"", escaped(text)),
         Value::Array(_) => {
@@ -412,7 +410,7 @@ fn escaped(text: &str) -> String {
 }
 
 fn is_name(name: &str) -> bool {
-    let name = name.strip_suffix('?').unwrap_or(name);
+    let name = name.strip_suffix(['?', '!']).unwrap_or(name);
     name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }

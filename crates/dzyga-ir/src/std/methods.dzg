@@ -200,6 +200,25 @@ def min_by(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
   best
 end
 
+# An empty array has these methods from Rust, and they raise `EmptyError` with the right name.
+def first!(items : Array(T)) : T forall T
+  items.each { |item| return item }
+  none : Array(T) = []
+  none.first!
+end
+
+def max!(items : Dynamic) : Dynamic
+  all = []
+  items.each { |item| all << item }
+  all.max!
+end
+
+def min!(items : Dynamic) : Dynamic
+  all = []
+  items.each { |item| all << item }
+  all.min!
+end
+
 # `items.parallel_map(limit: 10)`. Each call of the block gets copies of everything it reads. The
 # calls go one after another for now, so nobody looks at the limit here.
 def parallel_map(items : Array(T), limit : Int, &block : T -> U) : Array(U) forall T, U

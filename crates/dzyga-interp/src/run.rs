@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use dzyga_ir::parallel::PARALLEL_MAP;
 use dzyga_ir::{
-    Bang, BinaryOp, Block, BlockId, BlockSource, Checked, ClassId, ClassKind, ConstId, End, FuncId,
+    BinaryOp, Block, BlockId, BlockSource, Checked, ClassId, ClassKind, ConstId, End, FuncId,
     Function, Instr, InstrKind, Known, Miss, OuterVar, Program, Region, RegionKind, Spread,
     SpreadCall, TimerSource, Ty, UPDATE, VarId, Written, Wrong, in_update, is_library,
     library_method, uses_table,
@@ -681,8 +681,8 @@ impl Frame {
                     self.go(handler);
                     return None;
                 }
-                (RegionKind::Bang, Exit::Raise(Value::Error(error), fall)) => {
-                    // The region has only the call itself, and it is running now.
+                (RegionKind::Condition, Exit::Raise(Value::Error(error), fall)) => {
+                    // The instruction that is running now has raised it.
                     let span = function.blocks[self.block].instrs[self.next - 1].span;
                     let fault = Fault::new(ErrorKind::Panic, error.title(program));
                     exit = Exit::Panic(fault.at(span), fall);
@@ -701,7 +701,7 @@ impl Frame {
                         None => exit = Exit::Panic(broken, fall),
                     }
                 }
-                (RegionKind::Rescue { .. } | RegionKind::Bang, other) => exit = other,
+                (RegionKind::Rescue { .. } | RegionKind::Condition, other) => exit = other,
                 (RegionKind::Finally { body }, exit) => {
                     self.rare_mut().waiting.push(exit);
                     self.walks.truncate(region.walks);
@@ -1844,30 +1844,6 @@ fn go_on(
                 }
                 checked.map(|()| value)
             }
-            InstrKind::NotNil {
-                value,
-                name,
-                receiver,
-            } => match (&vars[*value], receiver) {
-                (Value::Nil, Some(object)) if let Value::Future(future) = &vars[*object] => {
-                    if future.bang.keeps_nil() {
-                        Ok(Value::Nil)
-                    } else {
-                        Err(Fault::new(
-                            ErrorKind::Panic,
-                            format!("`{}!` got `nil` instead of a value", future.name),
-                        ))
-                    }
-                }
-                (Value::Nil, Some(object)) if keeps_nil(program, frame, &vars[*object], name) => {
-                    Ok(Value::Nil)
-                }
-                (Value::Nil, receiver) => {
-                    let name = name.strip_suffix('!').unwrap_or(name);
-                    Err(Fault::got_nil(name, receiver.is_some()))
-                }
-                (value, _) => Ok(value.clone()),
-            },
             InstrKind::Puts(text) => {
                 writeln!(output.out, "{}", text.map_or("", |id| vars[id].as_str()))?;
                 Ok(Value::Nil)
@@ -2488,13 +2464,7 @@ impl<'a> Stack<'a> {
         let through = self.iter().rev().take_while(|frame| {
             matches!(
                 frame.as_steps(),
-                Some(
-                    Steps::Text { .. }
-                        | Steps::Equal(_)
-                        | Steps::Hash(_)
-                        | Steps::Order { .. }
-                        | Steps::Bang { .. }
-                )
+                Some(Steps::Text { .. } | Steps::Equal(_) | Steps::Hash(_) | Steps::Order { .. })
             )
         });
         let through = through.count();
@@ -2524,8 +2494,7 @@ impl<'a> Stack<'a> {
                     | Steps::Start(_)
                     | Steps::Restart(_)
                     | Steps::Debug(_)
-                    | Steps::Assert(_)
-                    | Steps::Bang { .. },
+                    | Steps::Assert(_),
                 ) => return false,
                 Some(_) => continue,
                 None => {}
@@ -2536,7 +2505,7 @@ impl<'a> Stack<'a> {
                 let region = &function.regions[id];
                 let caught = region.catches.as_deref();
                 match region.kind {
-                    RegionKind::Bang => return false,
+                    RegionKind::Condition => return false,
                     RegionKind::Rescue { .. } if program.catches(caught, class) => return true,
                     _ => next = region.outer,
                 }
@@ -2617,13 +2586,6 @@ fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), St
         };
         // The call's iterations, key lookup and `lazy` computation end together with it.
         let frame = frames.pop().expect("it is the one that was interrupted");
-        if let Some(steps) = &frame.steps
-            && let Some(reason) = by_name::stopped(program, steps, &exit, frames.len())
-        {
-            let fall = exit.take_fall();
-            exit = panic(program, frames, reason);
-            exit.add_fall(fall);
-        }
         if let Some(serving) = frame.serving().filter(|serving| !serving.is_timer) {
             frames.touch(program, serving.actor());
         }
@@ -3283,7 +3245,6 @@ fn call(
         InstrKind::Method {
             receiver,
             name,
-            bang,
             args,
             written,
             block,
@@ -3299,7 +3260,6 @@ fn call(
             let method = MethodCall {
                 receiver,
                 name,
-                bang: *bang,
                 is_dynamic: frame.is_dynamic,
                 args: values,
                 written,
@@ -3440,15 +3400,10 @@ fn spread_call(program: &Program, frames: &[Frame], spread: &Spread) -> Result<C
             };
             Ok(Called::Frame(Box::new(Frame::steps(steps))))
         }
-        SpreadCall::Method {
-            receiver,
-            name,
-            bang,
-        } => {
+        SpreadCall::Method { receiver, name } => {
             let method = MethodCall {
                 receiver: &frame.vars[*receiver],
                 name,
-                bang: *bang,
                 is_dynamic: frame.is_dynamic,
                 args,
                 written: &written,
@@ -3470,10 +3425,7 @@ fn spread_call(program: &Program, frames: &[Frame], spread: &Spread) -> Result<C
 /// A method call where everything is already computed.
 pub struct MethodCall<'a> {
     pub receiver: &'a Value,
-    /// Without `!`.
     pub name: &'a str,
-    /// Whether there is `!` after the name.
-    pub bang: bool,
     /// Whether the call is in a dynamic file.
     pub is_dynamic: bool,
     pub args: Vec<Value>,
@@ -3510,8 +3462,7 @@ pub enum Step {
 
 impl MethodCall<'_> {
     /// `acc.async` takes nothing.
-    pub fn check_async(&self, program: &Program) -> Result<(), Fault> {
-        self.check_bang(Bang::Useless, program)?;
+    pub fn check_async(&self) -> Result<(), Fault> {
         if !self.args.is_empty() || self.block.is_some() {
             return Err(Fault::new(
                 ErrorKind::Call,
@@ -3553,9 +3504,6 @@ impl MethodCall<'_> {
         let receiver = self.receiver.inner();
         if let Value::Code(code) = receiver {
             return code.method(name, self.args.len()).map(Called::Value);
-        }
-        if self.bang {
-            check_bang(receiver, name, self.args.len())?;
         }
         if let (Value::Lambda(lambda), "call") = (receiver, name) {
             if !self.written.labels.is_empty() {
@@ -3660,16 +3608,6 @@ impl MethodCall<'_> {
         (self.class, self.file, self.package)
     }
 
-    /// `bang` is what `!` can do for the method or field that was found.
-    /// Calls in an ordinary file are already checked, and a subclass from a dynamic file may have
-    /// another signature.
-    pub fn check_bang(&self, bang: Bang, program: &Program) -> Result<(), Fault> {
-        if self.bang && (self.is_dynamic || !program.has_boundary) {
-            bang.check(self.name).map_err(Fault::of(ErrorKind::Call))?;
-        }
-        Ok(())
-    }
-
     pub fn into_text(self, program: &Program) -> Result<Called, Fault> {
         self.check_empty()?;
         text(program, self.receiver)
@@ -3692,30 +3630,6 @@ impl MethodCall<'_> {
     }
 }
 
-/// Whether `!` changes anything for a built-in method. The call itself reports a missing method.
-fn check_bang(receiver: &Value, name: &str, args: usize) -> Result<(), Fault> {
-    if let (Value::Lambda(_), "call") = (receiver, name) {
-        return Err(Fault::new(ErrorKind::Call, Bang::after_call("f.call(...)")));
-    }
-    if is_builtin(receiver, name) {
-        let bang = usual_bang(receiver, name, args);
-        bang.check(name).map_err(Fault::of(ErrorKind::Call))
-    } else {
-        Ok(())
-    }
-}
-
-/// What `!` does after a built-in method.
-pub fn usual_bang(receiver: &Value, name: &str, args: usize) -> Bang {
-    match (receiver, name) {
-        (Value::Array(_), "last")
-        | (Value::Str(_), "to_i" | "to_f" | "index")
-        | (Value::Hash(_), "delete") => Bang::Optional,
-        _ if ready::has_methods(receiver) => ready::bang(name, args),
-        _ => Bang::Useless,
-    }
-}
-
 /// Whether the value has a built-in method with this name.
 pub fn is_builtin(receiver: &Value, name: &str) -> bool {
     matches!(name, "to_s" | "hash")
@@ -3723,31 +3637,6 @@ pub fn is_builtin(receiver: &Value, name: &str) -> bool {
         || block_function(receiver, name).is_some()
         || ops::methods(receiver).contains(&name)
         || ready::has_methods(receiver) && library_method(name, 0).is_some()
-}
-
-/// Whether a method of an object, called as `written`, can return `nil` even with `!`.
-fn keeps_nil(program: &Program, frame: &Frame, receiver: &Value, written: &str) -> bool {
-    let name = written
-        .strip_suffix('!')
-        .expect("only calls with `!` are here");
-    let class = receiver
-        .object()
-        .map(|object| &program.classes[object.class]);
-    let method = class.and_then(|class| class.method(name));
-    let method = method.or_else(|| {
-        let function = &program.functions[frame.func];
-        let is_own = match class {
-            Some(class) => class.field(name).is_some(),
-            None => is_builtin(receiver.inner(), name),
-        };
-        let place = (function.class, function.file, &function.package);
-        extensions::find(program, receiver, name, place).filter(|_| !is_own)
-    });
-    method.is_some_and(|method| {
-        // An ordinary file knows nothing about what this method can give.
-        let is_foreign = !frame.is_dynamic && program.functions[method.func].is_dynamic;
-        method.bang.keeps_nil() && !is_foreign
-    })
 }
 
 pub fn no_args(name: &str) -> String {

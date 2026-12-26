@@ -113,9 +113,7 @@ fn find_bangs<'a>(tokens: &'a [Token], found: &mut Vec<(&'a str, Span)>) {
     for (i, token) in tokens.iter().enumerate() {
         let before = i.checked_sub(1).map(|i| &tokens[i].kind);
         match &token.kind {
-            TokenKind::Name(name)
-                if name.ends_with('!') && before != Some(&TokenKind::Keyword(Keyword::Def)) =>
-            {
+            TokenKind::Name(name) if name.ends_with('!') && !is_declared(&tokens[..i]) => {
                 found.push((name, token.span));
             }
             // `&:to_i!`
@@ -136,4 +134,16 @@ fn find_bangs<'a>(tokens: &'a [Token], found: &mut Vec<(&'a str, Span)>) {
             _ => {}
         }
     }
+}
+
+/// Whether the name after these tokens is the one from `def name!` or `def self.name!`.
+fn is_declared(before: &[Token]) -> bool {
+    let mut kinds = before.iter().rev().map(|token| &token.kind);
+    let last = kinds.next();
+    let last = if last == Some(&TokenKind::Op(Op::Dot)) {
+        kinds.nth(1)
+    } else {
+        last
+    };
+    last == Some(&TokenKind::Keyword(Keyword::Def))
 }

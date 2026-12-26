@@ -83,7 +83,7 @@ list.each_slice(2) { |part| puts part.size }
 puts list.group_by { |s| s.minutes > 3 }.keys
 long, short = list.partition { |s| s.minutes > 3 }
 puts titles(long), titles(short), titles(list.sort_by(&:minutes))
-puts list.max_by(&:minutes)?.title, list.min_by!(&:title).title";
+puts list.max_by(&:minutes)?.title, list.min_by(&:title)?.title";
     check(
         &playlist(code),
         "[\"Road\", \"River\"]
@@ -653,17 +653,6 @@ puts pile.sum, pile.sum.to_s";
 }
 
 // `!`, `send` and `respond_to?`
-
-#[test]
-fn bang() {
-    check_both("puts (1..3).max!, Set[5].first!", "3\n5\n");
-    let code = "[1].find! { |n| n > 2 }";
-    check_panic(
-        code,
-        code,
-        "PanicError: `find!` got `nil` instead of a value",
-    );
-}
 
 #[test]
 fn call_by_name() {

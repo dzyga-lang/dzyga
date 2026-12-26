@@ -25,7 +25,7 @@ const NATIVE: &str = "native_";
 
 /// The name, how many arguments it takes and whether it needs a block. In the order of the text.
 /// Each function has one language block inside.
-pub(crate) const METHODS: [(&str, usize, bool); 26] = [
+pub(crate) const METHODS: [(&str, usize, bool); 29] = [
     ("map", 0, true),
     ("select", 0, true),
     ("reject", 0, true),
@@ -51,6 +51,9 @@ pub(crate) const METHODS: [(&str, usize, bool); 26] = [
     ("min", 0, false),
     ("max_by", 0, true),
     ("min_by", 0, true),
+    ("first!", 0, false),
+    ("max!", 0, false),
+    ("min!", 0, false),
     (PARALLEL_MAP, 1, true),
 ];
 
@@ -103,7 +106,7 @@ pub(crate) fn methods() -> Vec<Function> {
 /// The same functions with their types, for `dzyga build`: `map` has `forall T, U` there. The text
 /// says `Array(T)`, but the code only calls `each`, so it fits everything with `each`. Methods that
 /// need an operation written in Rust or `<` for `T` still have `Dynamic`: `flat_map`, `sum`,
-/// `sort`, `sort_by`, `max`, `min`, `max_by` and `min_by`. They are in `std/build.dzg`.
+/// `sort`, `sort_by`, `max`, `min`, `max!`, `min!`, `max_by` and `min_by`. They are in `std/build.dzg`.
 pub fn typed_methods(types: &Rc<Types>) -> Vec<Function> {
     let tree = parse_one(TEXT, 0).expect("the library is written without errors");
     lower_library(&tree.body, Some(types.clone()))
@@ -138,7 +141,8 @@ pub(crate) fn build_methods(types: &Rc<Types>, first: FuncId) -> Vec<Function> {
                 let native = name.strip_prefix(NATIVE).map(|name| match name {
                     "sort" => Inline::Sort(*receiver),
                     "last" => Inline::Last(*receiver),
-                    _ => unreachable!("there are only two of them"),
+                    "first!" | "max!" | "min!" => Inline::Empty(name.into()),
+                    _ => unreachable!("there are no others"),
                 });
                 if let Some(native) = native {
                     instr.kind = InstrKind::Inline(native);
@@ -159,7 +163,7 @@ fn put_type(vars: &mut [Var], instr: &Instr) {
             Ty::Bool
         }
         InstrKind::Binary { left, .. } => vars[*left].ty,
-        InstrKind::Inline(Inline::Sort(_)) => Ty::Nil,
+        InstrKind::Inline(Inline::Sort(_) | Inline::Empty(_)) => Ty::Nil,
         InstrKind::Inline(Inline::Last(_)) => Ty::Int,
         InstrKind::Method { receiver, name, .. } if &**name == SORT_LIKE => vars[*receiver].ty,
         InstrKind::Copy(from) | InstrKind::Move(from) => vars[*from].ty,
@@ -236,8 +240,8 @@ mod tests {
     /// The build needs a real type for every value, and it must be the same code as in `run`.
     #[test]
     fn types_are_known() {
-        const UNTYPED: [&str; 8] = [
-            "flat_map", "sum", "sort", "sort_by", "max", "min", "max_by", "min_by",
+        const UNTYPED: [&str; 10] = [
+            "flat_map", "sum", "sort", "sort_by", "max", "min", "max_by", "min_by", "max!", "min!",
         ];
         let types = Rc::new(Types::default());
         let typed = typed_methods(&types);

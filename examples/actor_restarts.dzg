@@ -49,12 +49,12 @@ actor Office
   end
 
   def own : Printer
-    own!
+    own ?? panic("there is no own printer")
   end
 
   # Without a `rescue` the one who waits falls too.
   def work : Int
-    own!.print(1, 0)
+    self.own.print(1, 0)
   end
 end
 

@@ -315,6 +315,19 @@ impl Code<'_, '_> {
                 let value = self.value(&format!("load {}, ptr {room}", llvm(ty)));
                 self.store_optional(target, ty, &value, &there);
             }
+            "to_i!" | "to_f!" => {
+                self.flush();
+                let site = self.module.site(span);
+                let (ty, need) = match name {
+                    "to_i!" => (Ty::Int, "int"),
+                    _ => (Ty::Float, "float"),
+                };
+                let value = self.value(&format!(
+                    "call {} @dzyga_string_need_{need}({site}, ptr {text})",
+                    llvm(ty)
+                ));
+                self.store(target, ty, &value);
+            }
             "chars" | "lines" | "split" => {
                 let heap = self.heap();
                 let separator = match name {

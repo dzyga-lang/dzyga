@@ -123,28 +123,13 @@ fn wrong_arguments() {
 
 #[test]
 fn removal_with_a_bang() {
-    check_ids_panic(
-        "ids.delete!(2)",
-        "ids.delete!(2)",
-        "CallError: `!` after `delete` changes nothing: the type there is not `T?`. Write `delete`",
-    );
-    let source = "class A
-  def ==(other : A) : Bool
-    puts \"==\"
-    true
-  end
-  def hash : Int
-    puts \"hash\"
-    1
-  end
-end
-ids = Set[A.new]\nputs ids.size\nids.delete!(A.new)";
-    let (out, panic) = execute(source);
-    // It did not get to the lookup, so nothing was deleted either.
-    assert_eq!(out, "hash\n1\n");
-    assert_eq!(panic.unwrap().0, "ids.delete!(A.new)");
     let source = "ids = Set[1, 2]\nbegin\n  ids.delete!(2)\nfinally\n  puts ids\nend";
-    assert_eq!(execute(source).0, "Set[1, 2]\n");
+    let (out, panic) = execute(source);
+    assert_eq!(out, "Set[1, 2]\n");
+    let (place, message) = panic.unwrap();
+    assert_eq!(place, "ids.delete!(2)");
+    let start = "NoMethodError: `Set` has no method `delete!`, `!` does not come by itself";
+    assert!(message.starts_with(start), "{message}");
 }
 
 // Iteration

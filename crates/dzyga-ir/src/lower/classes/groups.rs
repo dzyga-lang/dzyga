@@ -614,7 +614,6 @@ impl Context {
             self.error(value.name_span, message);
         }
         if value.ty.is_none() {
-            field.bang = info.fields[known].bang;
             field.let_type = known_type;
         }
         if link.is_none_or(|link| !link.is_weak) {

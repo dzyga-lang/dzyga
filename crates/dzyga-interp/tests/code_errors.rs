@@ -102,7 +102,7 @@ fn calls() {
     check(&format!("{copy}{}", named("copy(a, b)")), "BorrowError\n");
     check(
         &format!(
-            "def find(n : Int) : Int?\n  nil\nend\n{}",
+            "def find!(n : Int) : Int\n  panic(\"no\")\nend\n{}",
             named("puts find!(5)")
         ),
         "PanicError\n",

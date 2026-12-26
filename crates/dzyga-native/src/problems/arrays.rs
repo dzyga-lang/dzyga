@@ -15,7 +15,7 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
         } => {
             let known = matches!(
                 &**name,
-                "size" | "empty?" | "to_s" | "join" | "first" | "last"
+                "size" | "empty?" | "to_s" | "join" | "first" | "last" | "last!"
             );
             let is_array = matches!(ty(*receiver), Ty::Array(_));
             (is_array && !known).then(|| format!("method `{name}` of an array"))

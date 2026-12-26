@@ -10,7 +10,7 @@ use dzyga_syntax::{Span, not_literal};
 
 use super::classes::show_type;
 use super::scopes::{Named, Scope, ScopeId};
-use super::{Builder, Context, Item, split_bang};
+use super::{Builder, Context, Item};
 use crate::{ClassId, ConstId, Constant, FuncId, InstrKind, OnSetting, Setting, SettingValue, Ty};
 
 pub const ENV: &str = "ENV";
@@ -466,16 +466,15 @@ impl Builder<'_> {
     pub fn dzyga(
         &mut self,
         receiver: &Expr,
-        written: &str,
+        name: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> crate::VarId {
         self.not_in_constant(DZYGA, receiver.span);
-        if written == "env" && args.is_empty() && block.is_none() {
+        if name == "env" && args.is_empty() && block.is_none() {
             return self.emit(InstrKind::Environment, span);
         }
-        let (name, _) = split_bang(written);
         self.check_rest(name, args, block);
         let message = "`Dzyga` only has the environment of the program: `Dzyga.env`";
         self.cx.error(span, message);

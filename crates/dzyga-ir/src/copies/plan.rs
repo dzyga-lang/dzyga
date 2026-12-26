@@ -441,7 +441,7 @@ impl Copies<'_> {
         // What `dzyga run` does in Rust, without a call.
         let is_native = match name {
             "include?" | "sum" => true,
-            "first" => !is_range && args.is_empty(),
+            "first" | "first!" => !is_range && args.is_empty(),
             "to_a" => is_range,
             _ => false,
         };
@@ -451,13 +451,15 @@ impl Copies<'_> {
             "sort" if has_order => Some("sort_own"),
             "max" if is_range => Some("range_max"),
             "min" if is_range => Some("range_min"),
+            "first!" if is_range => Some("range_first!"),
+            "max!" if is_range => Some("range_max!"),
+            "min!" if is_range => Some("range_min!"),
             "sum" => {
                 given.push(Argument::Zero(item));
                 Some(name)
             }
-            "flat_map" | "sort" | "sort_by" | SORT_LIKE | "max" | "min" | "max_by" | "min_by" => {
-                Some(name)
-            }
+            "flat_map" | "sort" | "sort_by" | SORT_LIKE | "max" | "min" | "max_by" | "min_by"
+            | "first!" | "max!" | "min!" => Some(name),
             _ => None,
         };
         let ready_name = if name == "sort" { "to_a" } else { name };
@@ -487,7 +489,7 @@ impl Copies<'_> {
         let Planned::Replace(mut plan) = planned else {
             return planned;
         };
-        if matches!(name, "max" | "min" | SORT_LIKE) {
+        if matches!(name, "max" | "min" | "max!" | "min!" | SORT_LIKE) {
             plan.count = Count::Compares;
         } else if is_native || name == "sort" {
             plan.count = Count::Nothing;

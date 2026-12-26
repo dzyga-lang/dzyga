@@ -193,11 +193,10 @@ fn wrong_usage_of_check() {
 
 #[test]
 fn calls_with_a_bang() {
-    let source =
-        "puts [1].first!\ntest \"a\" do\n  find!(2)\nend\ndef find!(n : Int) : Int?\n  n\nend\n";
-    let source = source.replace("def find!", "def find");
-    let expected = "a.dzg:1:10: first!\n".to_string();
-    let found = one("check_bang", &source, "check");
+    let source = "puts [1].first!, find!(1)\ntest \"a\" do\n  find!(2)\nend\n\
+                  def find!(n : Int) : Int?\n  n\nend\nclass A\n  def self.make! : Int\n    1\n  end\nend\n";
+    let expected = "a.dzg:1:10: first!\na.dzg:1:18: find!\n".to_string();
+    let found = one("check_bang", source, "check");
     assert_eq!((found.0, &found.1), (Some(0), &expected), "{}", found.2);
     // Errors go without the list.
     let (code, stdout, _) = one(
@@ -640,7 +639,7 @@ fn error_in_a_macro_is_shown_once() {
 #[test]
 fn bangs_in_a_file_with_macros() {
     let source = format!(
-        "{MACROS}def g : Int?\n  nil\nend\ndef f(x : Int?) : Int\n  double(g!)\nend\ntest \"a\" do\n  f(1)\nend\n"
+        "{MACROS}def g! : Int\n  1\nend\ndef f(x : Int?) : Int\n  double(g!)\nend\ntest \"a\" do\n  f(1)\nend\n"
     );
     let (code, output, errors) = one("macro_bangs", &source, "check");
     assert_eq!((code, &*errors), (Some(0), ""), "{output}");

@@ -112,17 +112,19 @@ puts \"end\"",
 }
 
 #[test]
-fn call_with_a_bang() {
+fn call_inside_finally() {
     let find = "def stop(id : Int) : String raises NotFound
   exit 3 if id == 1
   find(id)
 end\n";
-    exits(&format!("{find}puts stop!(1)"), "", 3);
+    exits(&format!("{find}puts stop(1)"), "", 3);
     exits(
-        &format!("{find}begin\n  stop!(1)\nfinally\n  puts \"end\"\nend"),
+        &format!("{find}begin\n  stop(1)\nfinally\n  puts \"end\"\nend"),
         "end\n",
         3,
     );
+    let find = "def find!(id : Int) : Int raises NotFound\n  exit 3 if id == 1\n  id\nend\n";
+    exits(&format!("{find}find!(1) rescue nil\nputs 1"), "", 3);
 }
 
 /// The iterations of the interrupted code end before `finally`.

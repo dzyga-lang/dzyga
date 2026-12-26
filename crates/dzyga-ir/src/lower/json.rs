@@ -8,7 +8,7 @@ use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Expr, ExprKind, Type, TypeKind
 
 use super::library::is_library;
 use super::raises::Fault;
-use super::{Builder, Context, split_bang};
+use super::{Builder, Context};
 use crate::json::Json;
 use crate::{Access, ClassId, InstrKind, Ty, VarId};
 
@@ -65,12 +65,11 @@ impl Builder<'_> {
 
     pub fn json(
         &mut self,
-        written: &str,
+        name: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        let (name, bang) = split_bang(written);
         if is_library(span) {
             let value = self.value(&args[0].value);
             return self.emit(InstrKind::ToJson(value), span);
@@ -78,7 +77,8 @@ impl Builder<'_> {
         if name != "parse" {
             let message = format!("`{JSON}` has no method `{name}`, there is `{PARSE}`");
             self.cx.error(span, message);
-            self.check_rest(name, args, block);
+            // The second argument is a type.
+            self.check_rest(name, &args[..args.len().min(1)], block);
             return self.emit(InstrKind::Nil, span);
         }
         let told = self.told_now();
@@ -112,9 +112,7 @@ impl Builder<'_> {
             // Everything is done once more together with `JsonError`.
             return self.emit(InstrKind::Nil, span);
         };
-        self.guarded(bang, span, |b| {
-            b.emit(InstrKind::ParseJson { text, ty, error }, span)
-        })
+        self.emit(InstrKind::ParseJson { text, ty, error }, span)
     }
 
     /// The type from the second argument. Reports what is wrong with it.

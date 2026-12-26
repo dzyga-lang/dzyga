@@ -696,13 +696,13 @@ fn type_as_an_argument() {
 #[test]
 fn json_in_a_macro() {
     check(
-        "macro known\n  names = JSON.parse!(\"[\\\"a\\\", \\\"b\\\"]\", Array(String))\n  \
+        "macro known\n  names = JSON.parse(\"[\\\"a\\\", \\\"b\\\"]\", Array(String))\n  \
          text = names.to_json\n  size = names.size\n  quote\n    puts $size, $text\n  end\nend\nknown\n",
         "2\n[\"a\",\"b\"]\n",
     );
     check_error(
-        "macro known\n  x = JSON.parse!(\"[\", Int)\n  quote\n    puts $x\n  end\nend\nknown\n",
-        "JSON.parse!(\"[\", Int)",
+        "macro known\n  x = JSON.parse(\"[\", Int)\n  quote\n    puts $x\n  end\nend\nknown\n",
+        "JSON.parse(\"[\", Int)",
         &["JsonError"],
     );
 }

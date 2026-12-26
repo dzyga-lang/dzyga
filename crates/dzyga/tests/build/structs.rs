@@ -906,6 +906,6 @@ fn field_with_the_name_to_s_of_an_heir() {
 fn field_with_the_name_hash_of_an_heir() {
     let source = "class A\nend\nclass B < A\n  hash : String = \"h\"\nend\na : A = B.new\n\
                   n : Int = a.hash\nputs n + 1\n";
-    let text = "not supported yet: method `hash`";
+    let text = "not supported yet: method `hash` of class `A`";
     check_errors("field_hash_heir", source, &[("7:11", text)]);
 }

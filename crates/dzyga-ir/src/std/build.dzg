@@ -124,6 +124,31 @@ def min(items : Array(T)) : T? forall T
   best
 end
 
+def first!(items : Array(T)) : T forall T
+  items.native_first! if items.empty?
+  items[0]
+end
+
+def max!(items : Array(T)) : T forall T
+  items.native_max! if items.empty?
+  best = items[0]
+  for i in 1...items.size
+    item = items[i]
+    best = item if item > best
+  end
+  best
+end
+
+def min!(items : Array(T)) : T forall T
+  items.native_min! if items.empty?
+  best = items[0]
+  for i in 1...items.size
+    item = items[i]
+    best = item if item < best
+  end
+  best
+end
+
 def max_by(items : Array(T), &block : T -> U) : T? forall T, U
   best : T? = nil
   best_key : U? = nil
@@ -158,4 +183,23 @@ end
 def range_min(items : Array(Int)) : Int?
   items.each { |item| return item }
   nil
+end
+
+# The number after `native_` calls is never reached.
+def range_first!(items : Array(Int)) : Int
+  items.each { |item| return item }
+  items.native_first!
+  0
+end
+
+def range_max!(items : Array(Int)) : Int
+  items.each { |_| return items.native_last }
+  items.native_max!
+  0
+end
+
+def range_min!(items : Array(Int)) : Int
+  items.each { |item| return item }
+  items.native_min!
+  0
 end

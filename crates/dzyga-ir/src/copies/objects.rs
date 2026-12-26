@@ -649,7 +649,6 @@ impl Rewrite<'_, '_> {
                 args,
                 written,
                 block: None,
-                bang: false,
             } if let Some(class) = self.class(*object)
                 && self.is_method(class, name) =>
             {

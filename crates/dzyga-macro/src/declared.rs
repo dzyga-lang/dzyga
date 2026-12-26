@@ -435,23 +435,22 @@ impl Declared {
         let home = &self.names.homes[id];
         let of_mixin = known.types.get(&home.path);
         let names = self.macros[id].outside.iter().filter_map(|(name, span)| {
-            let plain = name.strip_suffix('!').unwrap_or(name);
-            let is_constant = plain.starts_with(char::is_uppercase);
-            let message = if ONLY_IN_PROGRAM.contains(&plain) {
-                format!("`{plain}` is not allowed in a macro: its code runs before the program")
+            let is_constant = name.starts_with(char::is_uppercase);
+            let message = if ONLY_IN_PROGRAM.contains(&name.as_str()) {
+                format!("`{name}` is not allowed in a macro: its code runs before the program")
             } else if is_constant {
-                let found = known.names.constant(known.names.home(id), plain);
-                if !matches!(found, Found::Here(_)) || plain == "File" {
+                let found = known.names.constant(known.names.home(id), name);
+                if !matches!(found, Found::Here(_)) || name == "File" {
                     return None;
                 }
-                format!("not supported yet: `{plain}` of the program in the code of a macro")
+                format!("not supported yet: `{name}` of the program in the code of a macro")
             } else {
-                match known.names.at_home(id, plain, of_mixin)? {
+                match known.names.at_home(id, name, of_mixin)? {
                     Meaning::Function(_) => format!(
-                        "not supported yet: function `{plain}` of the program in the code of a macro"
+                        "not supported yet: function `{name}` of the program in the code of a macro"
                     ),
                     Meaning::Macro(_) | Meaning::Several(_) => format!(
-                        "not supported yet: a call of macro `{plain}` in the code of a macro, write \
+                        "not supported yet: a call of macro `{name}` in the code of a macro, write \
                          it in `quote`"
                     ),
                     _ => return None,

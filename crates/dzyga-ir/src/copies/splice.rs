@@ -642,7 +642,7 @@ impl Splice<'_, '_> {
         let first = self.function.regions.len();
         let around = self.function.blocks[to].region;
         new.regions = (first, around);
-        // Regions are errors except for `find!`, which needs no places.
+        // Regions are errors except for conditions of contracts, which need no places.
         let regions = function.regions.iter().map(|region| Region {
             outer: region.outer.map(|outer| outer + first).or(around),
             kind: match region.kind {

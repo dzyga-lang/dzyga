@@ -188,7 +188,7 @@ fn subclass() {
         "class User\n  include Json\n  name : String\nend\nclass Admin < User\n  level : Int\nend\n\
          struct Box\n  include Json\n  user : User\nend\n\
          admin = Admin.new(name: \"Anya\", level: 1)\nputs admin.to_json\n\
-         puts Box.new(user: admin).to_json\nputs JSON.parse!(admin.to_json, Admin)",
+         puts Box.new(user: admin).to_json\nputs JSON.parse(admin.to_json, Admin)",
         "{\"name\":\"Anya\",\"level\":1}\n{\"user\":{\"name\":\"Anya\",\"level\":1}}\n\
          Admin(name: \"Anya\", level: 1)\n",
     );
@@ -213,8 +213,8 @@ fn types_of_all_kinds() {
          class Box(T)\n  include Json\n  sizes : Hash(String, Int)\n  def f(x : T)\n  end\nend\n\
          class All\n  include Json\n  box : Box(Int)\n  node : Node\nend\n\
          text = Node.new(children: [Node.new], after: Node.new).to_json\nputs text\n\
-         puts JSON.parse!(text, Node).to_json == text\nall = All.new(node: Node.new, \
-         box: Box(Int).new(sizes: { \"a\" => 1 }))\nputs JSON.parse!(all.to_json, All)",
+         puts JSON.parse(text, Node).to_json == text\nall = All.new(node: Node.new, \
+         box: Box(Int).new(sizes: { \"a\" => 1 }))\nputs JSON.parse(all.to_json, All)",
         "{\"children\":[{\"children\":[],\"after\":null}],\"after\":{\"children\":[],\"after\":null}}\n\
          true\nAll(box: Box(sizes: {\"a\" => 1}), node: Node(children: [], after: nil))\n",
     );
@@ -294,7 +294,7 @@ fn value_without_json() {
         check_panic(&main, "", "x.to_json", &["has no method `to_json`"]);
     }
     check_error("puts [1].to_json(1)", "[1].to_json(1)", &["`to_json`"]);
-    check_error("puts [1].to_json!", "[1].to_json!", &["`to_json`"]);
+    check_error("puts [1].to_json!", "[1].to_json!", &["`to_json!`"]);
 }
 
 #[test]
@@ -344,11 +344,11 @@ fn longest_nesting() {
 #[test]
 fn simple_types() {
     check(
-        r#"puts JSON.parse!("[1, 2]", Array(Int)), JSON.parse!("2", Float)
-puts JSON.parse!("null", String?) == nil
-puts JSON.parse!("{\"a\": true}", Hash(String, Bool)), JSON.parse!(" -5 ", Int)
-puts JSON.parse!("[-1.5e2, 0.25, 0, null]", Array(Float?))
-x = JSON.parse! "{\"b\": 1, \"a\": 2, \"b\": 3}", Hash(String, Int)
+        r#"puts JSON.parse("[1, 2]", Array(Int)), JSON.parse("2", Float)
+puts JSON.parse("null", String?) == nil
+puts JSON.parse("{\"a\": true}", Hash(String, Bool)), JSON.parse(" -5 ", Int)
+puts JSON.parse("[-1.5e2, 0.25, 0, null]", Array(Float?))
+x = JSON.parse "{\"b\": 1, \"a\": 2, \"b\": 3}", Hash(String, Int)
 puts x
 "#,
         "[1, 2]\n2.0\ntrue\n{\"a\" => true}\n-5\n[-150.0, 0.25, 0.0, nil]\n{\"b\" => 3, \"a\" => 2}\n",
@@ -361,7 +361,7 @@ fn there_and_back() {
         "enum Status\n  draft\n  paid\nend\nstruct Order\n  include Json\n  id : Int\n  \
          total : Float\n  status : Status\n  note : String?\n  parts : Hash(String, Array(Int?))\nend\n\
          order = Order.new(id: 1, total: 0.1, status: :paid, note: \"\\\"a\\\\\\n\\tя\", \
-         parts: { \"\" => [1, nil] })\nputs JSON.parse!(order.to_json, Order) == order",
+         parts: { \"\" => [1, nil] })\nputs JSON.parse(order.to_json, Order) == order",
         "true\n",
     );
 }
@@ -387,8 +387,8 @@ fn missing_key() {
     );
     // `null` is a value: the default one is not taken.
     check(
-        "struct A\n  include Json\n  a : String? = \"x\"\nend\nputs JSON.parse!(\"{\\\"a\\\": null}\", A), \
-         JSON.parse!(\"{}\", A)",
+        "struct A\n  include Json\n  a : String? = \"x\"\nend\nputs JSON.parse(\"{\\\"a\\\": null}\", A), \
+         JSON.parse(\"{}\", A)",
         "A(a: nil)\nA(a: \"x\")\n",
     );
 }
@@ -421,7 +421,7 @@ fn created_as_with_new() {
 "#;
     for class_name in ["A", "B"] {
         let new = format!("{class}{texts}puts {class_name}.new(id: 1, email: \"A@B\")");
-        let parse = format!("{class}{texts}puts JSON.parse!(text, {class_name})");
+        let parse = format!("{class}{texts}puts JSON.parse(text, {class_name})");
         check(&new, "set 1\n1 2 n2 3 a@b\n");
         check(&parse, "set 1\n1 2 n2 3 a@b\n");
     }
@@ -445,12 +445,12 @@ fn setter_that_fails() {
     let class = "struct A\n  include Json\n  email : String\n  def email=(value : String)\n    \
                  panic(\"bad\") if value == \"x\"\n    email = value if value != \"y\"\n  end\nend\n";
     check_panic(
-        &format!("{class}JSON.parse!(\"{{\\\"email\\\": \\\"x\\\"}}\", A)"),
+        &format!("{class}JSON.parse(\"{{\\\"email\\\": \\\"x\\\"}}\", A)"),
         "",
         "panic(\"bad\")",
         &["bad"],
     );
-    let call = "JSON.parse!(\"{\\\"email\\\": \\\"y\\\"}\", A)";
+    let call = "JSON.parse(\"{\\\"email\\\": \\\"y\\\"}\", A)";
     let words = ["`email` has no value", "`A.new`"];
     check_panic(&format!("{class}{call}"), "", call, &words);
     check_panic(
@@ -467,14 +467,14 @@ fn with_dynamic_files() {
     let dynamic = "# dynamic\ndef add(items)\n  items << \"a\"\nend\n\
                    struct Loose\n  include Json\n  a : Int = 1\n  b : Int\n  \
                    def b=(value : Int)\n    raise Bad if value == 0\n    b = value\n  end\nend\n\
-                   error Bad\nend\ndef load(text)\n  JSON.parse!(text, Array(Loose))\nend\n";
+                   error Bad\nend\ndef load(text)\n  JSON.parse(text, Array(Loose))\nend\n";
     let End::Output(out, Some((_, message))) = launch(
         &[dynamic],
-        "x = JSON.parse!(\"{\\\"a\\\": [[1]]}\", Hash(String, Array(Array(Int))))\nputs x\n\
+        "x = JSON.parse(\"{\\\"a\\\": [[1]]}\", Hash(String, Array(Array(Int))))\nputs x\n\
          first = x[\"a\"] ?? []\nadd(first[0])\nputs x",
     ) else {
         // The way of catching does not matter here.
-        return check_files(&[dynamic], "puts JSON.parse!(\"[1]\", Array(Int))", "[1]\n");
+        return check_files(&[dynamic], "puts JSON.parse(\"[1]\", Array(Int))", "[1]\n");
     };
     assert!(out.starts_with("{\"a\" => [[1]]}"), "{out}{message}");
     // `new` of such a type can raise any error, and so can `JSON.parse`.
@@ -618,11 +618,11 @@ fn big_numbers() {
 }
 
 #[test]
-fn bang_and_try() {
+fn error_of_parse() {
     check_panic(
-        "JSON.parse!(\"[\", Int)",
+        "JSON.parse(\"[\", Int)",
         "",
-        "JSON.parse!(\"[\", Int)",
+        "JSON.parse(\"[\", Int)",
         &["JsonError: line 1"],
     );
     check_error(
@@ -632,7 +632,7 @@ fn bang_and_try() {
     );
     check(
         "x = JSON.parse(\"[\", Int) rescue 2\nputs x\n\
-         def f(text : String) : Int raises JsonError\n  JSON.parse(text, Int)\nend\nputs f!(\"1\")\n\
+         def f(text : String) : Int raises JsonError\n  JSON.parse(text, Int)\nend\nputs f(\"1\")\n\
          e = assert_raises(JsonError) { f(\"a\") }\nputs e.message",
         "2\n1\nline 1, column 1: expected a value, found `a`\n",
     );
@@ -659,27 +659,27 @@ fn type_in_another_call() {
 #[test]
 fn wrong_calls() {
     for (call, code, word) in [
-        ("JSON.parse!(\"1\")", "", "a text and a type"),
-        ("JSON.parse!(\"1\", Int, 2)", "2", "a text and a type"),
-        ("JSON.parse!(\"1\", 5)", "5", "is a type"),
-        ("JSON.parse!(\"1\", Ordr)", "Ordr", "`Ordr`"),
-        ("JSON.parse!(\"1\", LIMIT)", "LIMIT", "is a type"),
-        ("JSON.parse!(\"1\", Set(Int))", "Set(Int)", "no JSON"),
-        ("JSON.parse!(\"1\", Array(Set(Int)))", "Set(Int)", "no JSON"),
-        ("JSON.parse!(\"1\", Dynamic)", "Dynamic", "no JSON"),
-        ("JSON.parse!(\"1\", nil)", "nil", "no JSON"),
-        ("JSON.parse!(\"1\", Plain?)", "Plain", "`include Json`"),
-        ("JSON.parse!(\"1\", type: Int)", "Int", "named"),
+        ("JSON.parse(\"1\")", "", "a text and a type"),
+        ("JSON.parse(\"1\", Int, 2)", "2", "a text and a type"),
+        ("JSON.parse(\"1\", 5)", "5", "is a type"),
+        ("JSON.parse(\"1\", Ordr)", "Ordr", "`Ordr`"),
+        ("JSON.parse(\"1\", LIMIT)", "LIMIT", "is a type"),
+        ("JSON.parse(\"1\", Set(Int))", "Set(Int)", "no JSON"),
+        ("JSON.parse(\"1\", Array(Set(Int)))", "Set(Int)", "no JSON"),
+        ("JSON.parse(\"1\", Dynamic)", "Dynamic", "no JSON"),
+        ("JSON.parse(\"1\", nil)", "nil", "no JSON"),
+        ("JSON.parse(\"1\", Plain?)", "Plain", "`include Json`"),
+        ("JSON.parse(\"1\", type: Int)", "Int", "named"),
         ("JSON.dump(1)", "", "`dump`"),
         ("JSON", "", "is not a value"),
-        ("JSON.parse!(5, Int)", "5", "expected `String`"),
-        ("JSON.parse!(\"1\", Int) { 1 }", "{ 1 }", "`JSON.parse`"),
+        ("JSON.parse(5, Int)", "5", "expected `String`"),
+        ("JSON.parse(\"1\", Int) { 1 }", "{ 1 }", "`JSON.parse`"),
     ] {
         let main = format!("LIMIT = 1\nclass Plain\nend\nputs({call})");
         let code = if code.is_empty() { call } else { code };
         check_error(&main, code, &[word]);
     }
-    let call = "JSON.parse!(5, Int)";
+    let call = "JSON.parse(5, Int)";
     check_panic(
         &format!("# dynamic\nputs {call}"),
         "",
@@ -687,7 +687,7 @@ fn wrong_calls() {
         &["`String`", "`Int`"],
     );
     check_error(
-        "def f(x : T) forall T\n  JSON.parse!(\"1\", Array(T))\nend",
+        "def f(x : T) forall T\n  JSON.parse(\"1\", Array(T))\nend",
         "T",
         &["`T`"],
     );
@@ -698,7 +698,7 @@ fn closed_field_without_value() {
     let user = "class User\n  include Json\n  private token : String\nend\n\
                 struct Team\n  include Json\n  users : Array(User)\nend\n";
     for (ty, code) in [("User", "User"), ("Array(User)", "User"), ("Team?", "Team")] {
-        let main = format!("{user}puts JSON.parse!(\"1\", {ty})");
+        let main = format!("{user}puts JSON.parse(\"1\", {ty})");
         check_error(&main, code, &["`token`", "class `User`"]);
     }
     check(
@@ -712,7 +712,7 @@ fn in_a_condition() {
     let order = "struct A\n  include Json\n  n : Int\n  k : Int = 2\nend\n";
     check(
         &format!(
-            "{order}x = 1\ncase x\nin n if JSON.parse!(\"{{\\\"n\\\": 1}}\", A).to_json != \"\"\n  \
+            "{order}x = 1\ncase x\nin n if JSON.parse(\"{{\\\"n\\\": 1}}\", A).to_json != \"\" rescue false\n  \
              puts \"a\"\nin _\n  puts \"b\"\nend"
         ),
         "a\n",
@@ -770,9 +770,9 @@ end
 #[test]
 fn own_parse_takes_a_type() {
     let main = format!(
-        "{TYPED}puts load!(\"{{\\\"id\\\": 5}}\", User).id, load!(\"[1, 2]\", Array(Int))\n\
-         puts through!(\"[1, 2]\", Array(Float))\n\
-         users : Array(User) = load_all!(\"[{{\\\"id\\\": 1}}]\", User)\n\
+        "{TYPED}puts load(\"{{\\\"id\\\": 5}}\", User).id, load(\"[1, 2]\", Array(Int))\n\
+         puts through(\"[1, 2]\", Array(Float))\n\
+         users : Array(User) = load_all(\"[{{\\\"id\\\": 1}}]\", User)\n\
          puts users.size, users.map {{ |user| user.id }}\nputs pick(Float, 1)"
     );
     check(&main, "5\n[1, 2]\n[1.0, 2.0]\n1\n[1]\n1.0\n");
@@ -785,7 +785,7 @@ fn type_argument_in_blocks_and_lambdas() {
         "{TYPED}def many(text : String, type : Type(T)) : Array(T) raises JsonError forall T\n  \
          result : Array(T) = []\n  [1, 2].each {{ |x| result << (JSON.parse(text, type)) }}\n  \
          read = ->() {{ JSON.parse(text, T) }}\n  result << (read.call)\n  result\nend\n\
-         puts many!(\"7\", Int), many!(\"1\", Float)"
+         puts many(\"7\", Int), many(\"1\", Float)"
     );
     check(&main, "[7, 7, 7]\n[1.0, 1.0, 1.0]\n");
 }
@@ -798,7 +798,7 @@ fn super_passes_the_type() {
         "class A\n  {read} JSON.parse(text, type)\n  end\nend\n\
          class B < A\n  {read} super\n  end\nend\n\
          class C < A\n  {read} super(text, type)\n  end\nend\n\
-         puts B.new.read!(\"[1]\", Array(Float)), C.new.read!(\"2\", Int)"
+         puts B.new.read(\"[1]\", Array(Float)), C.new.read(\"2\", Int)"
     );
     check(&main, "[1.0]\n2\n");
 }
@@ -816,8 +816,8 @@ fn wrong_text_for_a_type_argument() {
 /// Scenario "Вызов из динамического файла"
 #[test]
 fn type_argument_from_a_dynamic_file() {
-    let main = "# dynamic\nputs pick(Int, 5), pick(Float, 1), load!(\"{\\\"id\\\": 3}\", User).id\n\
-                puts load_all!(\"[1]\", Int)\npick(Int, \"a\")";
+    let main = "# dynamic\nputs pick(Int, 5), pick(Float, 1), load(\"{\\\"id\\\": 3}\", User).id\n\
+                puts load_all(\"[1]\", Int)\npick(Int, \"a\")";
     let End::Output(out, Some((_, message))) = launch(&[TYPED], main) else {
         panic!("there is no panic");
     };

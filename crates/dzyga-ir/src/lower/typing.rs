@@ -995,7 +995,6 @@ impl Builder<'_> {
             InstrKind::Method {
                 receiver,
                 name,
-                bang: false,
                 args,
                 written,
                 block: None,

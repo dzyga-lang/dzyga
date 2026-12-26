@@ -38,11 +38,10 @@ impl Fault {
         Self(Reason { kind: None, text })
     }
 
-    /// A call with `!` has got `nil`. `name` is without `!`.
+    /// `first!` and others like it of an empty collection.
     #[cold]
-    pub fn got_nil(name: &str, is_method: bool) -> Self {
-        let text = dzyga_runtime::got_nil(&format!("{name}!"));
-        Self::new(ErrorKind::of_nil(name, is_method), text)
+    pub fn no_elements(name: &str) -> Self {
+        Self::new(ErrorKind::Empty, dzyga_runtime::no_elements(name))
     }
 
     /// For `map_err`: gives a text the name of its error.

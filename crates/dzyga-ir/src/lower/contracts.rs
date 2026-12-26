@@ -12,7 +12,7 @@ use super::decorators::{BLOCK, CALL, PARAM, Wrapped};
 use super::{Builder, Context, LocalKind, Owner, Place, Signature, path, sign};
 use crate::names::{SELF, olds};
 use crate::types::collections::old_problem;
-use crate::{End, FuncId, Function, InstrKind, Ty, VarId};
+use crate::{End, FuncId, Function, InstrKind, RegionKind, Ty, VarId};
 
 const RESULT: &str = "result";
 
@@ -138,7 +138,7 @@ impl Builder<'_> {
     fn contract(&mut self, contract: &Contract) {
         let word = contract.kind.word();
         let condition = &contract.condition;
-        let tested = self.guarded(true, condition.span, |b| {
+        let tested = self.guarded(condition.span, |b| {
             let thrown = b.thrown_now();
             let tested = b.condition(condition);
             if let Some((span, what)) = b.thrown_in_condition(thrown) {
@@ -159,6 +159,23 @@ impl Builder<'_> {
         self.end(End::Jump(fine));
         self.f.current = fine;
         self.flow = tested.yes;
+    }
+
+    /// The code of a condition: an error from it becomes a `panic`.
+    fn guarded<T>(&mut self, span: Span, code: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.f.region;
+        self.f.region = Some(self.region(RegionKind::Condition, span));
+        let inside = self.block();
+        self.end(End::Jump(inside));
+        self.f.current = inside;
+        let thrown = self.thrown_now();
+        let result = code(self);
+        self.thrown_since(thrown);
+        self.f.region = outer;
+        let after = self.block();
+        self.end(End::Jump(after));
+        self.f.current = after;
+        result
     }
 
     /// Remembers the value of `old(...)`, `span` is the place of the whole `old(...)`.

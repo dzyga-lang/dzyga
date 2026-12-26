@@ -101,7 +101,7 @@ impl Range {
         if self.start.is_none() {
             return Err(wrong(format!("`{name}`: range `{self}` has no start")));
         }
-        if !matches!(name, "to_a" | "sort" | "max" | "min") {
+        if !matches!(name, "to_a" | "sort" | "max" | "min" | "max!" | "min!") {
             return Ok(());
         }
         let count = count(self.both_edges(name).map_err(wrong)?);

@@ -116,7 +116,6 @@ fn input() {
         "puts [Kernel.gets]",
         "puts [Kernel.gets]",
         "puts [(Kernel.gets rescue nil)]",
-        "puts [Kernel.gets!]",
     ] {
         let (out, stop) = launch_with(source, &[], b"a\n");
         assert_eq!(out, "[\"a\"]\n", "{source}");
@@ -130,9 +129,7 @@ fn wrong_calls() {
         "Kernel.gets(1)",
         "Kernel.gets { 1 }",
         "Kernel.exit 1, 2",
-        "Kernel.exit!",
         "Kernel.puts(x: 1)",
-        "Kernel.puts!(\"a\")",
         "Kernel.puts(\"a\") { 1 }",
         "Kernel.loop",
         "Kernel.loop(1) { break }",
@@ -141,6 +138,8 @@ fn wrong_calls() {
     ] {
         same_errors(source);
     }
+    let words = &["`Kernel` has no function `exit!`", "write `exit ?? panic"];
+    wrong("Kernel.exit!", "Kernel.exit!", words);
 }
 
 #[test]

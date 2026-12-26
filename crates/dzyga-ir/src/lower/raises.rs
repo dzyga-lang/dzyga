@@ -445,7 +445,6 @@ impl Builder<'_> {
             | InstrKind::ParentPlace { .. }
             | InstrKind::SetField { .. }
             | InstrKind::SetName { .. }
-            | InstrKind::NotNil { .. }
             | InstrKind::Puts(..)
             | InstrKind::Raised(..)
             | InstrKind::Assert { .. }
@@ -583,7 +582,6 @@ impl Builder<'_> {
             | InstrKind::Field { .. }
             | InstrKind::ParentPlace { .. }
             | InstrKind::SetField { .. }
-            | InstrKind::NotNil { .. }
             | InstrKind::Puts(..)
             | InstrKind::Raised(..)
             | InstrKind::Assert { .. }

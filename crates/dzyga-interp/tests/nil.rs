@@ -643,7 +643,6 @@ fn panics_of_a_dynamic_file() {
     );
     check_dynamic_panic(&source("a?.items << 1"), "a?.items << 1", &["<<", "nil"]);
     check_dynamic_panic(&source("b.city ??= \"Kyiv\""), "b.city", &["city"]);
-    check_dynamic_panic("puts [3].size!", "[3].size!", &["size"]);
 }
 
 #[test]
