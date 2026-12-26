@@ -78,6 +78,8 @@ fn lower_in(cx: &mut Context, body: &[Expr], library: &[TextId]) -> Result<Progr
         duration: None,
         is_checked: false,
         has_boundary: false,
+        created: Default::default(),
+        tracked: Default::default(),
     };
     let lowered = Lowered {
         type_errors: cx.take_type_errors(),

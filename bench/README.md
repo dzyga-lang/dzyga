@@ -1,6 +1,6 @@
 # Speed next to Rust
 
-Eight small programs, each written in Dzyga and in Rust the same way:
+Nine small programs, each written in Dzyga and in Rust the same way:
 
 | Program | What it measures |
 |---|---|
@@ -12,6 +12,7 @@ Eight small programs, each written in Dzyga and in Rust the same way:
 | `matrix` | arrays of `Float`: reading by index in three nested loops |
 | `blocks` | `each` inside `each`, an own function with a block, a chain of `select`, `map` and `sum` |
 | `strings` | short strings in a loop, `split`, an array of structs with strings, strings of 200 bytes |
+| `objects` | objects that change, a method that heirs change, five million short-lived objects, a tree |
 
 ```bash
 cargo build && python3 bench/run.py
@@ -31,10 +32,11 @@ The script checks answers, runs the programs in turn 12 times and takes the smal
 | `matrix` | 0.185 | 0.179 | 0.178 | 1.04 | 1.04 |
 | `blocks` | 0.368 | 0.227 | 0.235 | 1.62 | 1.56 |
 | `strings` | 0.333 | 0.363 | 0.365 | 0.92 | 0.91 |
+| `objects` | 0.158 | 0.330 | 0.336 | 0.48 | 0.47 |
 
 `blocks` with `for` in the place of blocks takes 0.367 s, the same time.
 
-The goal was not to be more than 1.5 times slower than Rust, and seven programs are within it. `blocks` is 1.62 times slower, see below.
+The goal was not to be more than 1.5 times slower than Rust, and eight programs are within it. `blocks` is 1.62 times slower, see below.
 
 "Rust with checks" is `-C overflow-checks=on`: like Dzyga, it stops when an `Int` overflows, and plain `rustc -O` does not. That check is almost the whole difference in `fib` and `collatz`. In `mandelbrot` it is the check that a `Float` did not become infinite: one for several operations in a row.
 
@@ -45,6 +47,8 @@ In `sieve` and `matrix` every index is checked, like in Rust. In `sieve` the lim
 In `blocks` the blocks themselves cost nothing: `blocks_for` is the same program with `for`, and the script prints its time too. A trial with only `each` was 1.2 times slower than Rust. The difference is in the chain: `<<` checks the place for every element, and `sum` checks overflow.
 
 In `strings` both programs make every string anew. Rust frees each one at once, and Dzyga frees many of them together when the garbage collector runs.
+
+`objects` was measured on 2026-12-26. Rust keeps shapes in `Rc<dyn Shape>` and finds a method in a table. The Dzyga compiler knows all the classes of the program, so it compares the number of the class and calls the method directly, and `clang` can put short methods in place. There is no goal for the speed of classes yet.
 
 A string of up to 64 bytes lies in the heap of the program, a longer one in shared memory, so that actors will be able to pass it without copying. In a trial with other limits three million strings of 50 bytes took 0.128 s in the heap and 0.202 s in shared memory, strings of 150 bytes took 0.124 s and 0.200 s. So the heap is faster for any size, and the limit is only about actors.
 

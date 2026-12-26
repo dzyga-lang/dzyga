@@ -309,6 +309,7 @@ impl<'a> Outside<'a> {
             | InstrKind::Broken(..)
             | InstrKind::Accept
             | InstrKind::Inline(..)
+            | InstrKind::Object(..)
             | InstrKind::Old(..)
             | InstrKind::Quote { .. }
             | InstrKind::Dbg { .. }
@@ -545,6 +546,7 @@ impl<'a> Purity<'a> {
             | InstrKind::Broken(..)
             | InstrKind::Accept
             | InstrKind::Inline(..)
+            | InstrKind::Object(..)
             | InstrKind::Old(..)
             | InstrKind::Quote { .. }
             | InstrKind::Exit(..)
@@ -961,6 +963,7 @@ impl<'a> Purity<'a> {
             | InstrKind::Broken(..)
             | InstrKind::Accept
             | InstrKind::Inline(..)
+            | InstrKind::Object(..)
             | InstrKind::Old(..)
             | InstrKind::Quote { .. }
             | InstrKind::EnvVar(..)

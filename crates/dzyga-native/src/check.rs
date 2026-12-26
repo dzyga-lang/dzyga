@@ -56,10 +56,12 @@ pub fn check(copied: &Copied, type_errors: &[Error]) -> Result<Vec<FuncId>, Vec<
                 } else if is_rust(program, func) {
                     errors.push(self::unsupported(instr.span, "`rust def`"));
                 } else if is_from_mixin(program, func) {
-                    // `check_values` tells about a struct with a mixin. A built-in type gets it
+                    // `check_values` tells about a struct or a class with a mixin. A built-in type gets it
                     // from an `extend`.
                     let first = program.functions[func].vars.first();
-                    if !first.is_some_and(|object| matches!(object.ty, Ty::Struct(_))) {
+                    if !first
+                        .is_some_and(|object| matches!(object.ty, Ty::Struct(_) | Ty::Class(_)))
+                    {
                         errors.push(self::unsupported(instr.span, "a method of a mixin"));
                     }
                 } else if found.insert(func) {
@@ -246,13 +248,12 @@ pub fn is_unknown(types: &Types, ty: Ty) -> bool {
     if let Ty::Optional(id) = ty {
         return !types.is_plain(types.item(id));
     }
-    if let Ty::Tuple(_) | Ty::Array(_) = ty {
+    if let Ty::Tuple(_) | Ty::Array(_) | Ty::Class(_) = ty {
         return !types.is_plain(ty);
     }
     let is_object = matches!(
         ty,
-        Ty::Class(_)
-            | Ty::Mixin(_)
+        Ty::Mixin(_)
             | Ty::Error(_)
             | Ty::Hash(_)
             | Ty::Set(_)
@@ -328,7 +329,7 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
     errors.extend(region.map(|region| unsupported(region.span, "handling errors here")));
 }
 
-/// Structs, variants and tuples of this function: the types inside them and their size.
+/// Structs, objects, variants and tuples of this function: the types inside them and their size.
 fn check_values(
     program: &Program,
     function: &Function,
@@ -349,12 +350,18 @@ fn check_values(
         });
         let ty = ty.last().expect("the first one is always there");
         // The code that makes another tuple or gives the types of `Pair(String, Int)` has told.
-        let is_whole =
-            matches!(ty, Ty::Struct(_) | Ty::Enum(_) | Ty::Tuple(_)) && types.is_plain(ty);
+        let is_whole = matches!(
+            ty,
+            Ty::Struct(_) | Ty::Class(_) | Ty::Enum(_) | Ty::Tuple(_)
+        ) && types.is_plain(ty);
         if !is_whole || !seen.insert(ty) {
             continue;
         }
         let mut known = true;
+        // The program can have no objects of exactly this class.
+        if let Ty::Class(id) = ty {
+            check_fields(program, id, span, errors);
+        }
         structs::visit(program, ty, |ty| {
             // `Pair(String, Int)` in a field: the error is about the field and not about `A`.
             if !types.is_plain(ty) {
@@ -362,7 +369,7 @@ fn check_values(
             }
             let before = errors.len();
             match ty {
-                Ty::Struct(id) => check_fields(program, id, span, errors),
+                Ty::Struct(id) | Ty::Class(id) => check_fields(program, id, span, errors),
                 Ty::Enum(id) => check_data(program, id, errors),
                 _ => {}
             }
@@ -396,7 +403,7 @@ fn check_values(
     }
 }
 
-/// `span` is where the struct is used.
+/// `span` is where the struct or the object is used.
 fn check_fields(program: &Program, id: ClassId, span: Option<Span>, errors: &mut Vec<Error>) {
     let (class, types) = (&program.classes[id], &program.types);
     if let Some(include) = class.include {
@@ -420,9 +427,7 @@ fn check_data(program: &Program, id: EnumId, errors: &mut Vec<Error>) {
         for (ty, (text, span)) in variant.types.iter().zip(&variant.written) {
             let what = if !is_field(&program.types, *ty) || *ty == Ty::Nil {
                 format!("type `{text}`")
-            } else if structs::holds_itself(program, Ty::Enum(id), *ty)
-                || structs::is_endless(program, *ty)
-            {
+            } else if structs::is_endless(program, *ty) {
                 format!("type `{text}`: `enum {}` contains itself", about.name)
             } else {
                 continue;

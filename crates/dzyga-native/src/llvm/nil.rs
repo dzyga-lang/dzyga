@@ -56,7 +56,7 @@ impl Code<'_, '_> {
     /// Writes `nil` to the `T?` at this pointer.
     pub fn clear(&mut self, ty: Ty, pointer: &str) {
         self.set_there(ty, pointer, "false");
-        if matches!(self.module.bare(ty), Ty::Text | Ty::Array(_)) {
+        if matches!(self.module.bare(ty), Ty::Text | Ty::Array(_) | Ty::Class(_)) {
             // Nobody can work with it any more, and the GC can free it.
             self.line(&format!("store ptr null, ptr {pointer}"));
         }
@@ -148,7 +148,7 @@ impl Code<'_, '_> {
             self.value(&format!("xor i1 {value}, true"))
         } else if types
             .into_iter()
-            .all(|ty| in_memory(ty) || matches!(ty, Ty::Array(_)))
+            .all(|ty| in_memory(ty) || matches!(ty, Ty::Array(_) | Ty::Class(_)))
         {
             self.flush();
             let result = format!("%n{}", self.name());

@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 pub use dzyga_syntax::ast::{Borrow, ClassKind, ContractKind, TimerWord};
@@ -63,6 +63,11 @@ pub struct Program {
     /// Whether ordinary files are correct and there are dynamic ones too: then a value that comes
     /// from there is checked while the program runs.
     pub has_boundary: bool,
+    /// Only for `dzyga build`: classes whose objects the program makes.
+    pub created: BTreeSet<ClassId>,
+    /// Only for `dzyga build`: fields that can be read before they get a value, see
+    /// `Program::field_key`.
+    pub tracked: BTreeSet<(ClassId, Rc<str>)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1031,6 +1036,9 @@ pub struct Function {
     /// Only for `dzyga build`: where the code of each block is from, if calls with blocks have been
     /// replaced with the code of what they call. Otherwise it is empty.
     pub inlined: Vec<Inlined>,
+    /// Only for `dzyga build`: `dzyga run` does this without a call, so the depth of calls and places
+    /// of errors are those of the caller.
+    pub is_bridge: bool,
 }
 
 impl Function {
@@ -1069,6 +1077,19 @@ impl Function {
     pub fn straight(name: &str, params: usize, vars: Vec<Var>, instrs: Vec<Instr>) -> Self {
         let last = instrs.last().expect("there is something to do").target;
         Self {
+            result: vars[last].ty,
+            blocks: vec![Block {
+                region: None,
+                instrs,
+                end: End::Return(last),
+            }],
+            ..Self::empty(name, params, vars)
+        }
+    }
+
+    /// A function without code.
+    pub fn empty(name: &str, params: usize, vars: Vec<Var>) -> Self {
+        Self {
             name: name.into(),
             place: None,
             class: None,
@@ -1094,15 +1115,12 @@ impl Function {
             given: Vec::new(),
             made: Vec::new(),
             outer: None,
-            result: vars[last].ty,
+            result: Ty::Nil,
             vars,
             regions: Vec::new(),
-            blocks: vec![Block {
-                region: None,
-                instrs,
-                end: End::Return(last),
-            }],
+            blocks: Vec::new(),
             inlined: Vec::new(),
+            is_bridge: false,
         }
     }
 
@@ -1347,7 +1365,7 @@ impl Types {
     pub fn is_plain(&self, ty: Ty) -> bool {
         match ty {
             Ty::Int | Ty::Float | Ty::Bool | Ty::Text | Ty::Symbol | Ty::Range => true,
-            Ty::Struct(_) | Ty::Enum(_) => {
+            Ty::Struct(_) | Ty::Enum(_) | Ty::Class(_) => {
                 let args = self.args(ty).unwrap_or_default();
                 args.iter().all(|arg| self.is_argument(*arg))
             }
@@ -2210,6 +2228,8 @@ pub enum InstrKind {
     Accept,
     /// Only for `dzyga build`: what is left of a call after its code has been put in its place.
     Inline(Inline),
+    /// Only for `dzyga build`: what `dzyga run` does with objects by itself.
+    Object(ObjectOp),
     /// The value for `old(...)`. It is a `panic` if the method can change it.
     Old(VarId),
     /// `quote` in a macro: the values of `$` in the quote that starts at this place.
@@ -2303,6 +2323,63 @@ pub enum InstrKind {
         written: Written,
         block: Option<BlockSource>,
     },
+}
+
+/// See `InstrKind::Object`. A class here is the one of the variable or its ancestor.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ObjectOp {
+    /// Whether it was made of this very class.
+    Exactly {
+        object: VarId,
+        class: ClassId,
+    },
+    /// Its method starts: until the end `invariant` is not checked. Gives `false` if another method
+    /// has already done this.
+    Open(VarId),
+    Shut(VarId),
+    /// Checks a function with `invariant` lines. `after` is the method that has just ended.
+    Invariant {
+        func: FuncId,
+        object: VarId,
+        after: Option<Rc<str>>,
+    },
+    /// Stops the program if the field has no value.
+    Need {
+        object: VarId,
+        class: ClassId,
+        field: FieldId,
+        absent: Absent,
+    },
+    /// Whether the value of this `lazy` field must be computed now. Stops the program if it is
+    /// being computed already.
+    Start {
+        object: VarId,
+        class: ClassId,
+        field: FieldId,
+    },
+    /// The program never gets here: there are no such objects.
+    Never,
+}
+
+/// When a field turned out to have no value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Absent {
+    Yet,
+    AfterNew,
+}
+
+impl ObjectOp {
+    pub fn object(&self) -> Option<VarId> {
+        match self {
+            Self::Exactly { object, .. }
+            | Self::Open(object)
+            | Self::Shut(object)
+            | Self::Invariant { object, .. }
+            | Self::Need { object, .. }
+            | Self::Start { object, .. } => Some(*object),
+            Self::Never => None,
+        }
+    }
 }
 
 /// See `InstrKind::Inline`.
@@ -2443,6 +2520,7 @@ impl InstrKind {
             | Self::Type(_)
             | Self::Gets { .. } => Vec::new(),
             Self::Inline(inline) => inline.uses(),
+            Self::Object(object) => object.object().into_iter().collect(),
             Self::Lambda { cells, .. } | Self::Debugger { cells, .. } => cells.clone(),
             Self::SetSlot { object, cell, .. } => vec![*object, *cell],
             Self::Build { seed, values, .. } => {
@@ -2631,6 +2709,15 @@ impl InstrKind {
             | Self::Environment
             | Self::Type(_)
             | Self::Gets { .. } => {}
+            Self::Object(object) => match object {
+                ObjectOp::Exactly { object, .. }
+                | ObjectOp::Open(object)
+                | ObjectOp::Shut(object)
+                | ObjectOp::Invariant { object, .. }
+                | ObjectOp::Need { object, .. }
+                | ObjectOp::Start { object, .. } => see(object),
+                ObjectOp::Never => {}
+            },
             Self::Inline(inline) => match inline {
                 Inline::Enter => {}
                 Inline::Take(value) | Inline::Sort(value) | Inline::Last(value) => see(value),

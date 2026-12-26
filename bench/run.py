@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 FOLDER = Path(__file__).resolve().parent
-PROGRAMS = ["fib", "collatz", "mandelbrot", "nbody", "sieve", "matrix", "blocks", "strings"]
+PROGRAMS = ["fib", "collatz", "mandelbrot", "nbody", "sieve", "matrix", "blocks", "strings", "objects"]
 RUNS = 12
 # Blocks and the same program with `for`: blocks must not be slower.
 TWIN = ("blocks", "blocks_for", "Dzyga")
