@@ -1,0 +1,89 @@
+# Objects: fields that change, a method that heirs change, and many small objects that live a
+# short time or stay in a tree.
+class Shape
+  writable x : Int
+
+  def area : Int
+    0
+  end
+
+  def move(by : Int)
+    x += by
+  end
+end
+
+class Square < Shape
+  side : Int
+
+  def area : Int
+    side * side
+  end
+end
+
+class Rect < Shape
+  a : Int
+  b : Int
+
+  def area : Int
+    a * b
+  end
+end
+
+class Node
+  key : Int
+  left : Node? = nil
+  right : Node? = nil
+
+  def add(value : Int)
+    if value < key
+      child = left
+      if child == nil then left = Node.new(key: value) else child.add(value) end
+    else
+      child = right
+      if child == nil then right = Node.new(key: value) else child.add(value) end
+    end
+  end
+
+  def sum : Int
+    (left?.sum ?? 0) + key + (right?.sum ?? 0)
+  end
+end
+
+def calls(passes : Int) : Int
+  shapes : Array(Shape) = []
+  for i in 0...100
+    if i % 3 == 0 then shapes << Shape.new(x: i)
+    elsif i % 3 == 1 then shapes << Square.new(x: i, side: i)
+    else shapes << Rect.new(x: i, a: i, b: 2)
+    end
+  end
+  total = 0
+  for pass in 0...passes
+    for shape in shapes
+      shape.move(1)
+      total += shape.area + shape.x
+    end
+  end
+  total
+end
+
+def short(count : Int) : Int
+  total = 0
+  for i in 0...count
+    shape : Shape = Square.new(x: i, side: i % 10)
+    total += shape.area
+  end
+  total
+end
+
+def tree(count : Int) : Int
+  root = Node.new(key: 50_000)
+  key = 1
+  for i in 0...count
+    key = key * 16_807 % 2_147_483_647
+    root.add(key % 100_000)
+  end
+  root.sum
+end
+
+puts calls(400_000), short(5_000_000), tree(200_000)

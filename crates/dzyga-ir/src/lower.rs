@@ -390,6 +390,8 @@ fn lower_in(
         duration: cx.known_library_class(library::DURATION),
         is_checked: cx.dynamic.is_empty() && cx.type_errors.is_empty(),
         has_boundary: !cx.dynamic.is_empty() && cx.type_errors.is_empty(),
+        created: Default::default(),
+        tracked: Default::default(),
     };
     cx.check_changes(&program, 0);
     Ok(program)
@@ -1718,6 +1720,7 @@ impl Code {
             regions: self.regions,
             blocks: blocks.collect(),
             inlined: Vec::new(),
+            is_bridge: false,
         }
     }
 }

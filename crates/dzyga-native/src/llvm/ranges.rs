@@ -23,7 +23,7 @@ impl Code<'_, '_> {
             } => self.new_range(target, [*start, *end], *exclusive),
             InstrKind::Walk { items, .. } => {
                 self.flush();
-                let (site, range) = (self.module.site(span), self.range_args(*items));
+                let (site, range) = (self.site_of(span), self.range_args(*items));
                 let passes = self.value(&format!("call i64 @dzyga_range_passes({site}, {range})"));
                 self.store(target, Ty::Int, &passes);
             }
@@ -96,7 +96,7 @@ impl Code<'_, '_> {
             return self.store(target, Ty::Bool, &found);
         }
         self.flush();
-        let site = self.module.site(span);
+        let site = self.site_of(span);
         let (name, range) = (self.module.text(name), self.range_args(id));
         let number = self.value(&format!(
             "call i64 @dzyga_range_number({site}, {name}, {range})"

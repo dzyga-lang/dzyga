@@ -1,4 +1,4 @@
-//! `requires`, `ensures` and `invariant`.
+//! `requires` and `ensures`.
 
 use super::*;
 
@@ -292,18 +292,4 @@ fn conditions_that_are_not_supported() {
     }
     let source = "def f(n : Int)\n  requires [n].map { |i| \"a\" }.size > 0\nend\nputs 1";
     assert_eq!(same_done("contracts_unused", source), "1\n");
-}
-
-#[test]
-fn invariant_waits_for_classes() {
-    let class = "class Account\n  balance : Int = 0\n  invariant balance >= 0\n  \
-                 def self.half(n : Int) : Int\n    requires n > 0\n    n / 2\n  end\nend\n";
-    let source = format!("{class}puts Account.half(4)");
-    assert_eq!(same_done("contracts_class", &source), "2\n");
-    let expected = [("9:1", "not supported yet: an object of `Account`")];
-    check_errors(
-        "contracts_object",
-        &format!("{class}Account.new"),
-        &expected,
-    );
 }

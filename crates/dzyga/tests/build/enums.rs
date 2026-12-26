@@ -247,25 +247,138 @@ puts 1"##;
 fn enum_inside_itself() {
     let source = r##"enum Tree
   leaf
-  node(left : Tree, right : Tree)
+  node(left : Tree, right : Tree, v : Int)
 end
-puts Tree.leaf"##;
-    let itself = "not supported yet: type `Tree`: `enum Tree` contains itself";
-    check_errors("enum_itself", source, &[("3:15", itself), ("3:29", itself)]);
-    let source = r##"struct Box
-  t : List? = nil
-  p : (Int, List?) = (1, nil)
+def make(n : Int) : Tree
+  if n == 0 then Tree.leaf else Tree.node(make(n - 1), make(n - 1), n) end
 end
-enum List
+def sum(t : Tree) : Int
+  case t
+  in :leaf then 0
+  in :node(left, right, v) then sum(left) + sum(right) + v
+  end
+end
+t = make(4)
+puts sum(t), make(2)
+puts make(3) == make(3), make(3) == make(2), t != t
+puts [make(1), make(0)]
+i = 0
+while i < 50
+  t = Tree.node(t, make(1), i)
+  i += 1
+end
+puts sum(t)"##;
+    same_with_gc("enum_itself", source);
+}
+
+/// Through `T?`, a structure, a tuple, a class and with a type in brackets.
+#[test]
+fn enum_inside_itself_through_other_types() {
+    let source = r##"enum List(T)
   empty
-  more(b : Box)
+  more(value : T, rest : List(T)?)
+  two(a : T)
 end
-puts Box.new"##;
-    let itself = "not supported yet: type `Box`: `enum List` contains itself";
-    check_errors("enum_through_a_struct", source, &[("7:12", itself)]);
-    let source = "enum Chain\n  last\n  link(rest : Chain?)\nend\nputs Chain.last";
-    let itself = "not supported yet: type `Chain?`: `enum Chain` contains itself";
-    check_errors("enum_through_nil", source, &[("3:15", itself)]);
+l = List(String).more("a", List(String).more("b", nil))
+puts l, l == List(String).more("a", List(String).more("b", nil))"##;
+    same_with_gc("enum_through_nil", source);
+    let source = r##"struct B
+  t : Expr? = nil
+  n : Int = 0
+  private items : Array(Expr) = []
+  def add(e : Expr)
+    items << e
+  end
+end
+enum Expr
+  num(n : Int)
+  neg(b : B)
+  pair(p : (Expr, Int))
+end
+b = B.new(t: Expr.num(5))
+e = Expr.neg(b)
+b.add(e)
+puts b, e, Expr.pair((e, 1)), Expr.neg(B.new) == Expr.neg(B.new)"##;
+    same_with_gc("enum_through_a_struct", source);
+    // The array inside has the same value again, so there is no end.
+    let (code, _, errors) = same("enum_ring", &format!("{source}\nputs e == Expr.neg(b)"));
+    assert_eq!(code, Some(1));
+    assert!(
+        errors.contains("RecursionError: variants nested too deep"),
+        "{errors}"
+    );
+    let source = r##"class Node
+  name : String
+  sub : Expr
+end
+enum Expr
+  end_
+  of(n : Node)
+  both(a : Expr, b : Expr)
+end
+n = Node.new(name: "q", sub: Expr.end_)
+puts n, Expr.both(Expr.of(n), Expr.of(n)), Expr.of(n) == Expr.of(n)"##;
+    same_with_gc("enum_through_a_class", source);
+}
+
+#[test]
+fn variants_nested_too_deep() {
+    let source = r##"enum List
+  last
+  more(n : Int, rest : List)
+end
+def make(count : Int) : List
+  list = List.last
+  for i in 0...count
+    list = List.more(i, list)
+  end
+  list
+end
+a = make(DEPTH)
+b = make(DEPTH)
+"##;
+    for depth in 498..=501 {
+        for (i, action) in ["puts a", "puts a == b", "puts \"#{a}\".size"]
+            .into_iter()
+            .enumerate()
+        {
+            let source = source.replace("DEPTH", &depth.to_string()) + action;
+            same(&format!("enum_depth{i}_{depth}"), &source);
+        }
+    }
+}
+
+/// A long chain does not take the stack when the GC looks at it, and the memory of old ones is used
+/// again.
+#[test]
+fn long_chain_of_variants() {
+    let source = r##"enum List
+  last
+  more(n : Int, rest : List)
+end
+list = List.last
+for i in 0...1_000_000
+  list = List.more(i, list)
+end
+text = ""
+for k in 0...300_000
+  text = "text #{k}"
+end
+size = 0
+at = list
+going = true
+while going
+  case at
+  in :more(n, rest)
+    size += 1
+    at = rest
+  in :last then going = false
+  end
+end
+puts size, text"##;
+    let folder = save("variant_chain", source);
+    assert_eq!(dzyga(&folder, &["build", "a.dzg"]), done(""));
+    assert_eq!(program(&folder, "a"), done("1000000\ntext 299999\n"));
 }
 
 #[test]
@@ -498,23 +611,14 @@ fn generic_enum_that_is_not_supported() {
   none
   some(value : T)
 end
-enum Tree(T)
-  leaf
-  node(value : T, left : Tree(T))
-end
 a = Option(String).some("x")
 b = Option(Hash(Int, Int)).none
-c = Tree(Int).leaf
 def f(o : Option(Hash(Int, Int))?)
 end
 f(nil)"##;
     let expected = [
-        (
-            "7:26",
-            "not supported yet: type `Tree(T)`: `enum Tree` contains itself",
-        ),
-        ("10:5", "not supported yet: `T` is `Hash(Int, Int)` here"),
-        ("12:11", "not supported yet: type `Option(Hash(Int, Int))?`"),
+        ("6:5", "not supported yet: `T` is `Hash(Int, Int)` here"),
+        ("7:11", "not supported yet: type `Option(Hash(Int, Int))?`"),
     ];
     check_errors("generic_enum_types", source, &expected);
     // The type inside has no end.
