@@ -297,7 +297,7 @@ impl Context {
     }
 
     /// The ancestor `base` of the class together with its types.
-    fn ancestor(&self, class: ClassId, base: ClassId) -> Option<ClassId> {
+    pub fn ancestor(&self, class: ClassId, base: ClassId) -> Option<ClassId> {
         let next = |id: &ClassId| self.classes.get(*id)?.kin;
         std::iter::successors(Some(class), next).find(|id| self.types.base(*id) == base)
     }

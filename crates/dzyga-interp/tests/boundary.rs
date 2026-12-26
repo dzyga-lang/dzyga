@@ -2173,6 +2173,31 @@ fn key_of_a_dynamic_actor() {
     );
 }
 
+// A more precise result of an heir
+
+#[test]
+fn dynamic_heir_with_a_wrong_result() {
+    let lib = "class Animal\n  def copy : Animal\n    Animal.new\n  end\nend\nclass Dog < Animal\n  \
+               def copy : Dog\n    Dog.new\n  end\nend\n";
+    let puppy = "# dynamic\nclass Puppy < Dog\n  def copy : Dog\n    Animal.new\n  end\nend";
+    let main = "pet : Animal = Puppy.new\nputs pet.copy\ndog : Dog = Puppy.new\nputs dog.copy";
+    let main = format!("{lib}{main}");
+    check_panic(
+        puppy,
+        &main,
+        "Animal()\n",
+        "dog.copy",
+        &["expected Dog, got Animal"],
+    );
+}
+
+#[test]
+fn dynamic_is_less_precise_in_a_dynamic_file_too() {
+    let lib = "# dynamic\nclass Next < Home\n  def load : Dynamic\n    1\n  end\nend";
+    let main = "class Home\n  def load : Int\n    1\n  end\nend";
+    check_error(lib, main, "Dynamic", &["`Int` or more precise"]);
+}
+
 // `struct OrderId(Int)`
 
 #[test]

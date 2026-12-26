@@ -83,20 +83,29 @@ impl Context {
 
     /// The same if these names from `class Box(T)` and `forall T` are visible.
     pub fn written_with(&self, scope: ScopeId, ty: &Type, visible: &[ParamId]) -> Ty {
-        let known = self.written_as(scope, ty, visible);
+        self.written_named(scope, ty, visible, false)
+    }
+
+    /// The same, but `Dynamic` in a dynamic file stays `Dynamic`.
+    pub fn written_exactly(&self, scope: ScopeId, ty: &Type, visible: &[ParamId]) -> Ty {
+        self.written_named(scope, ty, visible, true)
+    }
+
+    fn written_named(&self, scope: ScopeId, ty: &Type, visible: &[ParamId], is_exact: bool) -> Ty {
+        let known = self.written_as(scope, ty, visible, is_exact);
         if let Some(name) = &ty.named {
             self.types.call(known, name);
         }
         known
     }
 
-    fn written_as(&self, scope: ScopeId, ty: &Type, visible: &[ParamId]) -> Ty {
+    fn written_as(&self, scope: ScopeId, ty: &Type, visible: &[ParamId], is_exact: bool) -> Ty {
         if let Some(known) = types::written(ty) {
             // Inside a dynamic file nothing is checked anyway.
-            let is_unknown = known == Ty::Dynamic && self.is_dynamic(ty.span);
+            let is_unknown = !is_exact && known == Ty::Dynamic && self.is_dynamic(ty.span);
             return if is_unknown { told() } else { known };
         }
-        let inner = |ty: &Type| self.written_with(scope, ty, visible);
+        let inner = |ty: &Type| self.written_named(scope, ty, visible, is_exact);
         let (path, args) = match &ty.kind {
             TypeKind::Nil => unreachable!("the language has `nil` by itself"),
             TypeKind::Optional(ty) => {

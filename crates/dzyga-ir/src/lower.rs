@@ -885,6 +885,10 @@ struct Context {
     mixins: HashMap<ClassId, Rc<Class>>,
     /// Mixins whose errors have already been reported.
     wrong_mixins: HashSet<ClassId>,
+    /// Set while classes are being described.
+    family: classes::Family,
+    /// From the copy of a mixin whose code is being lowered.
+    wide_supers: Vec<classes::WideSuper>,
     /// Copies of mixins in the lines of ancestors whose code is not lowered yet.
     copies: Vec<ClassId>,
     /// Starts of the program files. Empty if there is only one.
@@ -3124,7 +3128,11 @@ impl<'a> Builder<'a> {
             ExprKind::Tuple(parts) => return self.new_tuple(parts, hint, span),
             ExprKind::Index { target, args } => match self.shared_table(target) {
                 Some(id) => return self.read_table(id, target, args, span),
-                None => self.index(target, args),
+                None => {
+                    let read = self.index(target, args);
+                    let value = self.emit(read, span);
+                    return self.operator_as_text_sees("[]", target, value);
+                }
             },
             ExprKind::Range {
                 start,
@@ -3291,7 +3299,11 @@ impl<'a> Builder<'a> {
             },
             ExprKind::Index { target, args } => match self.shared_table(target) {
                 Some(id) => return self.read_table(id, target, args, span),
-                None => self.index(target, args),
+                None => {
+                    let read = InstrKind::Place(Box::new(self.index(target, args)));
+                    let value = self.emit(read, span);
+                    return self.operator_as_text_sees("[]", target, value);
+                }
             },
             ExprKind::Call {
                 receiver: Some(receiver),
@@ -3424,6 +3436,7 @@ impl<'a> Builder<'a> {
             }
         };
         let literal = self.literal(right);
+        let receiver = left;
         let (left, hint) = if op == BinaryOp::Push {
             let place = self.place(left);
             self.check_table_copy(left, place, span);
@@ -3453,7 +3466,12 @@ impl<'a> Builder<'a> {
             right,
             literal,
         };
-        self.emit(binary, span)
+        let value = self.emit(binary, span);
+        match op {
+            BinaryOp::Push => self.operator_as_text_sees("<<", receiver, value),
+            // Before other operators `self` is a value with the type of the mixin.
+            _ => value,
+        }
     }
 
     /// The place for a value put into this array in a dynamic file. Only for integers in the code, and only if
@@ -3779,7 +3797,8 @@ impl<'a> Builder<'a> {
     /// arguments, or a typo.
     fn bare_name(&mut self, name: &str, span: Span) -> VarId {
         if let Some(field) = self.own_field(name) {
-            return self.read_field(&field, span);
+            let value = self.read_field(&field, span);
+            return self.as_text_sees(name, value);
         }
         let is_own = self.own_method(name).is_some() || self.own_library(name);
         if is_own {
