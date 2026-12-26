@@ -1173,7 +1173,6 @@ fn constants_that_change_or_are_not_ready() {
 #[test]
 fn other_types_are_not_supported() {
     for (i, (before, ty)) in [
-        ("class User\nend\n", "User"),
         ("", "Array(Hash(Int, Int))"),
         ("", "(Int, Hash(Int, Int))"),
         ("", "Hash(Int, Int)"),

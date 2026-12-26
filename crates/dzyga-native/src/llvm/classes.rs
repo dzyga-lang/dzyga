@@ -73,9 +73,7 @@ impl Module<'_> {
         let mut created = program.created.iter();
         created.any(|id| {
             let mut fields = program.classes[*id].fields.iter();
-            fields.any(|field| {
-                field.lazy.is_some() && field.owner == key.0 && field.name == key.1
-            })
+            fields.any(|field| field.lazy.is_some() && field.owner == key.0 && field.name == key.1)
         })
     }
 
@@ -376,9 +374,8 @@ impl Module<'_> {
                 )
                 .unwrap();
                 let good = others.iter().filter(|other| knows(other));
-                let good = good.map(|other| {
-                    format!("i32 {}, label %call{id} ", self.number(*other))
-                });
+                let good =
+                    good.map(|other| format!("i32 {}, label %call{id} ", self.number(*other)));
                 let good: String = good.collect();
                 writeln!(
                     body,
@@ -425,7 +422,11 @@ impl Module<'_> {
         }
         let limit = MAX_CALLS - 1;
         // A bridge is not a call.
-        let inside = if self.program.functions[func].is_bridge { 1 } else { 2 };
+        let inside = if self.program.functions[func].is_bridge {
+            1
+        } else {
+            2
+        };
         let mut body = format!(
             "  %deep = icmp ugt i32 %calls, {limit}\n  br i1 %deep, label %bad, label %good\nbad:\n  \
              call void @dzyga_panic_deep(ptr %site)\n  unreachable\ngood:\n  \

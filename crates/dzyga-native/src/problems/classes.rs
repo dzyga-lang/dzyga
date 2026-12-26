@@ -23,7 +23,9 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
         | InstrKind::Seed { class: id, .. } => {
             Some(format!("an object of `{}`", classes[*id].name))
         }
-        InstrKind::SetField { class, .. } if classes[*class].is_struct() || is_object(*class) => None,
+        InstrKind::SetField { class, .. } if classes[*class].is_struct() || is_object(*class) => {
+            None
+        }
         InstrKind::SetName { object, .. } if matches!(around.ty(*object), Ty::Struct(_)) => None,
         InstrKind::SetField { .. } | InstrKind::SetName { .. } => Some("changing a field".into()),
         InstrKind::Method {

@@ -14,7 +14,7 @@ use dzyga_ir::{ClassId, FuncId, Program, Ty, VarId};
 use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::Span;
 
-use super::heap::bytes;
+use super::heap::{bytes, has_boxes};
 use super::{Code, Module, llvm};
 use crate::structs::{class, equalities, parts, texts, visit};
 
@@ -30,7 +30,7 @@ const MAX_SHARED: usize = 100;
 /// What is known about arrays and objects in values of one type.
 #[derive(Clone, Copy)]
 pub struct Traits {
-    /// Whether the value leads to an array or to an object, which can change later.
+    /// Whether the value leads to an array, to an object or to an `enum` that contains itself.
     pub is_shared: bool,
     /// Whether the text of the value needs an own `to_s`.
     pub calls_to_s: bool,
@@ -78,7 +78,13 @@ impl Module<'_> {
         *self.traits.entry(ty).or_insert_with(|| {
             let mut shared = Vec::new();
             visit(program, ty, |inner| {
-                if let Ty::Array(_) | Ty::Class(_) = inner {
+                let is_shared = match inner {
+                    Ty::Array(_) | Ty::Class(_) => true,
+                    // Nobody can change the data in the heap, but it can be as deep as you like.
+                    Ty::Enum(id) => has_boxes(program, id),
+                    _ => false,
+                };
+                if is_shared {
                     shared.push(inner);
                 }
                 true
@@ -90,7 +96,7 @@ impl Module<'_> {
                 calls_to_s: !texts(program, ty).is_empty(),
                 calls_equal: !equalities(program, ty).is_empty(),
                 is_cyclic: !shared.is_empty() && is_cyclic(program, ty),
-                // Without an array or an object a value cannot lead to itself.
+                // Without them a value cannot lead to itself.
                 has_cycles: shared.len() > MAX_SHARED || shared.iter().any(is_special),
             }
         })

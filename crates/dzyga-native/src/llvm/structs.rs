@@ -520,7 +520,13 @@ impl Code<'_, '_> {
 
     /// Checks `invariant` of an object. `blame` is the site for the message, the caller if there is
     /// none.
-    pub fn call_invariant(&mut self, func: FuncId, object: Given, blame: Option<String>, span: Span) {
+    pub fn call_invariant(
+        &mut self,
+        func: FuncId,
+        object: Given,
+        blame: Option<String>,
+        span: Span,
+    ) {
         self.blame = blame;
         self.call_ready(func, &[object], 1, None, span);
     }

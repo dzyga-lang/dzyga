@@ -13,12 +13,12 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-use dzyga_ir::{BinaryOp, FuncId, InstrKind, Program, Ty, VarId};
+use dzyga_ir::{BinaryOp, EnumId, FuncId, InstrKind, Program, Ty, VarId};
 
 use super::arrays::{DATA, SIZE, stored};
 use super::parts::in_memory;
 use super::{Code, Module, llvm};
-use crate::structs::{calls, equalities, inner, shown, visit, visit_value};
+use crate::structs::{calls, equalities, inner, is_boxed, shown, visit, visit_value};
 
 /// The line that goes away or becomes the end of the entry, see `Code::frame`.
 const LEAVE: &str = "  ; leave\n";
@@ -44,10 +44,20 @@ impl Spot {
 fn has_references(program: &Program, ty: Ty) -> bool {
     let mut found = false;
     visit_value(program, ty, |ty| {
-        found |= matches!(ty, Ty::Text | Ty::Array(_) | Ty::Class(_));
+        found |= match ty {
+            Ty::Text | Ty::Array(_) | Ty::Class(_) => true,
+            Ty::Enum(id) => has_boxes(program, id),
+            _ => false,
+        };
         !found
     });
     found
+}
+
+/// Whether some variant keeps its data in the heap.
+pub fn has_boxes(program: &Program, id: EnumId) -> bool {
+    let mut variants = 0..program.enums[id].variants.len();
+    variants.any(|variant| is_boxed(program, id, variant))
 }
 
 /// Whether comparing two such values can need copies in the heap: an own `==` that waits.
@@ -95,6 +105,7 @@ pub fn allocating(
                 matches!(ty(target), Ty::Array(_)) && ty(&args[0]) == Ty::Range
             }
             InstrKind::New(class) => !program.classes[*class].is_struct(),
+            InstrKind::Variant { of, variant, .. } => is_boxed(program, *of, *variant),
             InstrKind::Plain(_) => true,
             InstrKind::Array(_) => !own[id].contains(&instr.target),
             InstrKind::Join(_)
@@ -224,10 +235,38 @@ impl Module<'_> {
                 mark = format!("@markcopy_{kind}");
                 let inside = self.mark_part(ty, "%v", "%y");
                 // The value lies after the word of the GC.
-                let body =
-                    format!("  %v = getelementptr inbounds i8, ptr %x, i64 8\n{inside}");
+                let body = format!("  %v = getelementptr inbounds i8, ptr %x, i64 8\n{inside}");
                 self.mark_helper(&mark, &body);
             }
+            writeln!(
+                self.constants,
+                "{name} = private constant {{ ptr, ptr, ptr }} {{ ptr {mark}, ptr null, ptr null }}, \
+                 align 8"
+            )
+            .unwrap();
+        }
+        format!("ptr {name}")
+    }
+
+    /// The description of the data of a variant that lies in the heap.
+    pub fn box_shape(&mut self, id: EnumId, variant: usize) -> String {
+        let name = format!("@boxshape_{id}_{variant}");
+        if self.marked.insert(name.clone()) {
+            let mark = format!("@markbox_{id}_{variant}");
+            let mut body = String::new();
+            let types = &self.program.enums[id].variants[variant].types;
+            for (i, ty) in types.iter().enumerate() {
+                if self.has_references(*ty) {
+                    let part = i + 1;
+                    writeln!(
+                        body,
+                        "  %p{i} = getelementptr inbounds %b{id}_{variant}, ptr %x, i32 0, i32 {part}"
+                    )
+                    .unwrap();
+                    body += &self.mark_part(*ty, &format!("%p{i}"), &format!("%v{i}"));
+                }
+            }
+            self.mark_helper(&mark, &body);
             writeln!(
                 self.constants,
                 "{name} = private constant {{ ptr, ptr, ptr }} {{ ptr {mark}, ptr null, ptr null }}, \

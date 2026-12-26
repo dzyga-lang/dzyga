@@ -13,8 +13,8 @@ use crate::changes::{inner, open_walks};
 use crate::methods::{SORT_LIKE, build_methods, library_method, typed_methods};
 use crate::types::type_name;
 use crate::{
-    BlockId, BlockSource, ClassId, End, FuncId, Function, InstrKind, ItemPart, Known, Program, Ty, Types,
-    Use, VarId, Written, arrange,
+    BlockId, BlockSource, ClassId, End, FuncId, Function, InstrKind, ItemPart, Known, Program, Ty,
+    Types, Use, VarId, Written, arrange,
 };
 
 /// A call whose code goes right to its place.

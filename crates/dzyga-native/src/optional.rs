@@ -12,9 +12,7 @@ use dzyga_syntax::Error;
 
 use crate::arrays::{borrowed, on_stack};
 use crate::check::unsupported;
-use crate::structs::{
-    calls, has_self, inner, is_new, method, object_change, parts, visit_value,
-};
+use crate::structs::{calls, has_self, inner, is_new, method, object_change, parts, visit_value};
 
 /// What lies in each variable: `T?` also where the IR says `T`, if `nil` gets there.
 pub fn stored(program: &Program, function: &Function) -> Vec<Ty> {

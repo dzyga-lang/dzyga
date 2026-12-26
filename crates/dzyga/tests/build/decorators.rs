@@ -26,6 +26,6 @@ fn decorators() {
     check_errors(
         "memoized",
         "class A\n  @memoized\n  def f : Int\n    1\n  end\nend\nputs A.new.f",
-        &[("7:6", "not supported yet: an object of `A`")],
+        &[("2:3", "not supported yet: `@memoized`")],
     );
 }

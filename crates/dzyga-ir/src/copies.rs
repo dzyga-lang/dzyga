@@ -428,7 +428,9 @@ impl<'a> Copies<'a> {
         let program = self.program;
         let heirs = |copies: &Self, class: ClassId| -> Vec<ClassId> {
             let heirs = heirs_in(program, &copies.created, class);
-            heirs.filter(|id| new.is_none_or(|new| *id == new)).collect()
+            heirs
+                .filter(|id| new.is_none_or(|new| *id == new))
+                .collect()
         };
         match ask {
             Ask::Method {

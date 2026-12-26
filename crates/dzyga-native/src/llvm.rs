@@ -26,7 +26,8 @@ use std::rc::Rc;
 
 use dzyga_ir::changes::Place;
 use dzyga_ir::{
-    BinaryOp, BlockId, ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty, VarId,
+    BinaryOp, BlockId, ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty,
+    VarId,
 };
 use dzyga_syntax::{Error, Sources, Span};
 
@@ -102,6 +103,7 @@ declare void @dzyga_array_add(ptr, ptr, ptr, ptr)
 declare void @dzyga_array_numbers(ptr, ptr, i64, i64, i64, i1 zeroext)
 declare void @dzyga_check_spread(ptr, i64)
 declare void @dzyga_check_parts(ptr, i64, i64)
+declare ptr @dzyga_box(ptr, ptr, i64)
 declare ptr @dzyga_object(ptr, ptr, i64, i32, i32)
 declare void @dzyga_show_later(ptr, ptr, ptr, ptr, i64, ptr)
 declare void @dzyga_show_waiting(ptr, ptr, i32)
@@ -404,13 +406,7 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
 fn is_stored(ty: Ty) -> bool {
     matches!(
         ty,
-        Ty::Int
-            | Ty::Float
-            | Ty::Bool
-            | Ty::Symbol
-            | Ty::Text
-            | Ty::Array(_)
-            | Ty::Class(_)
+        Ty::Int | Ty::Float | Ty::Bool | Ty::Symbol | Ty::Text | Ty::Array(_) | Ty::Class(_)
     )
 }
 

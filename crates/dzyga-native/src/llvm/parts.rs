@@ -1,6 +1,8 @@
 //! Values that consist of parts: structs, tuples, variants, ranges and `T?`. In memory the parts
 //! lie one after another. An `enum` is the number of the variant and the data of all variants in a
-//! row, the data of the other variants is never read.
+//! row, the data of the other variants is never read. If a variant can contain the same `enum`, its
+//! data lies in the heap as `{ shape, data... }`, and here is only the address. Nobody can change it,
+//! so copies of the value share it.
 
 use std::fmt::Write;
 
@@ -10,10 +12,11 @@ use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::Span;
 
 use super::arrays::{DATA, SIZE, stored};
+use super::heap::bytes;
 use super::{Code, Module, llvm};
 use crate::check::is_compiled;
 use crate::optional::{data, part_number};
-use crate::structs::parts;
+use crate::structs::{is_boxed, parts};
 
 /// Whether a value of this type is always worked with through a pointer.
 pub fn in_memory(ty: Ty) -> bool {
@@ -21,6 +24,27 @@ pub fn in_memory(ty: Ty) -> bool {
         ty,
         Ty::Struct(_) | Ty::Optional(_) | Ty::Enum(_) | Ty::Tuple(_) | Ty::Range
     )
+}
+
+/// The address of the data of a variant among the types of the fields. It takes the same place as a
+/// string, and the GC works with it in the same way.
+const BOX: Ty = Ty::Text;
+
+/// Where the data of a variant is.
+enum Data {
+    /// Among the fields of the value, from this one.
+    Here(usize),
+    /// In the heap, the address is in this field.
+    Heap(usize),
+}
+
+/// The name of a field in a helper. Data in the heap has its own numbers from one, so its names have
+/// the variant too.
+fn field_name(whole: &str, i: usize) -> String {
+    match whole.strip_prefix("%b") {
+        Some(variant) => format!("b{variant}_{i}"),
+        None => i.to_string(),
+    }
 }
 
 /// Whether there is nothing to keep: `nil` in a tuple.
@@ -49,13 +73,10 @@ pub fn add_value(ty: Ty, value: &str) -> String {
 }
 
 /// The code of a helper that puts pointers to part `i` of both sides into `%a{i}` and `%b{i}`.
-fn both_parts(types: [Ty; 2], i: usize) -> String {
-    let sides = ["a", "b"].into_iter().zip(types);
-    let lines = sides.map(|(side, ty)| {
-        format!(
-            "  %{side}{i} = getelementptr inbounds {}, ptr %{side}, i32 0, i32 {i}\n",
-            llvm(ty)
-        )
+fn both_parts([a, b]: [&str; 2], [left, right]: [&str; 2], i: usize, name: &str) -> String {
+    let sides = [("a", a, left), ("b", b, right)].into_iter();
+    let lines = sides.map(|(side, ty, from)| {
+        format!("  %{side}{name} = getelementptr inbounds {ty}, ptr {from}, i32 0, i32 {i}\n")
     });
     lines.collect()
 }
@@ -67,16 +88,34 @@ impl Module<'_> {
             // The value and whether it is there.
             Ty::Optional(id) => vec![self.program.types.item(id), Ty::Bool],
             // The first one is the number of the variant.
-            Ty::Enum(_) => [vec![Ty::Int], parts(self.program, ty)].concat(),
+            Ty::Enum(id) => {
+                let mut fields = vec![Ty::Int];
+                for (n, variant) in self.program.enums[id].variants.iter().enumerate() {
+                    match is_boxed(self.program, id, n) {
+                        true => fields.push(BOX),
+                        false => fields.extend(&variant.types),
+                    }
+                }
+                fields
+            }
             Ty::Range => vec![Ty::Int; 3],
             ty => parts(self.program, ty),
         }
     }
 
-    /// Where the data of this variant begins among the fields.
-    fn data_start(&self, id: EnumId, variant: usize) -> usize {
-        let before = &self.program.enums[id].variants[..variant];
-        1 + before.iter().map(|known| known.types.len()).sum::<usize>()
+    fn data_of(&self, id: EnumId, variant: usize) -> Data {
+        let before = self.program.enums[id].variants[..variant].iter();
+        let sizes = before
+            .enumerate()
+            .map(|(n, known)| match is_boxed(self.program, id, n) {
+                true => 1,
+                false => known.types.len(),
+            });
+        let start = 1 + sizes.sum::<usize>();
+        match is_boxed(self.program, id, variant) {
+            true => Data::Heap(start),
+            false => Data::Here(start),
+        }
     }
 
     /// Writes the description of this type and of everything in it, if they are not there yet.
@@ -100,7 +139,28 @@ impl Module<'_> {
             let texts = texts.collect::<Vec<_>>().join(", ");
             writeln!(self.layouts, "{} = type {{ {texts} }}", llvm(ty)).unwrap();
             queue.extend(fields);
+            if let Ty::Enum(id) = ty {
+                queue.extend(self.use_boxes(id));
+            }
         }
+    }
+
+    /// Writes descriptions of the data in the heap and gives the types in it.
+    fn use_boxes(&mut self, id: EnumId) -> Vec<Ty> {
+        let mut found = Vec::new();
+        for (n, variant) in self.program.enums[id].variants.iter().enumerate() {
+            if !is_boxed(self.program, id, n) {
+                continue;
+            }
+            let mut parts = vec!["i64".to_string()];
+            parts.extend(variant.types.iter().map(|ty| match ty {
+                ty if is_empty(*ty) => "{}".into(),
+                ty => llvm(*ty).into(),
+            }));
+            writeln!(self.layouts, "%b{id}_{n} = type {{ {} }}", parts.join(", ")).unwrap();
+            found.extend(&variant.types);
+        }
+        found
     }
 
     // Symbols
@@ -168,7 +228,7 @@ impl Module<'_> {
                 let fields = self.fields(ty).into_iter().enumerate();
                 let fields = fields.map(|(i, field)| (i, String::new(), field)).collect();
                 let start = self.go_inside(true) + &self.check_shown("tuples", "");
-                start + &self.show_fields(ty, "(", fields)
+                start + &self.show_fields([&llvm(ty), "%x"], "(", fields)
             }
             _ => "  %r = load %range, ptr %x\n  %s = extractvalue %range %r, 0\n  \
                   %e = extractvalue %range %r, 1\n  %k = extractvalue %range %r, 2\n  \
@@ -210,8 +270,13 @@ impl Module<'_> {
     }
 
     /// `open`, these fields separated by commas, and `)`. Each one is its number, the text before
-    /// it and its type.
-    fn show_fields(&mut self, whole: Ty, open: &str, fields: Vec<(usize, String, Ty)>) -> String {
+    /// it and its type. `whole` is where they lie: the type in LLVM and the pointer.
+    fn show_fields(
+        &mut self,
+        [whole, pointer]: [&str; 2],
+        open: &str,
+        fields: Vec<(usize, String, Ty)>,
+    ) -> String {
         let mut body = String::new();
         let mut before = open.to_string();
         for (i, name, ty) in fields {
@@ -221,13 +286,13 @@ impl Module<'_> {
                 writeln!(body, "  call void @dzyga_text({text})").unwrap();
             }
             before = ", ".into();
+            let field = field_name(whole, i);
             writeln!(
                 body,
-                "  %p{i} = getelementptr inbounds {}, ptr %x, i32 0, i32 {i}",
-                llvm(whole)
+                "  %p{field} = getelementptr inbounds {whole}, ptr {pointer}, i32 0, i32 {i}"
             )
             .unwrap();
-            body += &self.show_part(ty, &format!("%p{i}"), &format!("%v{i}"));
+            body += &self.show_part(ty, &format!("%p{field}"), &format!("%v{field}"));
         }
         let end = if before == ", " {
             ")".into()
@@ -259,7 +324,7 @@ impl Module<'_> {
         let fields = visible.map(|(i, field)| (i, format!("{}: ", field.name), field.ty));
         let (fields, ty) = (fields.collect(), Ty::Struct(id));
         if !self.deep {
-            return self.show_fields(ty, &format!("{}(", class.name), fields);
+            return self.show_fields([&llvm(ty), "%x"], &format!("{}(", class.name), fields);
         }
         let name = self.text(&class.name);
         let mut body = if self.looks_around(id) {
@@ -272,7 +337,7 @@ impl Module<'_> {
             format!("{}  call void @dzyga_text({name})\n", self.go_inside(true))
         };
         body += &self.check_shown("structs", "");
-        body + &self.show_fields(ty, "(", fields)
+        body + &self.show_fields([&llvm(ty), "%x"], "(", fields)
     }
 
     /// Adds the `T?` at this pointer to the line as in `#{}`: `nil` is an empty text. Goes to the
@@ -327,12 +392,38 @@ impl Module<'_> {
                 continue;
             }
             body += &self.check_shown("variants", &n.to_string());
-            let start = self.data_start(id, n);
+            let (whole, pointer, start) = self.data_at(id, n, "x", &mut body);
             let data = variant.data.iter().zip(&variant.types).enumerate();
             let data = data.map(|(i, (name, ty))| (start + i, format!("{name}: "), *ty));
-            body += &self.show_fields(Ty::Enum(id), &format!("{}(", variant.name), data.collect());
+            let open = format!("{}(", variant.name);
+            body += &self.show_fields([&whole, &pointer], &open, data.collect());
         }
         body
+    }
+
+    /// Where the data of the variant lies if the value is at `%{side}`: the type in LLVM, the pointer
+    /// and the number of the first field.
+    fn data_at(
+        &self,
+        id: EnumId,
+        variant: usize,
+        side: &str,
+        body: &mut String,
+    ) -> (String, String, usize) {
+        let whole = llvm(Ty::Enum(id));
+        match self.data_of(id, variant) {
+            Data::Here(start) => (whole.into(), format!("%{side}"), start),
+            Data::Heap(field) => {
+                let name = format!("%{side}box{variant}");
+                writeln!(
+                    body,
+                    "  {name}p = getelementptr inbounds {whole}, ptr %{side}, i32 0, i32 {field}\n  \
+                     {name} = load ptr, ptr {name}p"
+                )
+                .unwrap();
+                (format!("%b{id}_{variant}"), name, 1)
+            }
+        }
     }
 
     /// Goes to the block of the variant with this number: `variant0` and so on.
@@ -380,7 +471,7 @@ impl Module<'_> {
                     Ty::Tuple(_) => self.check_compared("tuples", ""),
                     _ => String::new(),
                 };
-                body += &self.equal_fields([a, b], &fields);
+                body += &self.equal_fields([&llvm(a), &llvm(b)], ["%a", "%b"], &fields);
                 match fields.is_empty() {
                     true => body,
                     false => body + "differ:\n  ret i1 false\n",
@@ -459,14 +550,21 @@ impl Module<'_> {
     }
 
     /// Compares fields left to right and goes to `differ` at the first difference.
-    fn equal_fields(&mut self, whole: [Ty; 2], fields: &[(usize, (Ty, Ty))]) -> String {
+    fn equal_fields(
+        &mut self,
+        whole: [&str; 2],
+        pointers: [&str; 2],
+        fields: &[(usize, (Ty, Ty))],
+    ) -> String {
         let mut body = String::new();
         for (i, (a, b)) in fields {
-            body += &both_parts(whole, *i);
-            let same = self.equal_part([*a, *b], &i.to_string(), &mut body);
+            let name = field_name(whole[0], *i);
+            body += &both_parts(whole, pointers, *i, &name);
+            let same = self.equal_part([*a, *b], &name, &mut body);
             writeln!(
                 body,
-                "  %same{i} = {same}\n  br i1 %same{i}, label %next{i}, label %differ\nnext{i}:"
+                "  %same{name} = {same}\n  br i1 %same{name}, label %next{name}, label %differ\n\
+                 next{name}:"
             )
             .unwrap();
         }
@@ -556,10 +654,11 @@ impl Module<'_> {
         for (n, variant) in program.enums[id].variants.iter().enumerate() {
             writeln!(body, "variant{n}:").unwrap();
             body += &self.check_compared("variants", &n.to_string());
-            let start = self.data_start(id, n);
+            let (whole, a, start) = self.data_at(id, n, "a", &mut body);
+            let (_, b, _) = self.data_at(id, n, "b", &mut body);
             let data = variant.types.iter().enumerate();
             let data: Vec<_> = data.map(|(i, ty)| (start + i, (*ty, *ty))).collect();
-            body += &self.equal_fields([Ty::Enum(id); 2], &data);
+            body += &self.equal_fields([&whole; 2], [&a, &b], &data);
         }
         body + "differ:\n  ret i1 false\n"
     }
@@ -649,11 +748,13 @@ impl Code<'_, '_> {
         let program = self.module.program;
         match kind {
             InstrKind::Tuple(parts) => self.write_parts(target, 0, parts),
-            InstrKind::Variant { of, variant, data } => {
-                let start = self.module.data_start(*of, *variant);
-                self.line(&format!("store i64 {variant}, ptr %v{target}"));
-                self.write_parts(target, start, data);
-            }
+            InstrKind::Variant { of, variant, data } => match self.module.data_of(*of, *variant) {
+                Data::Here(start) => {
+                    self.line(&format!("store i64 {variant}, ptr %v{target}"));
+                    self.write_parts(target, start, data);
+                }
+                Data::Heap(field) => self.new_box(target, (*of, *variant), field, data),
+            },
             InstrKind::Part {
                 value,
                 index,
@@ -672,13 +773,54 @@ impl Code<'_, '_> {
                 };
                 let variant = program.enums[id].variant(name);
                 let variant = variant.expect("the branch has checked the name");
-                let part = self.module.data_start(id, variant) + index;
-                let ty = data(program, ty, name, *index);
-                let ty = ty.expect("the branch has checked the number of data");
-                self.read_part(target, *value, part, ty);
+                let found = data(program, ty, name, *index);
+                let found = found.expect("the branch has checked the number of data");
+                match self.module.data_of(id, variant) {
+                    Data::Here(start) => self.read_part(target, *value, start + index, found),
+                    Data::Heap(field) => {
+                        let pointer = self.pointer(*value);
+                        let place = self.part_of(ty, &pointer, field);
+                        let data = self.value(&format!("load ptr, ptr {place}"));
+                        let place = self.box_part((id, variant), &data, *index);
+                        self.read(target, found, &place);
+                    }
+                }
             }
             _ => unreachable!("only tuples and variants get here"),
         }
+    }
+
+    /// A variant whose data lies in the heap. Nobody has the value yet, so the GC can see it half
+    /// ready: there are zeros where nothing is written.
+    fn new_box(
+        &mut self,
+        target: VarId,
+        (id, variant): (EnumId, usize),
+        field: usize,
+        values: &[VarId],
+    ) {
+        self.flush();
+        let whole = self.module.bare(self.stored[target]);
+        let (heap, shape) = (self.heap(), self.module.box_shape(id, variant));
+        let size = bytes(&format!("%b{id}_{variant}"));
+        let data = self.value(&format!("call ptr @dzyga_box({heap}{shape}, i64 {size})"));
+        let types = &self.module.program.enums[id].variants[variant].types;
+        for (i, (value, ty)) in values.iter().zip(types).enumerate() {
+            let place = self.box_part((id, variant), &data, i);
+            self.write_value(*value, *ty, &place);
+        }
+        let own = format!("%v{target}");
+        self.line(&format!("store i64 {variant}, ptr {own}"));
+        let place = self.part_of(whole, &own, field);
+        self.line(&format!("store ptr {data}, ptr {place}"));
+        self.is_written(target);
+    }
+
+    fn box_part(&mut self, (id, variant): (EnumId, usize), data: &str, index: usize) -> String {
+        self.value(&format!(
+            "getelementptr inbounds %b{id}_{variant}, ptr {data}, i32 0, i32 {}",
+            index + 1
+        ))
     }
 
     fn write_parts(&mut self, target: VarId, start: usize, values: &[VarId]) {

@@ -264,7 +264,7 @@ fn instr(ids: &mut dyn Ids, kind: &mut InstrKind) {
         | InstrKind::Broken(_)
         | InstrKind::Accept
         | InstrKind::Inline(_)
-            | InstrKind::Object(_)
+        | InstrKind::Object(_)
         | InstrKind::Old(_)
         | InstrKind::Quote { .. }
         | InstrKind::Exit(_)

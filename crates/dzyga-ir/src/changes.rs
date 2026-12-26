@@ -310,7 +310,9 @@ fn go_over(
             }
             ty => parts(program, ty),
         };
-        let inside = inside.into_iter().map(|part| program.types.without_nil(part));
+        let inside = inside
+            .into_iter()
+            .map(|part| program.types.without_nil(part));
         for part in inside.flat_map(exact) {
             // `enum Tree(T)` with data of type `Tree(Array(T))` has no end.
             let has_end = seen.len() < MAX_SEEN || program.types.args(part).is_none();

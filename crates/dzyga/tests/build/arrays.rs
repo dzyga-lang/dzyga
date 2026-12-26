@@ -158,7 +158,6 @@ fn second_owner_of_an_array() {
 #[test]
 fn array_methods_that_are_not_supported() {
     for (code, place) in [
-        ("puts a.last", "a.last"),
         ("x = a.partition { |n| n > 1 }", "a.partition { |n| n > 1 }"),
         ("puts a.hash", "a.hash"),
         ("for (x, y) in a\nend", "(x, y)"),
@@ -183,11 +182,6 @@ fn array_methods_that_are_not_supported() {
 
 #[test]
 fn elements_that_are_not_supported() {
-    array_error(
-        "class Car\nend\ncars = [Car.new]",
-        "Car.new",
-        &["not supported yet", "`Car`"],
-    );
     array_error(
         "struct Name\n  ages : Array(Hash(Int, Int))\nend\nx : Array(Name) = []",
         "Array(Hash(Int, Int))",

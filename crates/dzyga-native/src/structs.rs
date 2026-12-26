@@ -1,12 +1,12 @@
 //! Sizes of structs and of other values that consist of parts.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub use dzyga_ir::changes::{
     Origins, calls, changing, class, equalities, has_self, inner, method, parts, shown, texts,
     visit, visit_value,
 };
-use dzyga_ir::{Function, InstrKind, Program, Ty, VarId};
+use dzyga_ir::{EnumId, Function, InstrKind, Program, Ty, VarId};
 
 /// How much place a value takes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,17 +43,16 @@ fn has_parts(ty: Ty) -> bool {
 }
 
 /// The size of this value and of everything in it, `sizes` remembers them. The nesting can be as
-/// deep as the file is long, so there is no recursion. `holds_itself` must be false for the type.
+/// deep as the file is long, so there is no recursion.
 pub fn size_of(program: &Program, ty: Ty, sizes: &mut Sizes) -> Size {
     let types = &program.types;
     let mut path = vec![types.without_nil(ty)];
     while let Some(ty) = path.last().copied() {
-        let inner = if has_parts(ty) && !sizes.contains_key(&ty) {
-            parts(program, ty)
-        } else {
+        if !has_parts(ty) || sizes.contains_key(&ty) {
             path.pop();
             continue;
-        };
+        }
+        let (inner, boxes) = inline_parts(program, ty);
         let before = path.len();
         let next = inner.iter().map(|part| types.without_nil(*part));
         path.extend(next.filter(|part| has_parts(*part) && !sizes.contains_key(part)));
@@ -62,7 +61,7 @@ pub fn size_of(program: &Program, ty: Ty, sizes: &mut Sizes) -> Size {
         }
         path.pop();
         // The number of the variant.
-        let mut size = Size::numbers(u64::from(matches!(ty, Ty::Enum(_))));
+        let mut size = Size::numbers(boxes + u64::from(matches!(ty, Ty::Enum(_))));
         for part in inner {
             let part = known_size(program, part, sizes);
             size.add(part);
@@ -72,6 +71,34 @@ pub fn size_of(program: &Program, ty: Ty, sizes: &mut Sizes) -> Size {
         sizes.insert(ty, size);
     }
     known_size(program, ty, sizes)
+}
+
+/// What lies right in the value, and how many variants keep their data in the heap.
+fn inline_parts(program: &Program, ty: Ty) -> (Vec<Ty>, u64) {
+    let Ty::Enum(id) = ty else {
+        return (parts(program, ty), 0);
+    };
+    let (mut inner, mut boxes) = (Vec::new(), 0);
+    for (n, variant) in program.enums[id].variants.iter().enumerate() {
+        match is_boxed(program, id, n) {
+            true => boxes += 1,
+            false => inner.extend(&variant.types),
+        }
+    }
+    (inner, boxes)
+}
+
+/// Whether the data of this variant lies in the heap: another value of the same `enum` can lie
+/// right in it, so there would be no end to the size.
+pub fn is_boxed(program: &Program, id: EnumId, variant: usize) -> bool {
+    let mut found = false;
+    for ty in &program.enums[id].variants[variant].types {
+        visit_value(program, *ty, |inner| {
+            found |= inner == Ty::Enum(id);
+            !found
+        });
+    }
+    found
 }
 
 fn known_size(program: &Program, ty: Ty, sizes: &Sizes) -> Size {
@@ -125,21 +152,4 @@ pub fn is_endless(program: &Program, ty: Ty) -> bool {
         true
     });
     count + 1 >= dzyga_ir::changes::MAX_SEEN
-}
-
-/// Whether a value of type `ty` can lie inside a value of type `part`, so that there is no end to
-/// it.
-pub fn holds_itself(program: &Program, ty: Ty, part: Ty) -> bool {
-    let types = &program.types;
-    let mut found = false;
-    let mut seen = HashSet::new();
-    visit_value(program, part, |inner| {
-        found |= inner == ty;
-        if types.args(inner).is_some() {
-            seen.insert(inner);
-        }
-        !found
-    });
-    // It grows without an end: `node(next : Tree(Pair(T)))`.
-    found || seen.len() + 1 >= dzyga_ir::changes::MAX_SEEN
 }

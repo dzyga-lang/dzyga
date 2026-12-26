@@ -79,6 +79,11 @@ pub struct Lowered {
     pub errors: Vec<Error>,
 }
 
+/// Whether the first parameter is the hidden one of an own `new`.
+fn has_seed(function: &Function) -> bool {
+    function.params > 0 && function.vars[0].ty == Ty::Dynamic
+}
+
 /// `reached` are all functions that the program can get to.
 pub fn lower_objects(
     program: Program,
@@ -207,8 +212,13 @@ impl<'a> Objects<'a> {
             has_self,
             out: Vec::new(),
         };
+        if code.seed.is_none() && id < program.functions.len() && has_seed(&program.functions[id]) {
+            code.vars[0].ty = Ty::Bool;
+        }
         if let Some((_, fields)) = &code.seed {
-            let ty = code.objects.seed_type(code.seed.as_ref().expect("it is here"));
+            let ty = code
+                .objects
+                .seed_type(code.seed.as_ref().expect("it is here"));
             debug_assert!(ty == Ty::Bool || !fields.is_empty());
             code.vars[0].ty = ty;
         }
@@ -303,7 +313,9 @@ impl<'a> Objects<'a> {
     ) -> (Vec<(Ty, Option<Borrow>)>, Ty) {
         let program = self.program;
         let own = std::iter::once(class).chain(heirs.iter().copied());
-        let mut all = own.clone().filter_map(|id| program.classes[id].method(name));
+        let mut all = own
+            .clone()
+            .filter_map(|id| program.classes[id].method(name));
         let is_field = program.classes[class].field(name.trim_end_matches('='));
         // An heir can have an own setter or getter for a field.
         let method = program.classes[class].method(name);
@@ -649,14 +661,24 @@ impl Rewrite<'_, '_> {
                     && self.is_method(class, name) =>
             {
                 let written = Written::default();
-                self.method(target, class, name.clone(), vec![*object], &written, true, span);
+                self.method(
+                    target,
+                    class,
+                    name.clone(),
+                    vec![*object],
+                    &written,
+                    true,
+                    span,
+                );
             }
             InstrKind::SetName {
                 object,
                 name,
                 value,
                 ..
-            } if let Some(class) = self.class(*object) => {
+            } if let Some(class) = self.class(*object)
+                && self.is_method(class, &format!("{name}=")) =>
+            {
                 let args = vec![*object, *value];
                 let written = Written::default();
                 let target = self.vars.len();
@@ -705,7 +727,9 @@ impl Rewrite<'_, '_> {
                 target: object,
                 args,
                 written,
-            } if let Some(class) = self.class(*object) => {
+            } if let Some(class) = self.class(*object)
+                && self.is_method(class, "[]") =>
+            {
                 let args = [&[*object], &args[..]].concat();
                 self.method(target, class, "[]".into(), args, written, false, span);
             }
@@ -713,7 +737,9 @@ impl Rewrite<'_, '_> {
                 target: object,
                 args,
                 written,
-            } if let Some(class) = self.class(*object) => {
+            } if let Some(class) = self.class(*object)
+                && self.is_method(class, "[]=") =>
+            {
                 let args = [&[*object], &args[..]].concat();
                 self.method(target, class, "[]=".into(), args, written, false, span);
             }
@@ -769,18 +795,39 @@ impl Rewrite<'_, '_> {
                 let class = self.class(*object).expect("it is an object");
                 self.call(target, Key::Direct(class, *func), args.clone(), span);
             }
+            InstrKind::Call {
+                func,
+                args,
+                block: None,
+            } if self.is_default_of_new(*func) => {
+                let (func, mut args) = (*func, args.clone());
+                args[0] = self.emit(InstrKind::Bool(false), Ty::Bool, span);
+                let block = None;
+                self.push(target, InstrKind::Call { func, args, block }, span);
+            }
             _ if is_place => self.push(target, InstrKind::Place(Box::new(kind)), span),
             _ => self.push(target, kind, span),
         }
     }
 
-    /// Whether it is not the built-in `to_s` or `hash`.
+    /// Whether it counts a default value for an own `new`. It gets the hidden parameter too, but does
+    /// not look at it.
+    fn is_default_of_new(&self, func: FuncId) -> bool {
+        let program = self.objects.program;
+        !Program::is_builtin(func)
+            && self.objects.reached.contains(&func)
+            && has_seed(&program.functions[func])
+    }
+
+    /// Whether it is not the built-in `to_s` or `hash`, and not a name that the class does not have:
+    /// there is an error of types about it.
     fn is_method(&self, class: ClassId, name: &str) -> bool {
         let class = &self.objects.program.classes[class];
+        let is_field = class.field(name.trim_end_matches('=')).is_some();
         match name {
             "hash" => false,
-            "to_s" => class.method(name).is_none() && class.field(name).is_some(),
-            _ => true,
+            "to_s" => class.method(name).is_none() && is_field,
+            _ => is_field || class.method(name).is_some(),
         }
     }
 
@@ -789,11 +836,13 @@ impl Rewrite<'_, '_> {
         if Program::is_builtin(func) || !self.objects.reached.contains(&func) {
             return false;
         }
-        program.functions[func].instrs().any(|instr| match &instr.kind {
-            InstrKind::Build { .. } => true,
-            InstrKind::Seed { from, .. } => from.is_some(),
-            _ => false,
-        })
+        program.functions[func]
+            .instrs()
+            .any(|instr| match &instr.kind {
+                InstrKind::Build { .. } => true,
+                InstrKind::Seed { from, .. } => from.is_some(),
+                _ => false,
+            })
     }
 
     /// Whether something is checked around this call of a method. A method has already opened its

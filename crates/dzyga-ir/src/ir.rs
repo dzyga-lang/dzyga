@@ -2292,7 +2292,10 @@ pub enum InstrKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ObjectOp {
     /// Whether it was made of this very class.
-    Exactly { object: VarId, class: ClassId },
+    Exactly {
+        object: VarId,
+        class: ClassId,
+    },
     /// Its method starts: until the end `invariant` is not checked. Gives `false` if another method
     /// has already done this.
     Open(VarId),

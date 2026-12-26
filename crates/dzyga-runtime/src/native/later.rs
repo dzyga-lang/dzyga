@@ -150,7 +150,9 @@ pub unsafe extern "C" fn dzyga_show_waiting(heap: *mut Heap, site: &Site, calls:
             let (call, object) = (waiting.call, waiting.objects[0]);
             let around = std::mem::take(&mut waiting.around);
             around.iter().for_each(|one| Instance::wait(*one, true));
-            (&mut (*heap).later.running)[list].calls[n].around.clone_from(&around);
+            (&mut (*heap).later.running)[list].calls[n]
+                .around
+                .clone_from(&around);
             let Call::Show(show, _) = call else {
                 unreachable!("a text has only `to_s`");
             };

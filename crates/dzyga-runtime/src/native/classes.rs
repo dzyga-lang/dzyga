@@ -1,4 +1,4 @@
-//! Objects of a compiled program.
+//! Objects of a compiled program, and data of variants that lies in the heap.
 
 use std::ffi::c_void;
 
@@ -57,6 +57,25 @@ pub unsafe extern "C" fn dzyga_object(
     }
 }
 
+/// A place for the data of a variant, there are zeros in it.
+///
+/// # Safety
+/// See `dzyga_object`.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_box(
+    heap: *mut Heap,
+    shape: &'static Shape,
+    size: usize,
+) -> *mut Object {
+    // SAFETY: the caller promises this. The place is new and big enough.
+    unsafe {
+        let object = open(heap).take(size, shape);
+        let start = size_of::<Object>();
+        object.cast::<u8>().add(start).write_bytes(0, size - start);
+        object
+    }
+}
+
 /// A field has no value. `names` are the names of the classes, and the message is `before`, the
 /// name of the class of this object and `after`.
 ///
@@ -102,12 +121,15 @@ pub unsafe extern "C" fn dzyga_panic_invariant(
     };
     let (class, contract) = (text(class, class_len), text(contract, contract_len));
     // SAFETY: the caller promises this.
-    let (class, contract, method) =
-        unsafe { (class.get(), contract.get(), site.method.get()) };
+    let (class, contract, method) = unsafe { (class.get(), contract.get(), site.method.get()) };
     let name = Some(ErrorKind::Invariant.name());
     if site.before.start.is_null() {
         let reason = format!("contract of `{class}` is broken after `{method}`: {contract}");
         stop(own, name, &reason);
     }
-    stop(site, name, &format!("contract of `{class}` is broken: {contract}"));
+    stop(
+        site,
+        name,
+        &format!("contract of `{class}` is broken: {contract}"),
+    );
 }

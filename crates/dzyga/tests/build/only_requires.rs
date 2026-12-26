@@ -29,6 +29,21 @@ fn broken_ensures_does_not_stop_the_program() {
 }
 
 #[test]
+fn broken_invariant_does_not_stop_the_program() {
+    let source = "class Account\n  writable balance : Int = 0\n  invariant balance >= 0\n  \
+                  def take(n : Int)\n    balance -= n\n  end\nend\n\
+                  a = Account.new\na.take(5)\nputs a\na.balance = -7\n\
+                  puts a, Account.new(balance: -1)";
+    let folder = save("only_invariant", source);
+    let expected = "Account(balance: -5)\nAccount(balance: -7)\nAccount(balance: -1)\n";
+    assert_eq!(only_requires(&folder), done(expected));
+    broken_without_it(
+        &folder,
+        "contract of `Account` is broken after `Account.take`: `invariant balance >= 0`",
+    );
+}
+
+#[test]
 fn broken_requires_stops_the_program() {
     let source = "def add(n : Int) : Int\n  requires n > 0\n  ensures result > n\n  puts \"add\"\n  n\n\
                   end\nputs \"start\"\nputs add(0)";

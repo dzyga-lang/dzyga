@@ -59,7 +59,9 @@ pub fn check(copied: &Copied, type_errors: &[Error]) -> Result<Vec<FuncId>, Vec<
                     // `check_values` tells about a struct or a class with a mixin. A built-in type gets it
                     // from an `extend`.
                     let first = program.functions[func].vars.first();
-                    if !first.is_some_and(|object| matches!(object.ty, Ty::Struct(_) | Ty::Class(_))) {
+                    if !first
+                        .is_some_and(|object| matches!(object.ty, Ty::Struct(_) | Ty::Class(_)))
+                    {
                         errors.push(self::unsupported(instr.span, "a method of a mixin"));
                     }
                 } else if found.insert(func) {
@@ -425,9 +427,7 @@ fn check_data(program: &Program, id: EnumId, errors: &mut Vec<Error>) {
         for (ty, (text, span)) in variant.types.iter().zip(&variant.written) {
             let what = if !is_field(&program.types, *ty) || *ty == Ty::Nil {
                 format!("type `{text}`")
-            } else if structs::holds_itself(program, Ty::Enum(id), *ty)
-                || structs::is_endless(program, *ty)
-            {
+            } else if structs::is_endless(program, *ty) {
                 format!("type `{text}`: `enum {}` contains itself", about.name)
             } else {
                 continue;
