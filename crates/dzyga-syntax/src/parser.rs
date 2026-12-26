@@ -28,6 +28,11 @@ mod singles;
 mod supervisors;
 mod tables;
 pub mod timers;
+mod type_names;
+mod wrappers;
+
+use wrappers::Inside;
+pub use wrappers::{VALUE, indent, is_one_line};
 
 pub use config::not_literal;
 pub use macros::{CallPlace, Known, MacroArg, MacroCall, Macros};
@@ -83,7 +88,7 @@ const ONLY_CAPITAL: &str = "only a name with a capital letter can come after `::
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
                                 parameter. Pass the array itself";
 
-const INTERNAL: &str = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum`, \
+const INTERNAL: &str = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum`, `type`, \
                         `actor` and `def`, directly in a file, a module or a type and never with `private`, \
                         and before `macro` and `decorator` directly in a file or a module";
 const ACTOR_NAME: &str = "the name of an actor starts with a capital letter: `actor Account`";
@@ -771,6 +776,7 @@ impl Parser<'_> {
                 | ExprKind::Factory(_)
                 | ExprKind::Config(_)
                 | ExprKind::Table(_)
+                | ExprKind::TypeName(_)
                 | ExprKind::Supervisor(_)
         );
         if self.in_stop {
@@ -908,12 +914,16 @@ impl Parser<'_> {
         ) || self.is_error(self.pos)
             || self.is_actor(self.pos)
             || self.single(self.pos).is_some()
+            || self.is_type_name(self.pos)
     }
 
     /// `class`, `struct`, `enum`, `module`, `mixin`, `actor` or `error`.
     fn type_declaration(&mut self) -> Parsed<Expr> {
         if let Some(single) = self.single(self.pos) {
             return self.single_actor(single);
+        }
+        if self.is_type_name(self.pos) {
+            return self.type_name();
         }
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Class)) => self.class(ClassKind::Class),
@@ -1818,7 +1828,7 @@ impl Parser<'_> {
             start,
             ExprKind::Assign {
                 target,
-                ty,
+                ty: ty.map(Box::new),
                 op,
                 value,
             },
@@ -1849,6 +1859,7 @@ impl Parser<'_> {
                             | Keyword::Mixin
                     )
                 ) || self.is_actor(self.pos + 1)
+                    || self.is_type_name(self.pos + 1)
                     || self.at_rust(self.pos + 1)
                     || self.single(self.pos + 1).is_some()
                     || (*kind == TokenKind::Keyword(Keyword::Macro)
@@ -3114,7 +3125,7 @@ impl Parser<'_> {
             Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
                 self.span(),
-                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared`, `macro`, `decorator` and modules",
+                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `type`, `config`, `shared`, `macro`, `decorator` and modules",
             ),
         }
     }
@@ -3219,6 +3230,7 @@ impl Parser<'_> {
             idle_stop: None,
             name: ty.path.join("::"),
             name_span: ty.span,
+            is_wrapper: false,
             params: params.collect(),
             parent: None,
             parent_args: Vec::new(),
@@ -3674,9 +3686,6 @@ impl Parser<'_> {
         };
         self.pos += 1;
         self.no_path(self.text(word), &name)?;
-        if kind == ClassKind::Struct && self.at_op(Op::Less) {
-            return fail(self.span(), "`struct` has no inheritance");
-        }
         if kind == ClassKind::Error && self.at_op(Op::LParen) {
             let message = "`error` cannot have parameters, write the fields inside on a new line";
             return fail(self.span(), message);
@@ -3698,19 +3707,49 @@ impl Parser<'_> {
                 return self.unsupported("types in parentheses after the name of an actor");
             }
         }
-        let params = self.type_params(&name)?;
+        let mut is_one_line = false;
+        let mut wrapped = None;
+        let mut unsure = None;
+        let params = if kind == ClassKind::Struct {
+            is_one_line = self.is_one_line(self.pos - 2);
+            match self.struct_params(&name, !is_one_line)? {
+                Inside::Params(params) => params,
+                Inside::Value(ty) => {
+                    wrapped = Some(ty);
+                    Vec::new()
+                }
+                Inside::Unsure(param) => {
+                    unsure = Some(param.clone());
+                    vec![param]
+                }
+            }
+        } else {
+            self.type_params(&name)?
+        };
+        if kind == ClassKind::Struct && self.at_op(Op::Less) {
+            return fail(self.span(), "`struct` has no inheritance");
+        }
         let (parent, parent_args) = if self.eat_op(Op::Less) {
             let (parent, args) = self.parent(kind)?;
             (Some(parent), args)
         } else {
             (None, Vec::new())
         };
-        self.newline_after_header()?;
-        self.skip_newlines();
+        if !is_one_line {
+            self.newline_after_header()?;
+            self.skip_newlines();
+        }
 
         let last = parent.as_ref().and_then(|parent| parent.path.last());
         let outer_parent = std::mem::replace(&mut self.parent, last.cloned());
-        let fields = self.find_fields();
+        let mut fields = if is_one_line {
+            Vec::new()
+        } else {
+            self.find_fields()
+        };
+        if wrapped.is_some() || unsure.is_some() && fields.is_empty() {
+            fields.push(wrappers::VALUE.into());
+        }
         let outer_fields = self.class_fields.replace(fields);
         let outer_actor = std::mem::replace(&mut self.in_actor, kind == ClassKind::Actor);
         let outer_level = std::mem::replace(&mut self.level, self.depth + 1);
@@ -3730,6 +3769,7 @@ impl Parser<'_> {
             idle_stop: None,
             name,
             name_span,
+            is_wrapper: false,
             params,
             parent,
             parent_args,
@@ -3741,12 +3781,29 @@ impl Parser<'_> {
             items: Vec::new(),
             privates: Vec::new(),
         };
-        while self.peek().is_some() && !self.at_keyword(Keyword::End) {
-            self.member(&mut class)?;
-            self.end_of_line()?;
-            self.skip_newlines();
+        if let Some(ty) = wrapped {
+            self.wrap(&mut class, ty);
         }
-        self.close(word)?;
+        if !is_one_line {
+            while self.peek().is_some() && !self.at_keyword(Keyword::End) {
+                self.member(&mut class)?;
+                self.end_of_line()?;
+                self.skip_newlines();
+            }
+            self.close(word)?;
+        }
+        if let Some(param) = unsure
+            && !Self::is_generic(&class, &param)
+        {
+            class.params.clear();
+            self.wrap(&mut class, wrappers::named(&param));
+        }
+        if !class.is_wrapper
+            && kind == ClassKind::Struct
+            && let Some(invariant) = class.invariants.first()
+        {
+            return fail(invariant.span, contracts::NO_INVARIANT_IN_STRUCT);
+        }
         self.locals = outer;
         self.gone = outer_gone;
         self.in_actor = outer_actor;
@@ -4277,9 +4334,24 @@ impl Parser<'_> {
         self.skip_newlines();
         while !self.eat_op(Op::RParen) {
             let name_span = self.span();
-            if !self.at_label() {
-                let message = format!("fields need names: `{name}(x: ...)`");
-                return fail(name_span, message);
+            let is_named = |field: &FieldPattern| field.is_named;
+            if !self.at_label() || !fields.iter().all(is_named) {
+                if !fields.is_empty() {
+                    let message = format!(
+                        "fields need names: `{name}(x: ...)`. Only a struct of one value takes a \
+                         pattern without a name, and only one: `{name}(n)`"
+                    );
+                    return fail(name_span, message);
+                }
+                let pattern = self.pattern(names)?;
+                fields.push(FieldPattern {
+                    name: VALUE.into(),
+                    name_span: pattern.span,
+                    is_named: false,
+                    pattern,
+                });
+                self.comma_or(Op::RParen)?;
+                continue;
             }
             let field = self.name("a field name is needed")?;
             if fields.iter().any(|known| known.name == field) {
@@ -4306,6 +4378,7 @@ impl Parser<'_> {
             fields.push(FieldPattern {
                 name: field,
                 name_span,
+                is_named: true,
                 pattern,
             });
             self.comma_or(Op::RParen)?;
@@ -4461,13 +4534,13 @@ impl Parser<'_> {
     /// not.
     fn opens_body(&self, at: usize, word: Keyword) -> bool {
         match word {
+            Keyword::Struct => !self.is_one_line(at),
             // `abstract def` and `rust def` have no body.
             Keyword::Def => {
                 let before = at.checked_sub(1).map(|before| &self.tokens[before].kind);
                 !matches!(before, Some(TokenKind::Name(word)) if is_without_body(word))
             }
             Keyword::Class
-            | Keyword::Struct
             | Keyword::Enum
             | Keyword::Module
             | Keyword::Mixin
@@ -4847,6 +4920,9 @@ impl Parser<'_> {
         match self.peek() {
             Some(TokenKind::Name(_)) => {
                 self.needs_parens()?;
+                if class.is_wrapper && (self.next_is(Op::Colon) || self.next_is(Op::Assign)) {
+                    return self.no_more_fields(class);
+                }
                 let mut field = self.field(mark, lazy, class.kind)?;
                 if class.kind == ClassKind::Mixin && !lazy {
                     self.setting(&mut field)?;
@@ -4890,15 +4966,15 @@ impl Parser<'_> {
         }
         let message = match kind {
             ClassKind::Class => {
-                "directly in a class there can only be fields, `def`, `include`, constants, classes, structs, actors, `enum` and `error`"
+                "directly in a class there can only be fields, `def`, `include`, constants, classes, structs, actors, `enum`, `error` and `type`"
             }
             ClassKind::Struct => {
-                "directly in a struct there can only be fields, `def`, `include`, constants, classes, structs, actors, `enum` and `error`"
+                "directly in a struct there can only be fields, `def`, `include`, constants, classes, structs, actors, `enum`, `error` and `type`"
             }
             ClassKind::Error => "`error` can only have fields, for example `id : Int`",
             ClassKind::Mixin => IN_MIXIN,
             ClassKind::Actor => {
-                "directly in an actor there can only be fields, `def`, constants, classes, structs, actors, `enum` and `error`"
+                "directly in an actor there can only be fields, `def`, constants, classes, structs, actors, `enum`, `error` and `type`"
             }
         };
         fail(self.span(), message)
@@ -5279,6 +5355,7 @@ impl Parser<'_> {
         Type {
             kind,
             span: self.span_from(start),
+            named: None,
         }
     }
 
@@ -7241,7 +7318,8 @@ impl Parser<'_> {
         {
             return self.name_with_question(self.pos - 1);
         }
-        fail(self.span(), format!("unexpected {}", self.found()))
+        let hint = self.lost_body().unwrap_or_default();
+        fail(self.span(), format!("unexpected {}{hint}", self.found()))
     }
 
     fn expected<T>(&self, what: &str) -> Parsed<T> {
@@ -7565,6 +7643,7 @@ fn stub_types(title: String, params: &[Param], place: Span) -> StubTypes {
             args,
         },
         span: place,
+        named: None,
     };
     let expr = |kind: ExprKind| Expr { kind, span: place };
     let class = |name: String, fields: Vec<Field>, methods: Vec<Method>| Class {
@@ -7574,6 +7653,7 @@ fn stub_types(title: String, params: &[Param], place: Span) -> StubTypes {
         idle_stop: None,
         name,
         name_span: place,
+        is_wrapper: false,
         params: Vec::new(),
         parent: None,
         parent_args: Vec::new(),

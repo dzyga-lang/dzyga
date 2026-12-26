@@ -136,6 +136,7 @@ impl Parser<'_> {
             idle_stop: None,
             name,
             name_span: ty.span,
+            is_wrapper: false,
             params: Vec::new(),
             parent: None,
             parent_args: Vec::new(),

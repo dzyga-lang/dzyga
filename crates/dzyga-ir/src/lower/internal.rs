@@ -83,6 +83,7 @@ impl Context {
             Named::Class(id) => self.scopes[self.classes[id].scope].outer,
             Named::Enum(id) => Some(self.enums[id].scope),
             Named::Module(scope) => self.scopes[scope].outer,
+            Named::TypeName(id) => Some(self.type_names[id].scope),
             Named::Const(_) | Named::Table(_) | Named::Root => None,
         }
     }
@@ -118,6 +119,7 @@ impl Context {
             Named::Module(scope) => &self.scopes[scope].name,
             Named::Const(id) | Named::Table(id) => &self.constants[id].name,
             Named::Root => "Root",
+            Named::TypeName(id) => &self.type_names[id].name,
         }
     }
 
@@ -227,6 +229,22 @@ impl Context {
                 }
                 Item::Const(scope, id, ty, value) if self.is_public_body(*scope) => {
                     self.check_public_const(*scope, *id, *ty, value);
+                }
+                Item::TypeName(id, one) => {
+                    let info = self.type_names[*id].clone();
+                    if !self.is_public_body(info.scope) || self.is_hidden(Named::TypeName(*id)) {
+                        continue;
+                    }
+                    let what = format!("type `{}`", info.name);
+                    let advice = "write `internal` before `type` too";
+                    self.check_public(
+                        info.scope,
+                        &one.ty,
+                        Public {
+                            what: &what,
+                            advice,
+                        },
+                    );
                 }
                 Item::Table(scope, id, table) if self.is_public_body(*scope) => {
                     let what = format!("shared table `{}`", self.constants[*id].name);

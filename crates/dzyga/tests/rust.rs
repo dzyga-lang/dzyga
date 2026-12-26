@@ -777,3 +777,31 @@ fn patch() {
     let (out, errors, code) = done(&["run", "a.dzg"]);
     assert_eq!((&*out, code), ("3\n", Some(0)), "{errors}");
 }
+
+/// The struct itself does not go there, but its value does.
+#[test]
+fn struct_of_one_value() {
+    let code = "struct OrderId(Int)\nputs OrderId.new(Calc.add(OrderId.new(5).value))\n";
+    check("one_value", code, "6\n");
+    let code = "struct OrderId(Int)\nmodule Own\n  rust def add(id : OrderId) : Int\nend\n";
+    let folder = own("one_value_type", code, "pub fn add(a: i64) -> i64 { a }\n");
+    check_refused(
+        &folder,
+        &["run", "a.dzg"],
+        "a.dzg:3:21: ",
+        &["`OrderId` cannot be passed to Rust"],
+    );
+}
+
+#[test]
+fn second_name_of_a_type() {
+    let code = "type Num = Int\nmodule Own\n  type Nums = Array(Num)\n  \
+                rust def add(a : Num) : Num\n  rust def all(a : Nums) : Nums\nend\n\
+                puts Own.add(1), Own.all([2])\n";
+    let lib =
+        "pub fn add(a: i64) -> i64 { a + 1 }\npub fn all(a: &[i64]) -> Vec<i64> { a.to_vec() }\n";
+    let folder = own("type_names", code, lib);
+    let out = command(&folder, &["run", "a.dzg"]).output().unwrap();
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "2\n[2]\n", "{errors}");
+}

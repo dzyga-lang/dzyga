@@ -276,6 +276,7 @@ impl Declared {
                     &config.class.name
                 }
                 ExprKind::Table(table) => &table.name,
+                ExprKind::TypeName(one) => &one.name,
                 ExprKind::Assign { target, .. } => match &target.kind {
                     ExprKind::Const(name) => name,
                     _ => continue,

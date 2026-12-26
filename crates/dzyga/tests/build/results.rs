@@ -389,3 +389,48 @@ puts Pair(Dog).new(item: Dog.new, other: Dog.new).first.bark"##;
         "4\n1\n2\nfalse\nwoof\n"
     );
 }
+
+#[test]
+fn second_names_and_a_struct_of_one_value() {
+    let source = r##"type Rows = Array(Int)
+struct Id(Int)
+class Animal
+end
+class Dog < Animal
+end
+type Pet = Animal?
+type Pup = Dog
+type Two(T) = (T, Int?)
+class Home
+  def rows : Rows?
+    nil
+  end
+  def pet : Pet
+    nil
+  end
+  def id : Id?
+    nil
+  end
+  def two : Two(Animal)
+    (Animal.new, nil)
+  end
+end
+class Next < Home
+  def rows : Array(Int)
+    [1]
+  end
+  def pet : Pup
+    Dog.new
+  end
+  def id : Id
+    Id.new(5)
+  end
+  def two : Two(Dog)
+    (Dog.new, 4)
+  end
+end
+home : Home = Next.new
+puts home.rows, home.pet, home.id, home.id == nil, home.two, Next.new.id.value"##;
+    let output = "[1]\nDog()\n5\nfalse\n(Dog(), 4)\n5\n";
+    assert_eq!(same_with_gc("result_names", source), output);
+}

@@ -43,6 +43,7 @@ mod supervisors;
 mod tables;
 mod timers;
 mod type_args;
+mod type_names;
 mod typing;
 #[cfg(debug_assertions)]
 mod unknown;
@@ -55,6 +56,7 @@ use std::rc::Rc;
 use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
     Matcher, Param, SharedTable, Slot, StrPiece, Supervisor, Test, TestSetup, Type, TypeKind,
+    TypeName,
 };
 use dzyga_syntax::names::macro_advice;
 use dzyga_syntax::{
@@ -100,6 +102,7 @@ use raises::{Note, Raises, Thrown};
 use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
 pub use tables::UPDATE;
 use tables::{no_assignment, not_a_value};
+use type_names::{TypeNameId, TypeNameInfo};
 use typing::{ConstCode, Late, LetCode};
 use unpack::{is_group, slot_text, slot_texts};
 
@@ -166,6 +169,16 @@ pub fn lower_files(trees: &[Tree], main: usize, sources: &Sources) -> Lowered {
 /// checked in all of them, and the constants of each are computed like those of the other files.
 pub fn lower_project_tests(trees: &[Tree], sources: &Sources) -> Lowered {
     lower_trees(trees, None, Some((sources, None)), true)
+}
+
+/// The same, and if the file number `file` has commands, it is checked like the one being run. A
+/// file without them is not a program, so other files can have commands.
+pub fn lower_project_check(trees: &[Tree], file: usize, sources: &Sources) -> Lowered {
+    if trees[file].body.iter().all(is_declaration) {
+        return lower_project_tests(trees, sources);
+    }
+    let name = &sources.file(trees[file].start).name;
+    lower_trees(trees, Some(file), Some((sources, Some(&**name))), true)
 }
 
 /// The same as `lower_project_tests`, or as `lower_file_tests` if `is_project` is not set, together
@@ -284,7 +297,7 @@ fn with_library(
     let merged = extensions::merge(files).unwrap_or_default();
     let bodies: Vec<&[Expr]> = merged.files.iter().map(Vec::as_slice).collect();
     let files = if bodies.is_empty() { files } else { &bodies };
-    loop {
+    let new = || {
         let mut cx = new();
         cx.outside_text.clone_from(&merged.outside);
         cx.originals.clone_from(&patched.originals);
@@ -297,6 +310,15 @@ fn with_library(
             cx.note_expanded(sources);
         }
         cx.note_shared(&shared);
+        cx
+    };
+    let named = type_names::unfold(new, files).unwrap_or_default();
+    let bodies: Vec<&[Expr]> = named.files.iter().map(Vec::as_slice).collect();
+    let files = if bodies.is_empty() { files } else { &bodies };
+    loop {
+        let mut cx = new();
+        cx.wrong_names.clone_from(&named.wrong);
+        cx.errors.extend(named.errors.iter().cloned());
         let program = lower_in(&mut cx, files, &texts, main, project, only_constants);
         let wanted = cx.wanted.take();
         if wanted.is_empty() {
@@ -460,6 +482,7 @@ fn lower_items(
             Item::Test(func, test, _) => lower_test(cx, func, test, None, functions),
             Item::Setup(setup) => lower_setup(cx, setup, functions),
             Item::Group(id, group) => lower_group(cx, id, group, functions),
+            Item::TypeName(id, one) => cx.check_full_type(id, one),
             Item::OwnClass(_) | Item::Table(..) | Item::Supervisor(..) => {}
         }
     }
@@ -519,7 +542,7 @@ fn lower_constant(
 /// The written type and the value of the constant whose assignment stands in this place.
 fn assignment(body: &[Expr], place: Span) -> Option<(Option<&Type>, &Expr)> {
     body.iter().find_map(|expr| match &expr.kind {
-        ExprKind::Assign { ty, value, .. } if expr.span == place => Some((ty.as_ref(), &**value)),
+        ExprKind::Assign { ty, value, .. } if expr.span == place => Some((ty.as_deref(), &**value)),
         ExprKind::Module(module) => assignment(&module.body, place),
         ExprKind::Class(class) => assignment(&class.items, place),
         _ => None,
@@ -547,6 +570,26 @@ enum Item<'a> {
     Table(ScopeId, ConstId, &'a SharedTable),
     /// Whether it is in the file being run.
     Supervisor(&'a Supervisor, bool),
+    /// `type Rows = Array(Int)`: it has no code.
+    TypeName(TypeNameId, &'a TypeName),
+}
+
+impl<'a> Item<'a> {
+    /// The text of the class, if this is one.
+    fn class_text(&self) -> Option<&'a Class> {
+        match self {
+            Self::Class(_, class) | Self::OwnClass(class) => Some(class),
+            Self::Group(_, group) => Some(&group.class),
+            Self::Def(..)
+            | Self::Enum(..)
+            | Self::Const(..)
+            | Self::Table(..)
+            | Self::Supervisor(..)
+            | Self::Test(..)
+            | Self::Setup(_)
+            | Self::TypeName(..) => None,
+        }
+    }
 }
 
 /// Where the code is written.
@@ -810,6 +853,11 @@ struct Context {
     outside_enums: Rc<Enums>,
     enums: Table<Rc<EnumInfo>>,
     constants: Vec<Constant>,
+    type_names: Vec<Rc<TypeNameInfo>>,
+    /// Places of second names whose full types are wrong.
+    wrong_names: HashSet<usize>,
+    /// The second name whose full type is being checked.
+    naming: Option<Rc<str>>,
     /// `supervisor Root`, if it is declared.
     root: Option<supervisors::Declared>,
     configs: Vec<config::ConfigInfo>,
@@ -1002,6 +1050,20 @@ impl Context {
         main: Option<usize>,
         mut next_id: FuncId,
     ) -> Vec<Item<'a>> {
+        let mut items = self.collect_names(files, library, main, &mut next_id);
+        self.collect_test_classes(&mut items, &mut next_id);
+        self.finish_collect(&items, next_id);
+        items
+    }
+
+    /// Only who declared what.
+    fn collect_names<'a>(
+        &mut self,
+        files: &[&'a [Expr]],
+        library: &[TextId],
+        main: Option<usize>,
+        next_id: &mut FuncId,
+    ) -> Vec<Item<'a>> {
         self.scopes.push(Rc::new(Scope::new(None, None, "".into())));
         self.collect_spins();
         let args = self.array_of(Ty::Text);
@@ -1018,16 +1080,14 @@ impl Context {
             if !self.in_main {
                 let first = body.first();
                 let scope = first.map_or(Scope::FILE, |first| self.top_at(first.span));
-                self.collect_body(scope, body, &mut items, &mut next_id);
+                self.collect_body(scope, body, &mut items, next_id);
                 self.other_constants.append(&mut self.body_constants);
                 continue;
             }
-            self.collect_main(body, &mut items, &mut next_id);
+            self.collect_main(body, &mut items, next_id);
         }
         self.link_spins();
-        self.collect_library(library, &mut items, &mut next_id);
-        self.collect_test_classes(&mut items, &mut next_id);
-        self.finish_collect(&items, next_id);
+        self.collect_library(library, &mut items, next_id);
         items
     }
 
@@ -1310,6 +1370,7 @@ impl Context {
                 | Item::Supervisor(..)
                 | Item::Test(..)
                 | Item::OwnClass(_)
+                | Item::TypeName(..)
                 | Item::Setup(_) => {}
             }
         }
@@ -1848,6 +1909,7 @@ impl<'a> Builder<'a> {
 
     /// Code after `return`, `break`, `next` and `raise` is checked but does not get into the IR.
     fn emit_to(&mut self, target: VarId, kind: InstrKind, span: Span) {
+        let kind = self.ready_hash(kind);
         if self.f.blocks[self.f.current].end.is_none() {
             self.set_type(target, &kind, span);
             if self.is_sent(&kind) {
@@ -2100,6 +2162,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Factory(_)
             | ExprKind::Config(_)
             | ExprKind::Table(_)
+            | ExprKind::TypeName(_)
             | ExprKind::Group(_) => {}
             ExprKind::Supervisor(_) => self.start_root(),
             ExprKind::Class(_) | ExprKind::Module(_) => self.body_constants(expr, true),
@@ -2109,7 +2172,7 @@ impl<'a> Builder<'a> {
                 op,
                 value,
             } => {
-                self.assign(target, ty.as_ref(), *op, value, expr.span);
+                self.assign(target, ty.as_deref(), *op, value, expr.span);
             }
             ExprKind::Assert(condition) => self.assert(condition),
             ExprKind::Expect(expect) => self.command_result(expect),
@@ -2942,6 +3005,10 @@ impl<'a> Builder<'a> {
                 self.f.call_place = hint;
                 return self.bare_name(name, span);
             }
+            // The error stands where the second name is declared.
+            ExprKind::Const(_) | ExprKind::Path { .. } if self.is_wrong_name(expr) => {
+                return self.emit_typed(InstrKind::Nil, told(), span);
+            }
             ExprKind::Const(_) | ExprKind::Path { .. } => self.constant(expr),
             // The parser lets it only before a dot.
             ExprKind::Applied(_) => InstrKind::Nil,
@@ -3006,7 +3073,7 @@ impl<'a> Builder<'a> {
                 ty,
                 op,
                 value,
-            } => InstrKind::Copy(self.assign(target, ty.as_ref(), *op, value, span)),
+            } => InstrKind::Copy(self.assign(target, ty.as_deref(), *op, value, span)),
             ExprKind::Unpack { slots, value } => InstrKind::Copy(self.unpack(slots, value, span)),
             ExprKind::While { .. }
             | ExprKind::For { .. }
@@ -3034,6 +3101,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Factory(_)
             | ExprKind::Config(_)
             | ExprKind::Table(_)
+            | ExprKind::TypeName(_)
             | ExprKind::Supervisor(_)
             | ExprKind::Group(_) => {
                 self.statement(expr);
@@ -3134,6 +3202,7 @@ impl<'a> Builder<'a> {
             }
             Ok(Named::Table(id)) => not_a_value(&self.cx.constants[id].name),
             Ok(Named::Root) => supervisors::NOT_A_VALUE.into(),
+            Ok(Named::TypeName(id)) => self.cx.not_a_name(id),
             Err(Missing::Error(message)) => message,
             Err(Missing::Told | Missing::Parent(_)) => return InstrKind::Nil,
         };
@@ -3531,7 +3600,7 @@ impl<'a> Builder<'a> {
                 let call = (name, args, block);
                 return self.table_call(id, receiver, call, hint, span);
             }
-            Some(Named::Const(_) | Named::Root) | None => {}
+            Some(Named::Const(_) | Named::Root | Named::TypeName(_)) | None => {}
         }
         if let ExprKind::Local(block_name) = &receiver.kind
             && name.ends_with('!')
@@ -4339,6 +4408,7 @@ fn is_declaration(expr: &Expr) -> bool {
         | ExprKind::Factory(_)
         | ExprKind::Config(_)
         | ExprKind::Table(_)
+        | ExprKind::TypeName(_)
         | ExprKind::Supervisor(_)
         | ExprKind::Group(_) => true,
         ExprKind::Assign { target, .. } => matches!(target.kind, ExprKind::Const(_)),

@@ -982,3 +982,33 @@ fn no_description() {
         );
     }
 }
+
+#[test]
+fn second_names_of_types() {
+    let shop = "module Http\n  class Row\n    n : Int\n  end\n  type Rows = Array(Row)\n  \
+                internal type Raw = Array(Int)\n  def raw : Int\n    x : Raw = [6]\n    x[0]\n  \
+                end\nend\n";
+    let use_it = "rows : Http::Rows = [Http::Row.new(n: 5)]\nputs rows[0].n, Http.raw\n";
+    let main = ("app/main.dzg", use_it);
+    let folder = save(
+        "type_names",
+        &[USES_HTTP, SPINFILE, ("http/http.dzg", shop), main],
+    );
+    check(&folder, &["run", "app/main.dzg"], "5\n6\n");
+    fs::write(folder.join("app/main.dzg"), "x : Http::Raw = [1]\n").unwrap();
+    let words = ["`Http::Raw`", "`internal`", "`http`"];
+    check_error(
+        &folder,
+        &["check", "app/main.dzg"],
+        "app/main.dzg:1:5",
+        &words,
+    );
+    let closed = ["`Http::Parser`", "`internal`"];
+    check_module(
+        "type_names_open",
+        &[
+            ("  type All = Array(Parser)\n", Some(("Parser", &closed))),
+            ("  internal type All = Array(Parser)\n", None),
+        ],
+    );
+}

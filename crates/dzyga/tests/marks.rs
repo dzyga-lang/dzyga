@@ -1052,3 +1052,17 @@ fn build() {
     assert!(errors.contains("not supported yet"), "{errors}");
     assert!(!folder.join("program").exists());
 }
+
+/// `mark` works while the program runs, so the limit of macros is not for it.
+#[test]
+fn long_mark() {
+    let long = mark("loop { }\n    1");
+    let main = format!(
+        "{long}{}puts 1\n",
+        site("  @m\n  def a : Int\n    1\n  end\n")
+    );
+    let folder = save("long", &[("main.dzg", &main)]);
+    let done = |out: &str| (out.to_string(), String::new(), 0);
+    assert_eq!(run_with(&folder, &["check", "main.dzg"], ""), done(""));
+    assert_eq!(run_with(&folder, &["run", "main.dzg"], ""), done("1\n"));
+}

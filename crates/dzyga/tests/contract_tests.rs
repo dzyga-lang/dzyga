@@ -1071,3 +1071,15 @@ fn other_commands_check_nothing() {
         assert!(!format!("{stdout}{stderr}").contains("contract"));
     }
 }
+
+#[test]
+fn struct_of_one_value() {
+    let source = "struct Size(Int)\n  invariant value > 0\nend\n\
+                  def half(size : Size) : Int\n  ensures result > 0\n  size.value / 2\nend\n\
+                  def same(size : Size) : Int\n  ensures result > 0\n  size.value\nend\n";
+    // `invariant` allows only these: without it the call would be with 0.
+    let (code, report) = report("one_value", source);
+    assert_eq!(code, 1, "{report}");
+    assert_eq!(calls(&report), ["half(Size.new(1))"]);
+    assert_eq!(lines(&report), ["✗ contract half", "✓ contract same"]);
+}

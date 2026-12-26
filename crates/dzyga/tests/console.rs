@@ -1058,3 +1058,42 @@ Shop.max
     assert_eq!((&*errors, code), ("", 0));
     assert!(out.ends_with("1\n"), "{out}");
 }
+
+#[test]
+fn struct_of_one_value() {
+    check(
+        "struct OrderId(Int)\nid = OrderId.new(5)\nid\nputs id\n",
+        "=> OrderId(5)\n=> OrderId(5)\n5\n=> nil\n",
+    );
+    // One letter is a parameter, and fields come next.
+    check(
+        "struct Box(T)\n  item : T\nend\nBox(Int).new(item: 5)\n",
+        "=> Box(item: 5)\n",
+    );
+    check(
+        "struct Pair(A, B)\n  a : A\n  b : B\nend\nPair(Int, Int).new(a: 5, b: 6)\n",
+        "=> Pair(a: 5, b: 6)\n",
+    );
+    check_errors(
+        "struct Box(T)\n",
+        "",
+        &["(console 1):1:1: `struct Box(T)` needs fields"],
+    );
+}
+
+#[test]
+fn second_names_of_types() {
+    check(
+        "type Rows = Array(Int)\na : Rows = [1]\ntype Rows = Array(String)\n\
+         b : Rows = [\"a\"]\na\ntype Table = Rows\nJSON.parse(\"[\\\"b\\\"]\", Table)\n",
+        "=> [1]\n=> [\"a\"]\n=> [1]\n=> [\"b\"]\n",
+    );
+    check_errors(
+        "type Rows = Array(Rwo)\ntype Rows = Array(Int)\nx : Rows = 5\n",
+        "",
+        &[
+            "(console 1):1:19: there is no type `Rwo`",
+            "(console 3):1:12: expected `Rows`, that is `Array(Int)`, but this is `Int`",
+        ],
+    );
+}

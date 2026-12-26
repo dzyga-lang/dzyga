@@ -14,12 +14,15 @@ use std::path::Path;
 
 use dzyga_ir::{is_builtin, similar};
 use dzyga_macro::Expander;
-use dzyga_syntax::ast::{Class, Expr, ExprKind, Extend, Include};
+use dzyga_syntax::ast::{Class, Expr, ExprKind, Extend, Include, TypeKind};
 use dzyga_syntax::docs::{Comment, Declared, DeclaredKind, declarations};
 use dzyga_syntax::{Sources, Span, Tree};
 
 use crate::project::Project;
 use crate::wrong_output;
+
+/// How many second names of types can go one after another.
+const MAX_NAMES: usize = 100;
 
 /// Prints the description of `name` from the project with this root.
 pub fn doc(root: &Path, name: &str) -> Result<u8, ()> {
@@ -233,6 +236,10 @@ impl<'a> Docs<'a> {
         if entry.from_macro {
             return None;
         }
+        // The comment above belongs to the struct.
+        if matches!(entry.declared.kind, DeclaredKind::Field(field) if field.is_unnamed()) {
+            return None;
+        }
         let start = entry.declared.start;
         let (place, _) = self.sources.place(Span {
             start,
@@ -319,8 +326,34 @@ impl<'a> Docs<'a> {
 
     /// The full name of a type as the code inside `near` sees it.
     fn type_near(&self, name: &str, near: &str) -> Option<String> {
-        let is_type = |full: &String| self.named(full).any(Entry::is_type);
-        names_near(name, near).find(is_type)
+        names_near(name, near).find_map(|full| self.real_type(&full))
+    }
+
+    /// The same name if it is a type, and for a second name the type that it means.
+    fn real_type(&self, full: &str) -> Option<String> {
+        let mut name = full.to_string();
+        // Second names can go in a circle, that is an error of the program.
+        for _ in 0..MAX_NAMES {
+            if self.named(&name).any(Entry::is_type) {
+                return Some(name);
+            }
+            let (one, near) = self
+                .named(&name)
+                .find_map(|entry| match entry.declared.kind {
+                    DeclaredKind::TypeName(one) => Some((one, &entry.declared.outer)),
+                    _ => None,
+                })?;
+            let TypeKind::Named { path, .. } = &one.ty.kind else {
+                return None;
+            };
+            name = names_near(&path.join("::"), near).find(|full| {
+                let mut all = self.named(full);
+                all.any(|entry| {
+                    entry.is_type() || matches!(entry.declared.kind, DeclaredKind::TypeName(_))
+                })
+            })?;
+        }
+        None
     }
 
     /// The text for `dzyga doc`, or what is wrong with the name.

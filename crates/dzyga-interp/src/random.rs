@@ -95,6 +95,18 @@ pub struct Watch {
 }
 
 impl Watch {
+    pub fn new(left: usize) -> Self {
+        Self {
+            left,
+            broken: None,
+            refused: None,
+        }
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.left == 0
+    }
+
     /// Called at the end of a block of code. `false` if it is time to stop.
     pub fn step(&mut self) -> bool {
         self.spend(1);
@@ -662,11 +674,7 @@ impl Runner<'_> {
                 Program::MAIN => self.left,
                 _ => own.min(self.left),
             };
-            output.watch = Some(Watch {
-                left: limit,
-                broken: None,
-                refused: None,
-            });
+            output.watch = Some(Watch::new(limit));
             let args_now = std::mem::take(&mut args);
             let result = execute(
                 program,

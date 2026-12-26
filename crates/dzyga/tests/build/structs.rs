@@ -874,3 +874,38 @@ fn depth_of_struct_calls() {
         }
     });
 }
+
+/// The field is an ordinary one. The built-in `hash` is not compiled yet.
+#[test]
+fn field_with_the_name_hash() {
+    let page = "struct Page\n  hash : String\nend\n";
+    let own = format!("{page}puts Page.new(hash: \"x\").hash\n");
+    assert_eq!(same_done("field_hash", &own), "x\n");
+    let any = "def any(x : T) : Int forall T\n  x.hash\nend\nputs any(Page.new(hash: \"x\"))\n";
+    let text = "not supported yet: method `hash`";
+    check_errors("field_hash_any", &format!("{page}{any}"), &[("5:3", text)]);
+}
+
+/// Only `B` has the field, and `run` reads it through `A` too.
+#[test]
+fn field_with_the_name_to_s_of_an_heir() {
+    let classes = "class A\nend\nclass B < A\n  to_s : String = \"h\"\nend\nb = B.new\na : A = b\n";
+    let own = format!("{classes}puts b.to_s, a, \"#{{b}}\"\n");
+    let shown = "B(to_s: \"h\")";
+    assert_eq!(
+        same_done("field_to_s", &own),
+        format!("h\n{shown}\n{shown}\n")
+    );
+    let text = "not supported yet: `to_s` of class `A`: it is a field in class `B`";
+    let heir = format!("{classes}puts a.to_s\n");
+    check_errors("field_to_s_heir", &heir, &[("8:6", text)]);
+}
+
+/// The author's rule: the type of `a.hash` is `Int`, whatever the heir has.
+#[test]
+fn field_with_the_name_hash_of_an_heir() {
+    let source = "class A\nend\nclass B < A\n  hash : String = \"h\"\nend\na : A = B.new\n\
+                  n : Int = a.hash\nputs n + 1\n";
+    let text = "not supported yet: method `hash` of class `A`";
+    check_errors("field_hash_heir", source, &[("7:11", text)]);
+}

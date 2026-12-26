@@ -29,7 +29,7 @@ pub use ir::*;
 pub use lower::library::is_library;
 pub use lower::{
     Added, Console, Lowered, MacroProgram, Opened, Stopped, lower, lower_file_tests, lower_files,
-    lower_macros, lower_project_tests, lower_seeing, lower_tests,
+    lower_macros, lower_project_check, lower_project_tests, lower_seeing, lower_tests,
 };
 pub use lower::{UPDATE, is_builtin};
 pub use methods::{
@@ -42,6 +42,6 @@ pub use rust::{RustFunction, RustType, rust_functions};
 pub use shorten::shorten;
 pub use structs::{Misfit, Use, arrange, closed_hook, is_exact};
 pub use types::{
-    SEND, Unsupported, accepts, block_methods, builtin_methods, is_by_name, is_complete,
+    SEND, TO_JSON, Unsupported, accepts, block_methods, builtin_methods, is_by_name, is_complete,
     own_operator, same, type_name,
 };

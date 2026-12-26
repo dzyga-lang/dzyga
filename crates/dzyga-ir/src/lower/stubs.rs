@@ -201,6 +201,7 @@ impl Builder<'_> {
             Ok(Named::Table(_)) => {
                 format!("`{owner}` is a shared table, it has no functions to replace")
             }
+            Ok(Named::TypeName(id)) => self.cx.not_a_name(id),
             Ok(Named::Root) => {
                 format!("`{owner}` is a supervisor, it has no functions to replace")
             }

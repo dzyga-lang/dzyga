@@ -1972,3 +1972,72 @@ puts pet.copy
         assert_eq!(editor.definition(&path, part), [place], "{part}");
     }
 }
+
+#[test]
+fn struct_of_one_value() {
+    let text = "\
+struct OrderId(Int)
+struct Last(OrderId)
+def show(id : OrderId) : Int
+  id.value
+end
+last = Last.new(OrderId.new(5))
+puts show(last.value)
+case last
+in Last(OrderId(n)) then puts n
+end
+";
+    let pairs = [
+        ("(id : §OrderId", "1:7-14"),
+        ("Last(§OrderId)\ndef", "1:7-14"),
+        ("new(§OrderId.new", "1:7-14"),
+        ("in Last(§OrderId", "1:7-14"),
+        ("id.§value", "1:15-18"),
+        ("last.§value", "2:12-19"),
+        ("puts §n", "9:16-17"),
+    ];
+    check_places("lsp_one_value", text, &pairs);
+    let (mut editor, path) = one("lsp_one_value_hover", text);
+    assert_eq!(editor.code(&path, "(id : §OrderId"), "struct OrderId(Int)");
+    assert_eq!(editor.code(&path, "last.§value"), "Last.value : OrderId");
+}
+
+#[test]
+fn second_names_of_types() {
+    let text = "\
+type Rows = Hash(String, Int)
+module Shop
+  class User
+    name : String
+    def self.guest : User
+      User.new(name: \"guest\")
+    end
+  end
+  type Users = Array(User)
+end
+type Member = Shop::User
+def total(rows : Rows) : Int
+  rows.size
+end
+def all(users : Shop::Users) : Member
+  Member.guest
+end
+rows : Rows = {}
+puts total(rows), all([Member.new(name: \"a\")]).name
+";
+    let pairs = [
+        ("total(rows : §Rows", "1:5-9"),
+        ("Shop::§Users", "9:7-12"),
+        ("Array(§User)", "3:8-12"),
+        (") : §Member", "11:5-11"),
+        ("Member = Shop::§User", "3:8-12"),
+        ("[§Member.new", "11:5-11"),
+        ("Member.§guest", "5:13-18"),
+        (").§name", "4:4-8"),
+        ("rows : §Rows = {}", "1:5-9"),
+    ];
+    check_places("lsp_type_names", text, &pairs);
+    let (mut editor, path) = one("lsp_type_names_hover", text);
+    let shown = editor.code(&path, "total(rows : §Rows");
+    assert_eq!(shown, "type Rows = Hash(String, Int)");
+}

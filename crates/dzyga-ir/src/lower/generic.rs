@@ -123,9 +123,9 @@ impl Context {
         if name == KERNEL {
             return Some("`Kernel` is the built-in functions of the language".into());
         }
-        let path = [name.to_string()];
+        let path = [name];
         let taken =
-            BUILTIN_TYPES.contains(&name) || self.find_type(scope, &path).is_some_and(is_type);
+            BUILTIN_TYPES.contains(&name) || self.find_path(scope, &path).is_ok_and(is_type);
         taken.then(|| format!("there is already a type `{name}`"))
     }
 
@@ -209,6 +209,11 @@ impl Context {
     /// What is wrong with `count` types in the parentheses of a class or an `enum`.
     pub fn wrong_count(&self, name: &str, base: Ty, count: usize) -> Option<String> {
         let need = self.types.params_of(base).map_or(0, |params| params.len());
+        self.wrong_number(name, need, count)
+    }
+
+    /// The same if this many are needed.
+    pub fn wrong_number(&self, name: &str, need: usize, count: usize) -> Option<String> {
         match need {
             _ if need == count => None,
             0 => Some(format!("`{name}` has no types in parentheses")),
@@ -227,7 +232,11 @@ impl Context {
         match named {
             Named::Class(id) => Some(Ty::of_class(self.classes[id].kind, id)),
             Named::Enum(id) => Some(Ty::Enum(id)),
-            Named::Const(_) | Named::Module(_) | Named::Table(_) | Named::Root => None,
+            Named::Const(_)
+            | Named::Module(_)
+            | Named::Table(_)
+            | Named::Root
+            | Named::TypeName(_) => None,
         }
     }
 
@@ -438,7 +447,7 @@ impl Context {
 }
 
 fn is_type(named: Named) -> bool {
-    matches!(named, Named::Class(_) | Named::Enum(_))
+    matches!(named, Named::Class(_) | Named::Enum(_) | Named::TypeName(_))
 }
 
 /// `Pair(Int, String)`

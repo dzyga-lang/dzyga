@@ -604,6 +604,7 @@ impl Parser<'_> {
             | ExprKind::Factory(_)
             | ExprKind::Config(_)
             | ExprKind::Table(_)
+            | ExprKind::TypeName(_)
             | ExprKind::Supervisor(_)
             | ExprKind::Timer(_) => false,
             _ => true,
@@ -897,6 +898,7 @@ impl Parser<'_> {
             idle_stop: None,
             name: String::new(),
             name_span: nowhere,
+            is_wrapper: false,
             params: Vec::new(),
             parent: None,
             parent_args: Vec::new(),

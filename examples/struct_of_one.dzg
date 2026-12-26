@@ -1,0 +1,76 @@
+# Two numbers that nobody mixes up: `struct OrderId(Int)` is a type of its own with one value inside.
+struct OrderId(Int)
+struct UserId(Int)
+
+struct Email(String)
+  invariant value.include?("@")
+
+  def domain : String
+    value.split("@")[1]
+  end
+
+  # `Email.new` would not cut the spaces.
+  def self.parse(text : String) : Email
+    new(text.strip)
+  end
+end
+
+struct Money(Int)
+  include Comparable
+
+  def +(other : Money) : Money
+    Money.new(value + other.value)
+  end
+
+  def <=>(other : Money) : Int
+    value <=> other.value
+  end
+end
+
+struct Order
+  include Json
+
+  id : OrderId
+  user : UserId
+  email : Email?
+end
+
+def link(id : OrderId) : String
+  "/orders/#{id}"
+end
+
+def kind(id : OrderId) : String
+  case id
+    in OrderId(0) then "draft"
+    in OrderId(n) then "order number #{n}"
+  end
+end
+
+id = OrderId.new(5)
+# The text is only the number, but inside an array the type is visible.
+puts id, [id]
+# `link(5)` and `link(UserId.new(5))` are errors before the program starts.
+puts link(id)
+# There is no `id + 1`: with numbers of orders it means nothing.
+puts OrderId.new(id.value + 1)
+puts kind(id), kind(OrderId.new(0))
+
+puts id == OrderId.new(5)
+names = {id => "tea"}
+puts names[OrderId.new(5)] ?? "unknown"
+
+prices = [Money.new(300), Money.new(120)]
+puts prices.min, prices.sort, prices[0] + prices[1]
+
+email = Email.parse(" anya@example.com ")
+puts email.domain
+begin
+  Email.new("anya")
+rescue e : InvariantError
+  puts "not an email"
+end
+
+# In JSON it is just the value.
+order = Order.new(id: id, user: UserId.new(7), email: email)
+puts order.to_json
+puts JSON.parse("{\"id\":6,\"user\":7,\"email\":null}", Order)

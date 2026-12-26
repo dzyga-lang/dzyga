@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 
-use dzyga_syntax::ast::{BlockArg, Borrow, Def, Expr, ExprKind, Param, Type, TypeKind};
+use dzyga_syntax::ast::{BlockArg, Borrow, ClassKind, Def, Expr, ExprKind, Param, Type, TypeKind};
 use dzyga_syntax::{Error, Span, no_borrow};
 
 use super::classes::BUILTIN_TYPES;
@@ -83,12 +83,20 @@ impl Context {
 
     /// The same if these names from `class Box(T)` and `forall T` are visible.
     pub fn written_with(&self, scope: ScopeId, ty: &Type, visible: &[ParamId]) -> Ty {
-        self.written_as(scope, ty, visible, false)
+        self.written_named(scope, ty, visible, false)
     }
 
     /// The same, but `Dynamic` in a dynamic file stays `Dynamic`.
     pub fn written_exactly(&self, scope: ScopeId, ty: &Type, visible: &[ParamId]) -> Ty {
-        self.written_as(scope, ty, visible, true)
+        self.written_named(scope, ty, visible, true)
+    }
+
+    fn written_named(&self, scope: ScopeId, ty: &Type, visible: &[ParamId], is_exact: bool) -> Ty {
+        let known = self.written_as(scope, ty, visible, is_exact);
+        if let Some(name) = &ty.named {
+            self.types.call(known, name);
+        }
+        known
     }
 
     fn written_as(&self, scope: ScopeId, ty: &Type, visible: &[ParamId], is_exact: bool) -> Ty {
@@ -97,7 +105,7 @@ impl Context {
             let is_unknown = !is_exact && known == Ty::Dynamic && self.is_dynamic(ty.span);
             return if is_unknown { told() } else { known };
         }
-        let inner = |ty: &Type| self.written_as(scope, ty, visible, is_exact);
+        let inner = |ty: &Type| self.written_named(scope, ty, visible, is_exact);
         let (path, args) = match &ty.kind {
             TypeKind::Nil => unreachable!("the language has `nil` by itself"),
             TypeKind::Optional(ty) => {
@@ -263,12 +271,18 @@ impl Context {
             Ok(Named::Const(_)) => Some(format!("`{full}` is a constant, not a type")),
             Ok(Named::Table(_)) => Some(format!("`{full}` is a shared table, not a type")),
             Ok(Named::Root) => Some(format!("`{full}` is a supervisor, not a type")),
+            Ok(Named::TypeName(id)) => {
+                self.wrong_number(&full, self.type_names[id].text.params.len(), count)
+            }
             Err(Missing::Told | Missing::Parent(_)) => None,
             Err(Missing::Error(_)) if SIZED.contains(&full.as_str()) => {
                 Some(format!("not supported yet: type `{full}`"))
             }
             Err(Missing::Error(_)) if full == "Table" => Some(super::tables::NOT_A_TYPE.into()),
             Err(Missing::Error(message)) if path.len() > 1 => Some(message),
+            Err(Missing::Error(_)) if let Some(message) = self.no_param(&full, count) => {
+                Some(message)
+            }
             Err(Missing::Error(_)) if let Some(message) = self.hidden_param(scope, &full) => {
                 Some(message)
             }
@@ -838,8 +852,12 @@ impl Builder<'_> {
 
     pub fn unexpected(&mut self, what: &str, want: Ty, got: Ty, span: Span) {
         let advice = self.cx.advice(want, got);
-        let (want, got) = (self.cx.type_name(want), self.cx.type_name(got));
-        let message = format!("{what}expected `{want}`, but this is `{got}`{advice}");
+        let want = self
+            .cx
+            .types
+            .with_second_name(want, self.cx.type_name(want));
+        let got = self.cx.type_name(got);
+        let message = format!("{what}expected {want}, but this is `{got}`{advice}");
         self.type_error(span, message);
     }
 
@@ -993,6 +1011,44 @@ impl Builder<'_> {
         in_command && place.is_some_and(|place| span.start < place.end)
     }
 
+    /// `x.hash` where the type of `x` has no own `hash` is always the built-in one. A subclass, or
+    /// what stands for `T`, can have a field with this name and any type.
+    pub fn ready_hash(&self, kind: InstrKind) -> InstrKind {
+        let inner = match &kind {
+            InstrKind::Place(read) => read,
+            kind => kind,
+        };
+        let (receiver, name) = match inner {
+            InstrKind::Method {
+                receiver,
+                name,
+                args,
+                written,
+                block: None,
+            } if args.is_empty() && written.labels.is_empty() => (*receiver, name),
+            InstrKind::Member { object, name, .. } => (*object, name),
+            _ => return kind,
+        };
+        if self.is_dynamic || &**name != "hash" {
+            return kind;
+        }
+        let is_ready = match self.f.vars[receiver].ty {
+            Ty::Param(_) | Ty::Error(None) => true,
+            Ty::Class(id) | Ty::Mixin(id) | Ty::Error(Some(id)) => {
+                let class = &self.cx.classes[id];
+                class.kind != ClassKind::Actor
+                    && class.field(name).is_none()
+                    && class.signature(name).is_none()
+            }
+            _ => false,
+        };
+        if is_ready {
+            InstrKind::Hash(receiver)
+        } else {
+            kind
+        }
+    }
+
     /// The class and the number of the `let` that the instruction reads.
     fn read_let(&self, kind: &InstrKind) -> Option<(ClassId, FieldId)> {
         let (class, field) = match kind {
@@ -1116,6 +1172,11 @@ impl Builder<'_> {
         {
             // What stands for `T` must have it too.
             self.cx.key_problem(self.f.vars[*receiver].ty);
+        }
+        if let InstrKind::Hash(value) = inner
+            && let ty @ Ty::Param(_) = self.f.vars[*value].ty
+        {
+            self.cx.key_problem(ty);
         }
         let new = match self.read_variable(inner) {
             Some(key) if self.is_sure(key) => self.cx.without_nil(new),

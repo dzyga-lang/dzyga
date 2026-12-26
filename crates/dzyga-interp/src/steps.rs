@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use dzyga_ir::{
     ASYNC, Access, BinaryOp, Class, ClassId, Field, FieldId, FuncId, Function, Literal, Method,
-    MethodParam, Program, WITHIN, Written, closed_hook, is_hook, missing_argument, rest_by_name,
+    MethodParam, Program, TO_JSON, WITHIN, Written, closed_hook, is_hook, missing_argument,
+    rest_by_name,
 };
 use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_syntax::bang_hint;
@@ -21,7 +22,7 @@ use crate::falls::{Restart, Start};
 use crate::fault::Fault;
 use crate::futures::{Limited, Post, Turn, Wait};
 use crate::hash::Mixer;
-use crate::json::Building;
+use crate::json::{self, Building};
 use crate::keys::{self, Action, Keys};
 use crate::lazy;
 use crate::ops;
@@ -164,11 +165,7 @@ impl Steps {
             Self::Text { text, rest, waits } => {
                 if let Some((class, _)) = waits.take() {
                     let Value::Str(part) = result else {
-                        let (class, ty) = (program.classes[class].title(), result.type_name());
-                        return Err(Fault::new(
-                            ErrorKind::Type,
-                            format!("`to_s` of {class} returned `{ty}`, expected `String`"),
-                        ));
+                        return Err(not_text(&program.classes[class], &result));
                     };
                     text.push_str(&part);
                 }
@@ -366,7 +363,7 @@ pub fn call_method(
             ));
         }
         return match object.value(id) {
-            Some(value) => value.copy().map(Called::Value),
+            Some(value) => read_text(class, id, value)?.copy().map(Called::Value),
             None => compute(program, object, id),
         };
     }
@@ -376,7 +373,14 @@ pub fn call_method(
     if name == "hash" {
         return call.into_hash(program);
     }
-    if name == "with" && class.is_struct() {
+    if name == TO_JSON && class.is_wrapper {
+        if !call.args.is_empty() || call.block.is_some() {
+            let message = format!("`{name}` takes no arguments and no block");
+            return Err(Fault::new(ErrorKind::Call, message));
+        }
+        return json::write(program, call.receiver).map(Called::Value);
+    }
+    if name == "with" && class.is_struct() && !class.is_wrapper {
         return with(program, call, class);
     }
     if let Some(method) = extensions::find(program, call.receiver, name, call.place()) {
@@ -405,6 +409,20 @@ pub fn call_method(
             bang_hint(name)
         ),
     ))
+}
+
+/// `to_s` is a string for everybody, but in a dynamic file its field can hold anything.
+fn read_text(class: &Class, field: FieldId, value: Value) -> Result<Value, Fault> {
+    if &*class.fields[field].name == "to_s" && !matches!(value.inner(), Value::Str(_)) {
+        return Err(not_text(class, &value));
+    }
+    Ok(value)
+}
+
+fn not_text(class: &Class, value: &Value) -> Fault {
+    let (class, ty) = (class.title(), value.type_name());
+    let message = format!("`to_s` of {class} returned `{ty}`, expected `String`");
+    Fault::new(ErrorKind::Type, message)
 }
 
 /// The call that will compute `lazy`. Then the read will be repeated.
@@ -482,7 +500,9 @@ pub fn member(
             let lock = target.lock().or_else(|| {
                 if class.setter(name).is_some() {
                     Some(Lock::Setter(path.clone()))
-                } else if field.access == Access::Read && !in_family(program, field, from) {
+                } else if field.access == Access::Read && !in_family(program, field, from)
+                    || class.is_wrapper
+                {
                     let class = object.class;
                     Some(Lock::Closed { class, field: id })
                 } else {
@@ -490,7 +510,10 @@ pub fn member(
                 }
             });
             return match object.value(id) {
-                Some(value) => Ok(Called::Value(value.at(lock))),
+                Some(value) => {
+                    let value = read_text(class, id, value)?;
+                    Ok(Called::Value(value.at(lock)))
+                }
                 None => compute(program, object, id),
             };
         }
@@ -797,6 +820,9 @@ pub fn set_name(
     }
     let field = &class.fields[id];
     check_read(program, field, from)?;
+    if class.is_wrapper {
+        return Err(Fault::new(ErrorKind::ReadOnly, class.never_written()));
+    }
     if field.access == Access::Read && !in_family(program, field, from) {
         let (class, why) = (&class.name, field.closed());
         return Err(Fault::new(
@@ -860,7 +886,8 @@ pub fn has_name(
     }
     class.has_library(name)
         || matches!(name, "to_s" | "hash")
-        || name == "with" && class.is_struct()
+        || name == "with" && class.is_struct() && !class.is_wrapper
+        || name == TO_JSON && class.is_wrapper
 }
 
 /// A `private` field is visible only in the text of its class.
