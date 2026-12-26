@@ -57,8 +57,7 @@ use dzyga_syntax::ast::{
 };
 use dzyga_syntax::names::macro_advice;
 use dzyga_syntax::{
-    Error, ModuleMacro, Op, Sources, Span, Spin, Spinfile, Tree, is_hidden, plain_name,
-    plain_names, ruby_hint,
+    Error, ModuleMacro, Op, Sources, Span, Spin, Spinfile, Tree, is_hidden, plain_name, ruby_hint,
 };
 
 use crate::borrow;
@@ -1360,7 +1359,7 @@ impl Context {
     }
 
     fn error(&mut self, span: Span, message: impl Into<String>) {
-        let message = plain_names(&message.into()).into_owned();
+        let message = message.into();
         self.errors.push(Error { span, message });
     }
 

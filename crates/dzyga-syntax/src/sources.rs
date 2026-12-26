@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::names::Origin;
+use crate::parser::timers::plain_names;
 use crate::{Error, MARK, Span, Spinfile, Version};
 
 /// The texts of all files of the program. They stand on one ruler one after another, and `Span`
@@ -383,7 +384,8 @@ impl Sources {
         if let Some(name) = name {
             error.message = format!("{} (in the code of macro `{name}`)", error.message);
         }
-        error.message = without_marks(&error.message).into_owned();
+        let message = without_marks(&error.message);
+        error.message = plain_names(&message).into_owned();
         error
     }
 

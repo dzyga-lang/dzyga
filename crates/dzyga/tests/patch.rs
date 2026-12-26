@@ -498,6 +498,82 @@ end
 }
 
 #[test]
+fn all_kinds_of_methods() {
+    let http = "module Http
+  class Stack(T)
+    items : Array(T) = []
+    total : Int = 0
+    def push(item : T)
+      items << item
+    end
+    def size : Int
+      items.size
+    end
+    def total=(value : Int)
+      total = value
+    end
+    def ==(other : Stack(T)) : Bool
+      false
+    end
+    def hash : Int
+      1
+    end
+    def to_s : String
+      \"stack\"
+    end
+    @memoized
+    def slow(n : Int) : Int
+      puts \"slow\"
+      n
+    end
+  end
+  def kind(n : Int) : String
+    in 0 then \"zero\"
+    in _ then \"many\"
+  end
+end
+";
+    let patch = "patch Http::Stack
+  def push(item : T)
+    original
+    [1].each { |x| original }
+    again = ->() { original }
+    again.call
+  end
+  def total=(value : Int)
+    original(value + 1)
+  end
+  def ==(other : Stack(T)) : Bool
+    !original
+  end
+  def to_s : String
+    \"new #{original}\"
+  end
+  @memoized
+  def slow(n : Int) : Int
+    puts \"new\"
+    original + 1
+  end
+end
+patch Http
+  def kind(n : Int) : String
+    in 1 then \"one\"
+    in _ then original
+  end
+end
+";
+    let main = "stack = Http::Stack(Int).new
+stack.push(5)
+stack.total = 3
+puts stack.size, stack.total, stack == stack, stack
+puts stack.slow(1), stack.slow(1)
+puts Http.kind(0), Http.kind(1), Http.kind(2)
+";
+    let out = "3\n4\ntrue\nnew stack\nnew\nslow\n2\n2\nzero\none\nmany\n";
+    patched("all_kinds", http, patch, main, out);
+}
+
+#[test]
 fn spin_of_another_spin() {
     let app = App::new(
         "far",
@@ -551,7 +627,7 @@ end
 ";
     let patch = "patch Http::Client
   def sum : Int
-    puts Socket.new.name
+    puts Socket.new.name, Http::Socket.new.name
     total += 1
     total = total + 1
     twice(own + limit) + LIMIT + original
@@ -559,7 +635,13 @@ end
 end
 ";
     let main = "class Socket\nend\nclient = Http::Client.new\nputs client.sum, client.total\n";
-    let app = patched("names", http, patch, main, "of the spin\n212\n3\n");
+    let app = patched(
+        "names",
+        http,
+        patch,
+        main,
+        "of the spin\nof the spin\n212\n3\n",
+    );
     let (out, errors, code) = app.done("app", &["expand", "patches/a.dzg"], "");
     assert_eq!((&*errors, code), ("", 0));
     assert!(
@@ -1237,8 +1319,11 @@ fn members() {
     app.check_in("app/apps/api", &["run", "main.dzg"], "40\n");
     app.check_in("app/apps/cli", &["run", "main.dzg"], "1\n");
     app.check(&["check"], "patches/http.dzg:2:3: patch Http.join\n");
-    let (out, errors, code) = app.done("app", &["test"], "");
-    assert_eq!((&*errors, code), ("", 0), "{out}");
+    app.check_in("app/apps/cli", &["check"], "");
+    for folder in ["app", "app/apps/cli", web] {
+        let (out, errors, code) = app.done(folder, &["test"], "");
+        assert_eq!((&*errors, code), ("", 0), "{out}");
+    }
     let lock = app.read("app/Spinfile.lock");
     let (_, errors, code) = app.done(web, &["install"], "");
     assert_eq!((&*errors, code), ("", 0));
@@ -1307,6 +1392,56 @@ end
     assert_eq!(out.matches("contract Http.twice").count(), 1, "{out}");
     assert!(out.ends_with("Tests: 2, all passed\n"), "{out}");
     assert!(!out.contains("original"), "{out}");
+}
+
+#[test]
+fn contract_of_a_patched_class() {
+    let http = "module Http
+  class Page
+    def twice(n : Int) : Int
+      ensures result == n * 2
+      n
+    end
+  end
+end
+";
+    let patch = |body: &str| {
+        format!(
+            "patch Http::Page\n  def twice(n : Int) : Int\n    ensures result == n * 2\n    {body}\n  end\nend\n"
+        )
+    };
+    let app = App::ready(
+        "contract_class",
+        &[
+            ("http/http.dzg", http),
+            ("app/patches/a.dzg", &patch("n + n")),
+        ],
+    );
+    let (out, errors, code) = app.done("app", &["test"], "");
+    assert_eq!((&*errors, code), ("", 0), "{out}");
+    assert_eq!(out.matches("contract Http::Page.twice").count(), 1, "{out}");
+    app.save("app/patches/a.dzg", &patch("n + 1"));
+    let (out, _, code) = app.done("app", &["test"], "");
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("(patches/a.dzg:2)"), "{out}");
+}
+
+#[test]
+fn debugger() {
+    let app = App::ready(
+        "debugger",
+        &[
+            ("app/patches/a.dzg", JOIN),
+            ("app/main.dzg", "debugger\nputs 1\n"),
+        ],
+    );
+    let input = "Http.join(1)\npatch Http\nexit\n";
+    let (out, errors, _) = app.done("app", &["run", "main.dzg"], input);
+    let all = out + &errors;
+    assert!(
+        all.contains("30") && all.contains("`patch` is only allowed"),
+        "{all}"
+    );
 }
 
 #[test]
