@@ -140,7 +140,7 @@ impl Range {
         }
     }
 
-    /// `sort`, `max` or `min`: the numbers already stand in order.
+    /// `sort`, `max`, `min`, `max!` or `min!`: the numbers already stand in order.
     pub fn best(&self, name: &str) -> Outcome {
         self.check_start(name)?;
         let Some(end) = self.end else {
@@ -152,8 +152,9 @@ impl Range {
         let edges = self.edges(self.first(), end);
         Ok(match (name, edges) {
             ("sort", _) => return self.method("to_a", &[]),
+            ("max!" | "min!", None) => return Err(Fault::no_elements(name)),
             (_, None) => Value::Nil,
-            ("max", Some((_, last))) => Value::Int(last),
+            ("max" | "max!", Some((_, last))) => Value::Int(last),
             (_, Some((first, _))) => Value::Int(first),
         })
     }

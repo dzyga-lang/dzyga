@@ -58,7 +58,8 @@ use dzyga_syntax::ast::{
 };
 use dzyga_syntax::names::macro_advice;
 use dzyga_syntax::{
-    Error, ModuleMacro, Op, Sources, Span, Spin, Spinfile, Tree, is_hidden, plain_name, ruby_hint,
+    Error, ModuleMacro, Op, Sources, Span, Spin, Spinfile, Tree, bang_hint, is_hidden, plain_name,
+    ruby_hint,
 };
 
 use crate::borrow;
@@ -70,10 +71,10 @@ use crate::parallel::{self, no_leaving};
 use crate::purity;
 use crate::types::{Mixed, Source, Unsupported, Wants, is_by_name, text, told, type_name};
 use crate::{
-    Bang, BinaryOp, Block, BlockId, ClassId, Classes, ConstId, Constant, End, EnumId, Enums,
-    FieldId, FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Kept, Known, Literal,
-    Misses, OuterVar, Package, ParamId, Params, Program, Region, RegionId, SpreadCall, Table, Ty,
-    Types, UnaryOp, Var, VarId, missing_argument, rest_by_name,
+    BinaryOp, Block, BlockId, ClassId, Classes, ConstId, Constant, End, EnumId, Enums, FieldId,
+    FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Kept, Known, Literal, Misses,
+    OuterVar, Package, ParamId, Params, Program, Region, RegionId, SpreadCall, Table, Ty, Types,
+    UnaryOp, Var, VarId, missing_argument, rest_by_name,
 };
 use blocks::{BlockPlace, CallValue, GivenValue, Ready};
 use classes::{
@@ -95,7 +96,6 @@ use macros::is_file;
 pub use macros::{MacroProgram, lower_macros};
 use marks::not_replaced;
 use nil::Chain;
-pub use nil::split_bang;
 use raises::{Note, Raises, Thrown};
 use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
 pub use tables::UPDATE;
@@ -923,7 +923,6 @@ pub struct Signature {
     forall: Params,
     /// The type of `self`, if it is a method from an `extend`: it can tell what `T` is.
     on: Option<Ty>,
-    bang: Bang,
     /// Set for a function with `&block`.
     block: Option<Option<Rc<FunctionType>>>,
     /// Its name in `&block`.
@@ -971,7 +970,6 @@ impl Signature {
             gives: ty(self.gives),
             forall: self.forall.clone(),
             on: self.on,
-            bang: self.bang,
             block,
             block_name: self.block_name.clone(),
             is_dynamic: self.is_dynamic,
@@ -1274,12 +1272,6 @@ impl Context {
             gives: Ty::Nil,
             forall: Params::default(),
             on: None,
-            bang: match &def.result {
-                result if !def.raises.is_empty() => Bang::Raises {
-                    optional: bang(result.as_ref()) == Bang::Optional,
-                },
-                result => bang(result.as_ref()),
-            },
             block,
             block_name,
             is_dynamic: self.is_dynamic(def.name_span),
@@ -3261,10 +3253,6 @@ impl<'a> Builder<'a> {
 
     /// Whether `receiver.name` may be a field. The rest is checked by a normal call.
     fn may_be_field(&self, receiver: &Expr, name: &str) -> bool {
-        // The result of `position!` is a copy, as with a call.
-        if split_bang(name).1 {
-            return false;
-        }
         match &receiver.kind {
             ExprKind::SelfRef if self.has_self() && self.extended().is_some() => {
                 self.own_method(name).is_none()
@@ -3450,36 +3438,35 @@ impl<'a> Builder<'a> {
         &mut self,
         receiver: &Expr,
         safe: bool,
-        (written_name, args, block): (&str, &[Arg], Option<&BlockArg>),
+        (name, args, block): (&str, &[Arg], Option<&BlockArg>),
         hint: Ty,
         span: Span,
     ) -> VarId {
         if self.cx.in_macro && is_file(receiver) {
-            return self.read_file(written_name, args, block, span);
+            return self.read_file(name, args, block, span);
         }
         if is_kernel(receiver) && !safe {
-            return self.kernel(written_name, args, block, span);
+            return self.kernel(name, args, block, span);
         }
         if self.is_log(receiver) {
-            return self.log(written_name, args, block, span);
+            return self.log(name, args, block, span);
         }
         if self.is_events(receiver) {
-            return self.events(written_name, args, block, span);
+            return self.events(name, args, block, span);
         }
         if self.is_dzyga(receiver) {
-            return self.dzyga(receiver, written_name, args, block, span);
+            return self.dzyga(receiver, name, args, block, span);
         }
         if self.is_json(receiver) {
-            return self.json(written_name, args, block, span);
+            return self.json(name, args, block, span);
         }
         if self.is_root(receiver) {
-            return self.root_call(written_name, args, block, span);
+            return self.root_call(name, args, block, span);
         }
-        let (name, bang) = split_bang(written_name);
         if self.is_around_call(receiver) {
-            return self.around_call(receiver, safe, (written_name, args, block), span);
+            return self.around_call(receiver, safe, (name, args, block), span);
         }
-        if let Some(value) = self.of_method(receiver, safe, (written_name, args, block), span) {
+        if let Some(value) = self.of_method(receiver, safe, (name, args, block), span) {
             return value;
         }
         let is_by_name = self.cx.is_dynamic(span)
@@ -3488,22 +3475,22 @@ impl<'a> Builder<'a> {
             && self.own_field(name).is_none()
             && self.hidden(name).is_none();
         if matches!(receiver.kind, ExprKind::SelfRef) && self.has_self() && !is_by_name {
-            if futures::is_beginning(written_name) && !self.is_dynamic {
+            if futures::is_beginning(name) && !self.is_dynamic {
                 let expected = self.f.async_at.take();
                 let object = self.self_value(receiver.span);
                 self.f.async_at = expected;
-                if let Some(sent) = self.beginning(object, (written_name, args, block), span) {
+                if let Some(sent) = self.beginning(object, (name, args, block), span) {
                     return sent;
                 }
             }
-            return self.self_call(written_name, args, block, span);
+            return self.self_call(name, args, block, span);
         }
         if safe && self.safe_after_type(receiver, name, span) {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
         let named = if self.is_type_name(receiver) {
-            self.receiver_type(receiver, written_name)
+            self.receiver_type(receiver, name)
         } else {
             None
         };
@@ -3514,38 +3501,40 @@ impl<'a> Builder<'a> {
         match named {
             _ if self.calls_own_actor(named, name) => {}
             Some(Named::Class(id)) => {
-                let call = (written_name, args, block);
+                let call = (name, args, block);
                 return self.class_call(id, Some(receiver), call, span);
             }
-            Some(Named::Enum(id)) => return self.variant_call(id, written_name, args, block, span),
+            Some(Named::Enum(id)) => return self.variant_call(id, name, args, block, span),
             Some(Named::Module(scope)) => {
-                let call = (written_name, args, block);
+                let call = (name, args, block);
                 return self.module_call(scope, receiver, call, span);
             }
             Some(Named::Table(id)) => {
-                let call = (written_name, args, block);
+                let call = (name, args, block);
                 return self.table_call(id, receiver, call, hint, span);
             }
             Some(Named::Const(_) | Named::Root) | None => {}
+        }
+        if let ExprKind::Local(block_name) = &receiver.kind
+            && name.ends_with('!')
+            && let Some((_, LocalKind::Block { .. })) = self.local(block_name)
+        {
+            let message = format!("a block has no method `{name}`{}", bang_hint(name));
+            self.cx.error(span, message);
+            self.check_rest(name, args, block);
+            return self.emit(InstrKind::Nil, span);
         }
         if name == "call" {
             let call = CallValue {
                 receiver,
                 safe,
-                bang,
                 args,
             };
             return self.call_value(&call, block, span);
         }
         let object = receiver;
         let receiver = self.before_call(receiver, safe);
-        self.object_call(
-            Some(object),
-            receiver,
-            (written_name, args, block),
-            hint,
-            span,
-        )
+        self.object_call(Some(object), receiver, (name, args, block), hint, span)
     }
 
     /// The same when the value before the dot is ready. `object` is how it is written, `None` for
@@ -3554,16 +3543,15 @@ impl<'a> Builder<'a> {
         &mut self,
         object: Option<&Expr>,
         receiver: VarId,
-        (written_name, args, block): (&str, &[Arg], Option<&BlockArg>),
+        (name, args, block): (&str, &[Arg], Option<&BlockArg>),
         hint: Ty,
         span: Span,
     ) -> VarId {
-        let (name, bang) = split_bang(written_name);
         if !self.is_dynamic {
-            if let Some(sent) = self.beginning(receiver, (written_name, args, block), span) {
+            if let Some(sent) = self.beginning(receiver, (name, args, block), span) {
                 return sent;
             }
-            self.check_sent(receiver, written_name, span);
+            self.check_sent(receiver, name, span);
         }
         if name == "with"
             && let Some(splat) = args.iter().find(|arg| arg.is_splat())
@@ -3579,11 +3567,9 @@ impl<'a> Builder<'a> {
             && let Some(object) = object
             && let Some(ty) = self.cast_type(args, block)
         {
-            let value = self.cast(object, receiver, name, &ty, span);
-            return self.banged(written_name, Bang::Useless, value, span);
+            return self.cast(object, receiver, name, &ty, span);
         }
-        if let Some(value) = self.extension_call(receiver, (written_name, args, block), hint, span)
-        {
+        if let Some(value) = self.extension_call(receiver, (name, args, block), hint, span) {
             return value;
         }
         let whole = signature.clone();
@@ -3643,26 +3629,20 @@ impl<'a> Builder<'a> {
         };
         let is_sum = block.is_none() && self.sums_floats(receiver, name, span);
         let is_array = matches!(self.f.vars[receiver].ty, Ty::Array(_));
-        let is_ready = is_sum && is_array && !bang && args.is_empty();
+        let is_ready = is_sum && is_array && args.is_empty();
         let call = if is_ready {
             InstrKind::Sum(receiver)
         } else {
-            self.method_call(receiver, name, bang, values, args, block)
+            self.method_call(receiver, name, values, args, block)
         };
         let found = infer.zip(whole);
         let found = found.map(|(infer, whole)| self.finish_infer(infer, &whole, hint, span));
-        self.guarded(bang, span, |b| {
-            let value = b.emit_typed_call(call, None, found, span);
-            let value = if is_sum && !is_ready {
-                b.float_from_sum(value, span)
-            } else {
-                value
-            };
-            if bang {
-                return b.not_nil(written_name, value, Some(receiver), span);
-            }
+        let value = self.emit_typed_call(call, None, found, span);
+        if is_sum && !is_ready {
+            self.float_from_sum(value, span)
+        } else {
             value
-        })
+        }
     }
 
     /// Whether this is `sum` of elements of type `Float` in a file with checked types. The sum of
@@ -3714,31 +3694,25 @@ impl<'a> Builder<'a> {
 
     /// A name without parentheses that is not a variable: a field, a method or a function without
     /// arguments, or a typo.
-    fn bare_name(&mut self, written: &str, span: Span) -> VarId {
-        let (name, bang) = split_bang(written);
-        if bang && let Some(message) = self.bang_after_name(name) {
-            self.cx.error(span, message);
-            return self.emit(InstrKind::Nil, span);
-        }
+    fn bare_name(&mut self, name: &str, span: Span) -> VarId {
         if let Some(field) = self.own_field(name) {
-            let value = self.read_field(&field, span);
-            return self.banged(written, field.bang, value, span);
+            return self.read_field(&field, span);
         }
         let is_own = self.own_method(name).is_some() || self.own_library(name);
-        if is_own || written == "super!" {
-            return self.call(written, &[], None, span);
+        if is_own {
+            return self.call(name, &[], None, span);
         }
         if self.in_extended(name) {
             let hint = std::mem::take(&mut self.f.call_place);
             let object = self.object(span);
-            return self.object_call(None, object, (written, &[], None), hint, span);
+            return self.object_call(None, object, (name, &[], None), hint, span);
         }
         let known = self.class_rule(name).is_some()
             || self.cx.function(self.scope, name).is_some()
             || BUILTINS.contains(&name)
             || self.is_assert_raises(name, span);
         if known {
-            return self.call(written, &[], None, span);
+            return self.call(name, &[], None, span);
         }
         let kind = self.unknown_name(name, span);
         self.emit(kind, span)
@@ -3781,25 +3755,19 @@ impl<'a> Builder<'a> {
         } else {
             let hint = self.no_abstract(name);
             let hint = hint.unwrap_or_else(|| self.cx.macro_advice(name, span));
+            let hint = hint + &bang_hint(name);
             format!("unknown name `{name}`: there is no variable or function called that{hint}")
         };
         self.cx.error(span, message);
         InstrKind::Nil
     }
 
-    fn call(&mut self, written: &str, args: &[Arg], block: Option<&BlockArg>, span: Span) -> VarId {
-        let (name, bang) = split_bang(written);
-        if written == "super!" {
-            let message = "`super` cannot have `!`, write `super ?? panic(\"...\")`";
-            self.cx.error(span, message);
-            self.check_rest(name, args, block);
-            return self.emit(InstrKind::Nil, span);
-        }
+    fn call(&mut self, name: &str, args: &[Arg], block: Option<&BlockArg>, span: Span) -> VarId {
         if let Some(signature) = self.own_method(name) {
-            return self.call_method(written, &signature, args, block, span);
+            return self.call_method(name, &signature, args, block, span);
         }
         if self.own_library(name) {
-            return self.library_call(written, args, block, span);
+            return self.library_call(name, args, block, span);
         }
         if self.reads_extended(name) {
             self.cx.error(span, no_field_args(name));
@@ -3809,11 +3777,11 @@ impl<'a> Builder<'a> {
         if self.in_extended(name) {
             let hint = std::mem::take(&mut self.f.call_place);
             let object = self.object(span);
-            return self.object_call(None, object, (written, args, block), hint, span);
+            return self.object_call(None, object, (name, args, block), hint, span);
         }
         match self.class_rule(name) {
             Some(ClassRule::Call(id)) => {
-                return self.class_call(id, None, (written, args, block), span);
+                return self.class_call(id, None, (name, args, block), span);
             }
             Some(ClassRule::Wrong(message)) => {
                 self.cx.error(span, message);
@@ -3824,40 +3792,31 @@ impl<'a> Builder<'a> {
         }
         if let Some(signature) = self.cx.function(self.scope, name) {
             let signature = self.seen(name, &signature);
-            let value = self.call_function(written, &signature, None, args, block, span);
-            return self.banged(written, signature.bang, value, span);
+            return self.call_function(name, &signature, None, args, block, span);
         }
         if self.is_assert_raises(name, span) {
-            return self.assert_raises(bang, args, block, span);
+            return self.assert_raises(args, block, span);
         }
         if self.is_factory_word(name) {
-            return self.factory_call(written, args, block, span);
+            return self.factory_call(name, args, block, span);
         }
         if name == "compile_error" {
             return self.compile_error(args, block, span);
         }
-        self.builtin_call(written, args, block, span)
+        self.builtin_call(name, args, block, span)
     }
 
     /// A call of a built-in function: no function of the program has this name, or it does not
     /// matter. Any other name is an error.
     fn builtin_call(
         &mut self,
-        written: &str,
+        name: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        let (name, bang) = split_bang(written);
         if name == marks::MARKS {
-            return self.marks(bang, args, block, span);
-        }
-        if bang
-            && BUILTINS.contains(&name)
-            && name != "gets"
-            && let Err(message) = Bang::Useless.check(name)
-        {
-            self.cx.error(span, message);
+            return self.marks(args, block, span);
         }
         let values: Vec<VarId> = args.iter().map(|arg| self.value(&arg.value)).collect();
         if BUILTINS.contains(&name) {
@@ -3886,8 +3845,9 @@ impl<'a> Builder<'a> {
                                           read a variable like this: `ENV[\"HOME\"]`"
                     .into(),
                 None => format!(
-                    "there is no function `{name}`{}",
-                    self.cx.macro_advice(name, span)
+                    "there is no function `{name}`{}{}",
+                    self.cx.macro_advice(name, span),
+                    bang_hint(name)
                 ),
             };
             self.cx.error(span, message);
@@ -3916,7 +3876,6 @@ impl<'a> Builder<'a> {
         }
         // Another error in the call has already been reported.
         let told = block.is_some() || args.iter().any(|arg| arg.name.is_some());
-        let told = told || bang && name != "gets";
         if name == "exit" {
             return self.exit(&values, args, told, span);
         }
@@ -3928,12 +3887,7 @@ impl<'a> Builder<'a> {
                 // Everything is done once more together with `InputError`.
                 return self.emit(InstrKind::Nil, span);
             };
-            let line = self.guarded(bang, span, |b| b.emit(InstrKind::Gets { error }, span));
-            return if bang {
-                self.not_nil(written, line, None, span)
-            } else {
-                line
-            };
+            return self.emit(InstrKind::Gets { error }, span);
         }
         // A correct `dbg` call has already been taken by `value_as`.
         if name == "dbg" {
@@ -3985,15 +3939,14 @@ impl<'a> Builder<'a> {
         &mut self,
         scope: ScopeId,
         receiver: &Expr,
-        (written, args, block): (&str, &[Arg], Option<&BlockArg>),
+        (name, args, block): (&str, &[Arg], Option<&BlockArg>),
         span: Span,
     ) -> VarId {
-        let (name, _) = split_bang(written);
         let module = &self.cx.scopes[scope];
         // Code of a macro calls a function that is directly in a file.
         let full_name = match &*module.name {
-            "" => written.to_string(),
-            module => format!("{module}.{written}"),
+            "" => name.to_string(),
+            module => format!("{module}.{name}"),
         };
         if let Some(signature) = module.functions.get(name).cloned() {
             if let Some(message) = self.closed_function(&module.name, name, &signature) {
@@ -4002,28 +3955,29 @@ impl<'a> Builder<'a> {
                 return self.emit(InstrKind::Nil, span);
             }
             let signature = self.seen(name, &signature);
-            let value = self.call_function(&full_name, &signature, None, args, block, span);
-            return self.banged(written, signature.bang, value, span);
+            return self.call_function(&full_name, &signature, None, args, block, span);
         }
         let advice = self.advice_from_top(Named::Module(scope), Some(receiver), name);
-        let message = format!("module `{}` has no function `{name}`{advice}", module.name);
+        let message = format!(
+            "module `{}` has no function `{name}`{advice}{}",
+            module.name,
+            bang_hint(name)
+        );
         self.cx.error(span, message);
         self.check_rest(name, args, block);
         self.emit(InstrKind::Nil, span)
     }
 
-    /// A method has `object`: it is its `self`. `written` is the name for errors, as in the call,
-    /// together with `!`.
+    /// A method has `object`: it is its `self`. `written` is the name for errors, as in the call.
     fn call_function(
         &mut self,
-        written: &str,
+        name: &str,
         signature: &Signature,
         object: Option<VarId>,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        let (name, bang) = split_bang(written);
         let place = std::mem::take(&mut self.f.call_place);
         let of_class = self.f.of_class.take();
         let mut added = self.f.added.take();
@@ -4070,10 +4024,8 @@ impl<'a> Builder<'a> {
             let call = self.spread(call, given.written, args, block);
             let found = infer.map(|infer| self.finish_infer(infer, whole, place, span));
             let gives = give_types(found.as_ref(), &self.cx.types, whole).gives;
-            return self.guarded(bang, span, |b| {
-                b.f.of_class = of_class;
-                b.emit_typed_call(call, Some(gives), found, span)
-            });
+            self.f.of_class = of_class;
+            return self.emit_typed_call(call, Some(gives), found, span);
         }
         let mut rest = Some(given.rest);
         let mut ready: Vec<VarId> = object.into_iter().collect();
@@ -4095,17 +4047,14 @@ impl<'a> Builder<'a> {
                         args: ready.clone(),
                         block: None,
                     };
-                    // This is already the call itself: inside `find!` such an argument is not seen.
-                    self.guarded(bang, span, |b| {
-                        let ty = if whole.is_loose {
-                            Ty::Dynamic
-                        } else {
-                            param.ty
-                        };
-                        let value = b.emit_typed_call(call, Some(ty), None, span);
-                        defaults.push(value);
-                        value
-                    })
+                    let ty = if whole.is_loose {
+                        Ty::Dynamic
+                    } else {
+                        param.ty
+                    };
+                    let value = self.emit_typed_call(call, Some(ty), None, span);
+                    defaults.push(value);
+                    value
                 }
                 // This has already been reported.
                 (None, None) => self.emit(InstrKind::Nil, span),
@@ -4131,10 +4080,8 @@ impl<'a> Builder<'a> {
             self.f.given_types.extend(known);
         }
         let gives = give_types(found.as_ref(), &self.cx.types, whole).gives;
-        self.guarded(bang, span, |b| {
-            b.f.of_class = of_class;
-            b.emit_typed_call(call, Some(gives), found, span)
-        })
+        self.f.of_class = of_class;
+        self.emit_typed_call(call, Some(gives), found, span)
     }
 
     /// Checks the arguments and matches them to parameters. After `*items` the place of an ordinary
@@ -4351,14 +4298,6 @@ fn compound(op: Op) -> BinaryOp {
         Op::ShlAssign => BinaryOp::Push,
         Op::ShrAssign => BinaryOp::Shr,
         _ => unreachable!("there are no other assignments"),
-    }
-}
-
-/// What `!` will do with a value of this type.
-fn bang(ty: Option<&Type>) -> Bang {
-    match ty.map(|ty| &ty.kind) {
-        Some(TypeKind::Optional(_)) => Bang::Optional,
-        _ => Bang::Useless,
     }
 }
 

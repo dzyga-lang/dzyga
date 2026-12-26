@@ -100,7 +100,6 @@ pub fn call(program: &Program, frames: &mut Stack, methods: &mut Methods, instr:
         InstrKind::Method {
             receiver,
             name,
-            bang: false,
             args,
             written,
             block: None,

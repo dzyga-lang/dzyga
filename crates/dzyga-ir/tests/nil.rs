@@ -1,12 +1,13 @@
 //! Errors before the run from the specs `nil` and `bang-calls`. Comments have scenario names.
 
-use dzyga_ir::{Bang, Program, lower};
+use dzyga_ir::{Program, lower};
 use dzyga_syntax::parse;
 
 /// Errors: the code each one points to, and its text.
 fn errors(source: &str) -> Vec<(&str, String)> {
-    let errors = lower(&parse(source).unwrap()).program.err();
-    let errors = errors.unwrap_or_else(|| panic!("no errors:\n{source}"));
+    let lowered = lower(&parse(source).unwrap());
+    let errors = lowered.program.err().unwrap_or(lowered.type_errors);
+    assert!(!errors.is_empty(), "no errors:\n{source}");
     let errors = errors.into_iter();
     let errors = errors.map(|e| (&source[e.span.start..e.span.end], e.message));
     errors.collect()
@@ -21,8 +22,12 @@ fn program(source: &str) -> Program {
     lower(&parse(source).unwrap()).program.unwrap()
 }
 
-fn useless(name: &str) -> String {
-    format!("`!` after `{name}` changes nothing: the type there is not `T?`. Write `{name}`")
+/// The end of an error about an unknown name with `!`.
+fn hint(name: &str) -> String {
+    format!(
+        ", `!` does not come by itself: write `{name} ?? panic(\"...\")`, and an error from \
+         `raises` goes further without it"
+    )
 }
 
 // The `nil` spec
@@ -154,225 +159,175 @@ b4:
     assert_eq!(ir.trim(), expected.trim(), "\n{ir}");
 }
 
-// The `bang-calls` spec
+// The `bang-calls` spec: `find!` does not come from `find` by itself
 
+const NO_NAME: &str = "there is no variable or function called that";
+
+// Function and method.
 #[test]
-fn what_bang_does_is_known_for_methods_and_fields() {
-    let program = program(
-        "class A
-  name : String
-  city : String?
-  def find : Int?
-    nil
-  end
-  def size : Int
-    1
-  end
-  def show
-  end
-  def load : Int? raises NotFound
-    nil
-  end
-end",
-    );
-    let class = &program.classes[0];
-    let methods = class.methods.iter().map(|m| (&*m.name, m.bang));
-    let expected = [
-        ("find", Bang::Optional),
-        ("size", Bang::Useless),
-        ("show", Bang::Useless),
-        ("load", Bang::Raises { optional: true }),
-    ];
-    assert_eq!(methods.collect::<Vec<_>>(), expected);
-    let fields = class.fields.iter().map(|f| (&*f.name, f.bang));
-    let expected = [("name", Bang::Useless), ("city", Bang::Optional)];
-    assert_eq!(fields.collect::<Vec<_>>(), expected);
-}
-
-#[test]
-fn code_of_a_call_with_bang() {
-    let ir = program("x = [1]\nputs x.first!").to_string();
-    assert!(ir.contains("%4 = %3.first!()\n  %5 = not nil %4\n"), "{ir}");
-}
-
-// `!` that changes nothing
-
-#[test]
-fn useless_bang() {
-    // Function.
-    let functions = "def add(a : Int) : Int\n  a\nend\ndef show(a : Int)\nend\n";
-    for (code, name) in [("add!(1)", "add"), ("show!(1)", "show")] {
-        check_error(&format!("{functions}{code}"), code, &useless(name));
-    }
-    // `def self.` and a module function.
-    let types =
-        format!("{TYPES}class Admin\n  def self.guest : Admin\n    Admin.new\n  end\nend\n");
-    for (code, name) in [
-        ("Admin.guest!", "guest"),
-        ("Shop.format!(5)", "format"),
-        // Creation and a variant.
-        ("User.new!(name: \"Anya\")", "new"),
-        ("Status.ok!", "ok"),
-    ] {
-        check_error(&format!("{types}{code}"), code, &useless(name));
-    }
-    check_error(
-        "enum Payment\n  paid(sum : Int)\nend\nPayment.paid!(100)",
-        "Payment.paid!(100)",
-        &useless("paid"),
-    );
-    // Built-in function.
-    for (code, name) in [
-        ("puts! 5", "puts"),
-        ("puts!", "puts"),
-        ("panic!(\"a\")", "panic"),
-        ("loop! { break }", "loop"),
-    ] {
-        check_error(code, code, &useless(name));
-    }
-}
-
-// Own method and field.
-#[test]
-fn useless_bang_inside_a_class() {
-    for (code, name) in [
-        ("name!", "name"),
-        ("self.name!", "name"),
-        ("size!", "size"),
-        ("self.size!", "size"),
-        ("self.to_s!", "to_s"),
-        ("self!", "self"),
-    ] {
-        let source = format!(
-            "class A\n  name : String\n  def size : Int\n    1\n  end\n  def f\n    {code}\n  end\nend"
-        );
-        check_error(&source, code, &useless(name));
-    }
-}
-
-// `super`.
-#[test]
-fn bang_after_super() {
-    for code in ["super!", "super!(1)"] {
-        let source = format!(
-            "class A\n  def f(n : Int) : Int?\n    1\n  end\nend\nclass B < A\n  def f(n : Int) : Int?\n    {code}\n  end\nend"
-        );
-        check_error(
-            &source,
-            code,
-            "`super` cannot have `!`, write `super ?? panic(\"...\")`",
-        );
-    }
-}
-
-// `!` after a variable, a lambda and a block
-
-#[test]
-fn bang_after_a_variable() {
-    let message = "`!` is only allowed in a call, write `x ?? panic(\"...\")`";
-    // Variable.
-    check_error("x : Int? = 5\nputs x!", "x!", message);
-    check_error("def f(x : Int?)\n  puts x!\nend", "x!", message);
-    check_error("x : Int? = 5\nf = ->() { x! }", "x!", message);
-    check_error("x : Int? = 5\n[1].each { |n| x! }", "x!", message);
-    check_error(
-        "def f(&block : Int -> Int)\n  block!\nend",
-        "block!",
-        "`!` is only allowed in a call, write `block.call(...) ?? panic(\"...\")`",
-    );
-}
-
-#[test]
-fn bang_after_call() {
-    let message = |call: &str| format!("`call` cannot have `!`, write `{call} ?? panic(\"...\")`");
-    // The lambda type is written.
-    check_error(
-        "def f(change : Int -> Int?)\n  change.call!(1)\nend",
-        "change.call!(1)",
-        &message("change.call(...)"),
-    );
-    check_error(
-        "def f(change : (Int -> Int?)?)\n  change?.call!(1)\nend",
-        "change?.call!(1)",
-        &message("change?.call(...)"),
-    );
-    check_error(
-        "class A\n  change : (Int -> Int?)\n  def f\n    change.call!(1)\n  end\nend",
-        "change.call!(1)",
-        &message("change.call(...)"),
-    );
-    // Block.
-    check_error(
-        "def f(&block : Int -> Int?)\n  block.call!(1)\nend",
-        "block.call!(1)",
-        &message("block.call(...)"),
-    );
-}
-
-/// Arguments and a lambda after `&` are computed before the region of the call, a default value
-/// inside it.
-#[test]
-fn region_of_a_call_with_bang() {
-    let ir = program(
-        "def find(id : Int, step : Int = 1, &block : Int -> Int) : Int raises NotFound
-  id
-end
-find!(5, &->(n : Int) { n })",
-    )
-    .to_string();
-    let main = &ir[..ir.find("\n\n").unwrap()];
-    let expected = "fn <main>()
-r0 = bang
-r1 = bang
-b0:
-  %0 = 5
-  jump b1
-b1 in r0:
-  %1 = call find.step(%0)
-  jump b2
-b2:
-  %2 = <lambda1>[]
-  jump b3
-b3 in r1:
-  %3 = call find(%0, %1) &%2
-  jump b4
-b4:
-  %4 = nil
-  return %4";
-    assert_eq!(main, expected, "\n{ir}");
-}
-
-// Wrong call with `!`
-
-#[test]
-fn wrong_call_with_bang() {
-    // There is no function.
-    check_error("fnd!(1)", "fnd!(1)", "there is no function `fnd`");
-    check_error(
-        "fnd!",
-        "fnd!",
-        "unknown name `fnd`: there is no variable or function called that",
-    );
-    // An argument is missing.
+fn function_and_method() {
     let find = "def find(id : Int) : Int?\n  nil\nend\n";
+    for call in ["find!(1)", "find! 1", "find!(1) { 2 }"] {
+        let message = format!("there is no function `find!`{}", hint("find"));
+        check_error(&format!("{find}{call}"), call, &message);
+    }
     check_error(
         &format!("{find}find!"),
         "find!",
-        "missing argument `id` in the call to `find`",
+        &format!("unknown name `find!`: {NO_NAME}{}", hint("find")),
     );
     check_error(
-        &format!("{find}find!(1) {{ 2 }}"),
-        "{ 2 }",
-        "`find` does not take a block",
+        "class Repo\n  def load : Int?\n    1\n  end\nend\nrepo = Repo.new\nrepo.load!",
+        "repo.load!",
+        &format!("`Repo` has no method `load!`{}", hint("load")),
     );
     check_error(
-        &format!("{TYPES}Shop.frmat!(1)"),
-        "Shop.frmat!(1)",
-        "module `Shop` has no function `frmat`",
+        &format!("{TYPES}Shop.format!(5)"),
+        "Shop.format!(5)",
+        &format!("module `Shop` has no function `format!`{}", hint("format")),
     );
     check_error(
-        &format!("{TYPES}User.gest!"),
-        "User.gest!",
-        "class `User` has no method `gest`",
+        "class A\n  def self.guest : Int\n    1\n  end\nend\nA.guest!",
+        "A.guest!",
+        &format!("class `A` has no method `guest!`{}", hint("guest")),
     );
+}
+
+// Field.
+#[test]
+fn field() {
+    for (code, message) in [
+        ("city!", format!("unknown name `city!`: {NO_NAME}")),
+        (
+            "self.city!",
+            "class `User` has no field or method `city!`".into(),
+        ),
+    ] {
+        let source = format!("class User\n  city : String?\n  def f\n    {code}\n  end\nend");
+        check_error(&source, code, &format!("{message}{}", hint("city")));
+    }
+    check_error(
+        "class User\n  city : String?\nend\nuser = User.new(city: nil)\nuser.city!",
+        "user.city!",
+        &format!("`User` has no method `city!`{}", hint("city")),
+    );
+}
+
+// Variable.
+#[test]
+fn variable() {
+    let message = format!("unknown name `x!`: {NO_NAME}{}", hint("x"));
+    check_error("x : Int? = 5\nputs x!", "x!", &message);
+    check_error("def f(x : Int?)\n  puts x!\nend", "x!", &message);
+    check_error("x : Int? = 5\nf = ->() { x! }", "x!", &message);
+    check_error("x : Int? = 5\n[1].each { |n| x! }", "x!", &message);
+}
+
+// Lambda and block.
+#[test]
+fn lambda_and_block() {
+    check_error(
+        "def f(change : Int -> Int?)\n  change.call!(1)\nend",
+        "change.call!(1)",
+        &format!("`Int -> Int?` has no method `call!`{}", hint("call")),
+    );
+    check_error(
+        "def f(&block : Int -> Int?)\n  block.call!(1)\nend",
+        "block.call!(1)",
+        &format!("a block has no method `call!`{}", hint("call")),
+    );
+    let job = "class Job\n  load : (() -> Int?)\nend\njob = Job.new(load: ->() { nil })\n";
+    check_error(
+        &format!("{job}puts job.load.call!"),
+        "job.load.call!",
+        &format!("`() -> Int?` has no method `call!`{}", hint("call")),
+    );
+}
+
+// Creation, a variant and `super`.
+#[test]
+fn creation_variant_and_super() {
+    check_error(
+        &format!("{TYPES}User.new!(name: \"Anya\")"),
+        "User.new!(name: \"Anya\")",
+        &format!("class `User` has no method `new!`{}", hint("new")),
+    );
+    check_error(
+        "enum Payment\n  paid(sum : Int)\nend\nPayment.paid!(100)",
+        "Payment.paid!(100)",
+        &format!("`enum Payment` has no variant `paid!`{}", hint("paid")),
+    );
+    for (code, message) in [
+        ("super!", format!("unknown name `super!`: {NO_NAME}")),
+        ("super!(1)", "there is no function `super!`".into()),
+    ] {
+        let source = format!(
+            "class A\n  def f(n : Int) : Int?\n    1\n  end\nend\nclass B < A\n  def f(n : Int) : Int?\n    {code}\n  end\nend"
+        );
+        check_error(&source, code, &format!("{message}{}", hint("super")));
+    }
+}
+
+// Built-in function.
+#[test]
+fn builtin_function() {
+    for (code, name) in [("puts! 5", "puts"), ("panic!(\"a\")", "panic")] {
+        let message = format!("there is no function `{name}!`{}", hint(name));
+        check_error(code, code, &message);
+    }
+    check_error(
+        "gets!",
+        "gets!",
+        &format!("unknown name `gets!`: {NO_NAME}{}", hint("gets")),
+    );
+    check_error(
+        "JSON.parse!(\"1\", Int)",
+        "JSON.parse!(\"1\", Int)",
+        "`JSON` has no method `parse!`, there is `JSON.parse`",
+    );
+}
+
+// There is nothing like it.
+#[test]
+fn nothing_like_it() {
+    check_error(
+        "fnd!(1)",
+        "fnd!(1)",
+        &format!("there is no function `fnd!`{}", hint("fnd")),
+    );
+}
+
+// `raises`.
+#[test]
+fn raises_of_a_name_with_bang() {
+    let errors_of = |name: &str| {
+        let source = format!(
+            "error NotFound\nend\ndef {name}(id : Int) : Int raises NotFound\n  raise NotFound.new\nend\n\
+             def show\n  puts {name}(1)\nend"
+        );
+        let errors = errors(&source).into_iter();
+        let errors = errors.map(|(place, text)| (place.to_string(), text));
+        errors.collect::<Vec<_>>()
+    };
+    let plain = errors_of("find").into_iter();
+    let plain = plain.map(|(place, text)| {
+        (
+            place.replace("find", "find!"),
+            text.replace("find", "find!"),
+        )
+    });
+    assert_eq!(errors_of("find!"), plain.collect::<Vec<_>>());
+}
+
+// Type.
+#[test]
+fn type_of_library_methods() {
+    program("puts [1].first! + 1, [1].last! + 1, [1].max! + 1, (1..2).min! + 1");
+    program("puts \"5\".to_i! + 1, \"5\".to_f! + 1.0");
+}
+
+/// `new!` and `spawn!` can only be ordinary names.
+#[test]
+fn own_methods_of_a_class_with_bang() {
+    program("class A\n  def self.new! : A\n    A.new\n  end\nend\nputs A.new! == A.new");
 }

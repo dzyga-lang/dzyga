@@ -15,7 +15,7 @@ use crate::lower::generic::give_types;
 use crate::lower::scopes::{Missing, ScopeId};
 use crate::lower::{Builder, Context, Item, LocalKind, ParamInfo, Ty, super_params};
 use crate::methods::{SUPER_LIBRARY, library_method};
-use crate::{Access, Bang, BlockSource, ClassId, FieldId, FuncId, InstrKind, Library, VarId};
+use crate::{Access, BlockSource, ClassId, FieldId, FuncId, InstrKind, Library, VarId};
 
 impl Context {
     /// Completes the class descriptions with what they get from their parents. We go without
@@ -759,15 +759,7 @@ fn add_new(methods: &mut Vec<MethodInfo>, known: Option<usize>, method: MethodIn
 }
 
 /// `known` is the number of the ancestor method with the same name.
-fn add_method(methods: &mut Vec<MethodInfo>, known: Option<usize>, mut method: MethodInfo) {
-    // A subclass may raise less, but `animal.find!` works for any of them.
-    let open = known.filter(|known| !methods[*known].private);
-    let raises = open.map(|known| methods[known].signature.bang);
-    if let Some(raises @ Bang::Raises { .. }) = raises {
-        let signature = Rc::get_mut(&mut method.signature);
-        let signature = signature.expect("nobody has the signature yet");
-        signature.bang = raises;
-    }
+fn add_method(methods: &mut Vec<MethodInfo>, known: Option<usize>, method: MethodInfo) {
     match known {
         Some(known) if !methods[known].private => {
             let owner = methods[known].owner;

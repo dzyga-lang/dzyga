@@ -709,7 +709,7 @@ fn comparable() {
 fn json() {
     check(
         "struct A\ninclude Json\nn : Int\nend\nA.new(n: 1).to_json\n\
-         JSON.parse!(\"[2]\", Array(Int))\nx = JSON.parse!(\"{\\\"n\\\": 2}\", A)\nx.n\n",
+         JSON.parse(\"[2]\", Array(Int))\nx = JSON.parse(\"{\\\"n\\\": 2}\", A)\nx.n\n",
         "=> \"{\\\"n\\\":1}\"\n=> [2]\n=> A(n: 2)\n=> 2\n",
     );
 }

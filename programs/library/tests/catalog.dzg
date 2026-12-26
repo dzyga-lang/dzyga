@@ -17,7 +17,7 @@ describe Library::Catalog do
 
   it "takes the book back" do
     catalog.lend("B1", reader)
-    assert catalog.give_back!("B1", reader) == 0
+    assert catalog.give_back("B1", reader) == 0
     assert catalog.give_back("B1", reader) == nil
     assert catalog.taken_by(reader).empty?
   end
@@ -26,7 +26,7 @@ describe Library::Catalog do
     catalog.lend("B1", reader)
     catalog.wait(16)
     assert catalog.late.size == 1
-    assert catalog.give_back!("B1", reader) == 2 * Library::FINE_PER_DAY
+    assert catalog.give_back("B1", reader) == 2 * Library::FINE_PER_DAY
     assert reader.fine == 10
   end
 
@@ -39,14 +39,14 @@ describe Library::Catalog do
     end
 
     it "says when the book will be back" do
-      catalog.lend!("B1", Library::Reader.new(name: "Vera", age: 50))
+      catalog.lend("B1", Library::Reader.new(name: "Vera", age: 50))
       e = assert_raises(Library::NoCopies) { catalog.lend("B1", reader) }
       assert e.back_on == 15
     end
 
     it "keeps the limit" do
-      catalog.lend!("B1", reader)
-      catalog.lend!("B2", reader)
+      catalog.lend("B1", reader)
+      catalog.lend("B2", reader)
       e = assert_raises(Library::Refused) { catalog.lend("B3", reader) }
       assert e.reason == Library::Reason.limit(2)
     end

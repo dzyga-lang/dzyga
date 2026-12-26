@@ -31,11 +31,9 @@ pub fn problem(around: Around, kind: &InstrKind) -> Option<String> {
         InstrKind::Method {
             receiver: object,
             name,
-            bang,
             ..
         } if let Ty::Class(id) = around.ty(*object) => match &**name {
             "to_s" => None,
-            _ if *bang => Some(format!("`{name}!`")),
             _ => Some(format!("method `{name}` of {}", classes[id].title())),
         },
         InstrKind::Member { object, name, .. } if let Ty::Class(id) = around.ty(*object) => {

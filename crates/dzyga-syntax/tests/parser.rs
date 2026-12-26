@@ -1244,16 +1244,20 @@ fn end_of_a_safe_chain() {
 }
 
 #[test]
-fn bang_in_a_declared_name() {
-    let message = "`save!` is not declared: it comes from `def save` by itself";
-    for (source, place) in [
-        ("def save! : Int\n  1\nend", "1:5"),
-        ("module M\n  def save! : Int\n    1\n  end\nend", "2:7"),
-        ("class A\n  def save! : Int\n    1\n  end\nend", "2:7"),
-        ("struct A\n  def save! : Int\n    1\n  end\nend", "2:7"),
-        ("class A\n  def self.save! : Int\n    1\n  end\nend", "2:12"),
+fn bang_in_a_name() {
+    let def = "def save! : Int\n  1\nend";
+    for source in [
+        def.to_string(),
+        format!("module M\n{def}\nend"),
+        format!("class A\n{def}\nend"),
+        format!("struct A\n{def}\nend"),
+        format!("actor A\n{def}\nend"),
+        format!("extend Int\n{def}\nend"),
+        "class A\n  def self.save! : Int\n    1\n  end\nend".into(),
+        "mixin A\n  abstract def save! : Int\nend".into(),
+        "test \"a\" do\n  stub A.save!\n  end\nend".into(),
     ] {
-        assert_eq!(error(source), format!("{place} {message}"), "{source}");
+        parse(&source).unwrap_or_else(|errors| panic!("{errors:?}\n{source}"));
     }
     let param = "a parameter name cannot have `!`";
     assert_eq!(error("def f(x! : Int)\nend"), format!("1:7 {param}"));
@@ -1263,6 +1267,10 @@ fn bang_in_a_declared_name() {
     assert_eq!(
         error("for x! in items\nend"),
         "1:5 a variable name cannot have `!`"
+    );
+    assert_eq!(
+        error("class A\n  def city!=(value : String)\n  end\nend"),
+        "2:11 expected new line, found `!=`"
     );
 }
 
@@ -4893,7 +4901,6 @@ fn errors_in_stubs() {
             "2:22",
             "cannot have default values",
         ),
-        ("stub A.b!\nend", "2:10", "cannot have `!`"),
         (
             "stub A.b forall T\nend",
             "2:12",

@@ -151,16 +151,6 @@ fn error_before_super() {
     prints(DOWN, code, "super\nUser(name: \"user 2\")\ndown\n");
 }
 
-#[test]
-fn bang_makes_a_panic() {
-    stops(
-        &format!("{DOWN}puts User.new!(2)\nUser.new!(1)"),
-        "super\nUser(name: \"user 2\")\n",
-        "User.new!(1)",
-        &["Down"],
-    );
-}
-
 // Subclasses
 
 const ADMIN: &str = "class User
@@ -476,10 +466,10 @@ end
 ";
     prints(
         class,
-        "puts A.new!(-1)\nputs B.new(-1, m: 4)\nputs B.new!(*[-1])",
+        "puts A.new(-1)\nputs B.new(-1, m: 4)\nputs B.new(*[-1])",
         "A(n: 1)\nB(n: 1, m: 4)\nB(n: 1, m: 3)\n",
     );
-    for call in ["A.new!(-2)", "B.new!(-2)"] {
+    for call in ["A.new(-2)", "B.new(-2)"] {
         let words = ["contract of `A` is broken: `invariant n > 0`"];
         stops(&format!("{class}{call}"), "", call, &words);
     }
@@ -649,4 +639,16 @@ fn broken_error_of_a_place() {
         "1 / n",
         "ZeroDivisionError: division by zero",
     );
+}
+
+#[test]
+fn new_with_a_bang() {
+    let source = format!("{DOWN}User.new!(1)");
+    let lowered = dzyga_ir::lower(&dzyga_syntax::parse(&source).unwrap());
+    let errors = lowered.checked().err().unwrap();
+    let [error] = &errors[..] else {
+        panic!("{errors:?}");
+    };
+    assert_eq!(&source[error.span.start..error.span.end], "User.new!(1)");
+    assert!(error.message.contains("write `new ?? panic"), "{error:?}");
 }

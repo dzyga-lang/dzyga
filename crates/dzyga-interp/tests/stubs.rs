@@ -194,9 +194,16 @@ fn methods_of_a_class() {
     let find = "User.find(id : Int) : User?";
     let code = "puts User.find(1) == nil\nputs Admin.find(1) == nil";
     check(&stubbed(find, "nil", code), &["true\ntrue\n"]);
-    let code = "User.find!(1)";
-    let source = stubbed(find, "nil", code);
-    check_failed(&source, "", code, &["`find!` got `nil`"]);
+    let code = "User.find(1) ?? panic(\"no user\")";
+    check_failed(
+        &stubbed(find, "nil", code),
+        "",
+        "panic(\"no user\")",
+        &["no user"],
+    );
+    let source = "class User\n  def self.find! : Int\n    1\n  end\nend\ntest \"a\" do\n  \
+                  stub User.find! : Int\n    2\n  end\n  puts User.find!\nend\n";
+    check(source, &["2\n"]);
 }
 
 #[test]

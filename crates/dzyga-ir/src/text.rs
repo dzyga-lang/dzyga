@@ -7,7 +7,6 @@
 //! `r0 = rescue %3 to b2` is a region: the blocks `b1 in r0` lie in it, an error from them goes to
 //! `%3` and to `b2`. `walks 1` is how many iterations were started before it.
 //! `r0 = finally to b2` catches any exit, the `finally` body itself lies in `r1 = finally body`.
-//! `r0 = bang` is a call with `!`: an error from it becomes a `panic`.
 //! `jump out b3` and `return out %4` are exits through `finally`, `resume` is its end.
 //! `call f(a.0, *%2)` is a call with `*items`, its arguments are matched to parameters at run time.
 //! `^1 x.0` is a variable one language block above. Built-in functions like `each` are not shown.
@@ -43,8 +42,8 @@ impl Display for Program {
                         write!(f, "rescue {} to b{handler}", var(function, error))?;
                     }
                     RegionKind::Finally { body } => write!(f, "finally to b{body}")?,
+                    RegionKind::Condition => write!(f, "condition")?,
                     RegionKind::FinallyBody => write!(f, "finally body")?,
-                    RegionKind::Bang => write!(f, "bang")?,
                 }
                 if region.walks > 0 {
                     write!(f, " walks {}", region.walks)?;
@@ -361,7 +360,6 @@ impl Program {
                     let literal = literal_note(*literal);
                     write!(f, "{}.{name} = {}{literal}", var(object), var(value))
                 }
-                InstrKind::NotNil { value, .. } => write!(f, "not nil {}", var(value)),
                 InstrKind::Puts(text) => {
                     write!(f, "puts({})", text.as_ref().map_or(String::new(), var))
                 }
@@ -449,7 +447,6 @@ impl Program {
                 InstrKind::Method {
                     receiver,
                     name,
-                    bang,
                     args,
                     written,
                     block,
@@ -457,8 +454,7 @@ impl Program {
                     let block = self.passed(function, block.as_ref());
                     let args = list(function, args);
                     let written = note(written);
-                    let bang = if *bang { "!" } else { "" };
-                    write!(f, "{}.{name}{bang}({args}){written}{block}", var(receiver))
+                    write!(f, "{}.{name}({args}){written}{block}", var(receiver))
                 }
             }?;
             writeln!(f)?;
@@ -502,13 +498,8 @@ impl Program {
                 let object = object.map_or(String::new(), |id| var(function, id) + "; ");
                 format!("call {}({object}{args}){rest}", self.functions[*func].name)
             }
-            SpreadCall::Method {
-                receiver,
-                name,
-                bang,
-            } => {
-                let bang = if *bang { "!" } else { "" };
-                format!("{}.{name}{bang}({args}){rest}", var(function, *receiver))
+            SpreadCall::Method { receiver, name } => {
+                format!("{}.{name}({args}){rest}", var(function, *receiver))
             }
             SpreadCall::Block { level } => format!("call ^{level} block({args}){rest}"),
             SpreadCall::Array => format!("[{args}]"),

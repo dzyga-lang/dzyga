@@ -4,7 +4,7 @@ use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Expr, Supervised, Supervisor};
 
 use super::scopes::{Missing, Named, Scope, path_names, with_article};
-use super::{Builder, Context, Item, split_bang};
+use super::{Builder, Context, Item};
 use crate::root::{Line, Pool, Root};
 use crate::{ClassId, Constant, InstrKind, Ty, VarId};
 
@@ -212,15 +212,14 @@ impl Builder<'_> {
     /// `Root.spawn(Account, balance: 100)`
     pub fn root_call(
         &mut self,
-        written: &str,
+        name: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        let (name, _) = split_bang(written);
         let problem = if name == "spawn" {
             match self.spawned(args, span) {
-                Ok(id) => return self.spawn_under_root(id, written, &args[1..], block, span),
+                Ok(id) => return self.spawn_under_root(id, &args[1..], block, span),
                 Err(problem) => problem,
             }
         } else {
@@ -271,7 +270,6 @@ impl Builder<'_> {
     fn spawn_under_root(
         &mut self,
         id: ClassId,
-        written: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
@@ -284,6 +282,6 @@ impl Builder<'_> {
         }
         // Everything that can have its own `spawn` is already computed.
         self.f.under_root = true;
-        self.make(id, &class, written, values, span)
+        self.make(id, &class, values, span)
     }
 }

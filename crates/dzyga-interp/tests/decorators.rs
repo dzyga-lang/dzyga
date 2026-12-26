@@ -238,21 +238,17 @@ fn method_is_not_called() {
 }
 
 #[test]
-fn call_with_a_bang() {
-    let user = "error NotFound\nend\nclass User\n  @logged\n  def load raises NotFound\n    \
+fn error_and_a_name_with_a_bang() {
+    let user = "error NotFound\nend\nclass User\n  @logged\n  def load! raises NotFound\n    \
                 raise NotFound.new\n  end\nend\n";
     check_panic(
         &format!("{LOGGED}{user}User.new.load!"),
-        "-> load\n",
-        "User.new.load!",
+        "-> load!\n",
+        "raise NotFound.new",
         &["NotFound"],
     );
-    check_panic(
-        &format!("{LOGGED}@logged\ndef find : Int?\n  nil\nend\nfind!"),
-        "-> find\n<- find\n",
-        "find!",
-        &["`nil`"],
-    );
+    let find = "@logged\ndef find! : Int\n  5\nend\nputs find!";
+    check(&format!("{LOGGED}{find}"), "-> find!\n<- find!\n5\n");
 }
 
 #[test]
@@ -360,7 +356,7 @@ fn call_is_not_a_value() {
         &["not allowed inside a lambda"],
     );
     check_error(&around("a", "call.run(5)"), "call", &["no arguments"]);
-    check_error(&around("a", "call.run!"), "call", &["`!`"]);
+    check_error(&around("a", "call.run!"), "call", &["`call.run`"]);
     check_error(&around("a", "call?.run"), "call", &["always exists"]);
 }
 

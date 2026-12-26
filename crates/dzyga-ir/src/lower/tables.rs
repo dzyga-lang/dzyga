@@ -6,9 +6,9 @@ use dzyga_syntax::{Op, Span};
 
 use super::blocks::BlockPlace;
 use super::scopes::{Named, ScopeId, TAKEN_CONSTANTS};
-use super::{Builder, Context, Item, path, split_bang};
+use super::{Builder, Context, Item, path};
 use crate::types::{self, Wants};
-use crate::{Bang, ConstId, Constant, InstrKind, Ty, VarId, Written};
+use crate::{ConstId, Constant, InstrKind, Ty, VarId, Written};
 
 /// What a shared table can do besides `[ ]`.
 pub const METHODS: [&str; 7] = ["size", "empty?", "key?", "keys", "values", "delete", UPDATE];
@@ -134,11 +134,10 @@ impl Builder<'_> {
         &mut self,
         id: ConstId,
         table: &Expr,
-        (written, args, block): (&str, &[Arg], Option<&BlockArg>),
+        (name, args, block): (&str, &[Arg], Option<&BlockArg>),
         hint: Ty,
         span: Span,
     ) -> VarId {
-        let (name, _) = split_bang(written);
         if !METHODS.contains(&name) {
             let has = METHODS.map(|name| format!("`{name}`")).join(", ");
             let table = &self.cx.constants[id].name;
@@ -150,10 +149,10 @@ impl Builder<'_> {
             return self.emit(InstrKind::Nil, span);
         }
         if name == UPDATE {
-            return self.update_table(id, table, (written, args, block), span);
+            return self.update_table(id, table, (name, args, block), span);
         }
         let object = self.table_place(id, table.span);
-        let value = self.object_call(None, object, (written, args, block), hint, span);
+        let value = self.object_call(None, object, (name, args, block), hint, span);
         match name {
             "keys" | "values" => self.emit(InstrKind::Message(value), span),
             // What is removed is not in the table any more.
@@ -166,7 +165,7 @@ impl Builder<'_> {
         &mut self,
         id: ConstId,
         table: &Expr,
-        (written, args, block): (&str, &[Arg], Option<&BlockArg>),
+        (_, args, block): (&str, &[Arg], Option<&BlockArg>),
         span: Span,
     ) -> VarId {
         let example = || format!("`{}.update(key) {{ |old| ... }}`", path(table));
@@ -200,25 +199,14 @@ impl Builder<'_> {
             ..BlockPlace::default()
         };
         let block = self.block_arg(UPDATE, block, &place);
-        let (_, bang) = split_bang(written);
-        let raises = self.f.ready.as_ref().is_some_and(|r| !r.thrown.is_empty());
-        if bang
-            && !raises
-            && let Err(message) = Bang::Useless.check(UPDATE)
-        {
-            self.type_error(span, message);
-        }
         let update = InstrKind::Method {
             receiver: target,
             name: UPDATE.into(),
-            bang: false,
             args: vec![key],
             written: Written::default(),
             block,
         };
-        self.guarded(bang, span, |b| {
-            b.emit_typed_call(update, Some(value_type), None, span)
-        })
+        self.emit_typed_call(update, Some(value_type), None, span)
     }
 
     /// `Sessions[key] += x`

@@ -105,19 +105,14 @@ fn no_call_after_async() {
 }
 
 #[test]
-fn bang_after_the_method() {
-    let words = &["`acc.async.first(...).await!`"];
+fn name_with_bang() {
+    let words = &["`first!`", "`first ?? panic"];
     check_error("users.async.first!", "users.async.first!", words);
-    check_error(
-        "x = users.async.find!(1)",
-        "users.async.find!(1)",
-        &["await!"],
-    );
-    check_ok("x = users.async.find(1).await!\ny = users.async.first.await!\nputs x + y");
+    check_ok("x = users.async.first.await ?? panic(\"a\")\nputs x + 1");
     check_error(
         "users.async.total.await!",
         "users.async.total.await!",
-        &["`!`", "`await`"],
+        &["`await!`", "`await ?? panic"],
     );
 }
 

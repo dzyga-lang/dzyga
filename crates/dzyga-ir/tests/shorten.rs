@@ -46,20 +46,14 @@ fn a_copy_stays_if_other_code_runs_before_the_operator() {
         "def f(a : Int) : Int\n  a + [1].map { |n| a = n }.first!\nend",
         "
 fn f(a.0)
-r0 = bang
 b0:
   %1 = a.0
   %2 = 1
   %3 = [%2]
   %4 = %3.map() { <block1> }
-  jump b1
-b1 in r0:
   %5 = %4.first!()
-  %6 = not nil %5
-  jump b2
-b2:
-  %7 = %1 + %6
-  return %7
+  %6 = %1 + %5
+  return %6
 
 fn <block1>(n.0)
 b0:

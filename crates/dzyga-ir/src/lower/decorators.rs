@@ -12,12 +12,10 @@ use dzyga_syntax::{Error, Span, plain_name};
 use super::classes::{Before, ClassInfo, is_operator};
 use super::contracts::wrappers;
 use super::scopes::{Scope, ScopeId};
-use super::{
-    Builder, Context, Local, LocalKind, Owner, ParamInfo, Place, Signature, sign, split_bang,
-};
+use super::{Builder, Context, Local, LocalKind, Owner, ParamInfo, Place, Signature, sign};
 use crate::names::SELF;
 use crate::types::told;
-use crate::{Bang, End, FuncId, Function, InstrKind, Package, Params, Recall, SlotId, Ty, VarId};
+use crate::{End, FuncId, Function, InstrKind, Package, Params, Recall, SlotId, Ty, VarId};
 
 mod find;
 
@@ -432,7 +430,6 @@ impl Context {
             gives: Ty::Nil,
             forall: Params::default(),
             on: None,
-            bang: Bang::Useless,
             block: None,
             block_name: None,
             is_dynamic: self.is_dynamic(text.name_span),
@@ -662,13 +659,12 @@ impl Builder<'_> {
         &mut self,
         receiver: &Expr,
         safe: bool,
-        (written, args, block): (&str, &[Arg], Option<&BlockArg>),
+        (name, args, block): (&str, &[Arg], Option<&BlockArg>),
         span: Span,
     ) -> VarId {
         let ExprKind::Local(call) = &receiver.kind else {
             unreachable!("`is_around_call` has checked it");
         };
-        let (name, bang) = split_bang(written);
         let (in_lambda, of_test) = match self.local(call) {
             Some((_, LocalKind::Call { in_lambda, of_test })) => (*in_lambda, *of_test),
             _ => (false, false),
@@ -691,8 +687,6 @@ impl Builder<'_> {
             Some(format!(
                 "`{call}` always exists, write it with a dot: `{call}.{name}`"
             ))
-        } else if bang {
-            Some(Bang::after_call(&format!("{call}.{name}")))
         } else if !args.is_empty() || block.is_some() {
             Some(format!("`{call}.{name}` takes no arguments and no block"))
         } else {

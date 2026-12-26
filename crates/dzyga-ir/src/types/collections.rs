@@ -7,6 +7,8 @@ use super::{
     wrong_count,
 };
 use crate::ir::{extended_types, have_common, inherits, related};
+use dzyga_syntax::bang_hint;
+
 use crate::names::{AWAIT, similar};
 use crate::parallel::{LIMIT, NEEDS_LIMIT, PARALLEL_MAP};
 use crate::{
@@ -146,12 +148,16 @@ const ARRAY: &[Row] = &[
     ("empty?", Takes::Nothing, Gives::Type(Ty::Bool)),
     ("first", Takes::Nothing, Gives::MaybeItem),
     ("last", Takes::Nothing, Gives::MaybeItem),
+    ("first!", Takes::Nothing, Gives::Item),
+    ("last!", Takes::Nothing, Gives::Item),
     ("include?", Takes::Item, Gives::Type(Ty::Bool)),
     ("sum", Takes::Nothing, Gives::Item),
     ("sort", Takes::Nothing, Gives::Same),
     ("sort_in_place", Takes::Nothing, Gives::Same),
     ("max", Takes::Nothing, Gives::MaybeItem),
     ("min", Takes::Nothing, Gives::MaybeItem),
+    ("max!", Takes::Nothing, Gives::Item),
+    ("min!", Takes::Nothing, Gives::Item),
     ("join", Takes::MaybeText, Gives::Type(Ty::Text)),
     EACH,
     MAP,
@@ -191,6 +197,7 @@ const ENUMERABLE: &[Row] = &[
     ("count", CONDITION, Gives::Type(Ty::Int)),
     ("include?", Takes::Item, Gives::Type(Ty::Bool)),
     ("first", Takes::Nothing, Gives::MaybeItem),
+    ("first!", Takes::Nothing, Gives::Item),
     ("to_a", Takes::Nothing, Gives::Items),
     ("flat_map", VALUE, Gives::Flat),
     ("reduce", Takes::Fold, Gives::Folded),
@@ -203,6 +210,8 @@ const ENUMERABLE: &[Row] = &[
     ("sort_by", VALUE, Gives::Items),
     ("max", Takes::Nothing, Gives::MaybeItem),
     ("min", Takes::Nothing, Gives::MaybeItem),
+    ("max!", Takes::Nothing, Gives::Item),
+    ("min!", Takes::Nothing, Gives::Item),
     ("max_by", VALUE, Gives::MaybeItem),
     ("min_by", VALUE, Gives::MaybeItem),
     (PARALLEL_MAP, Takes::Limit, Gives::Mapped),
@@ -1064,14 +1073,9 @@ impl Known<'_> {
                 self.spread_fits(params, &format!("`{name}`"), spread, "")?;
                 Ok((self.call)(*func))
             }
-            SpreadCall::Method {
-                receiver,
-                name,
-                bang,
-            } => {
+            SpreadCall::Method { receiver, name } => {
                 let call = Dotted {
                     name,
-                    bang: *bang,
                     args: &spread.args,
                     written: &spread.written,
                     block: spread.block.is_some(),
@@ -1233,6 +1237,11 @@ impl Known<'_> {
         }
         let known = builtin_methods(receiver).into_iter();
         let known = known.chain(block_methods(receiver));
+        if let Some(plain) = name.strip_suffix('!')
+            && known.clone().any(|known| known == plain)
+        {
+            return bang_hint(name);
+        }
         match similar(name, known) {
             Some(name) => format!(", maybe you meant `{name}`"),
             None => String::new(),
@@ -1247,12 +1256,6 @@ impl Known<'_> {
         let plain = builtin_methods(receiver).contains(&name);
         let is_common = matches!(name, "to_s" | "hash") || super::is_to_json(receiver, name);
         (plain || is_common).then_some(false)
-    }
-
-    /// Whether the method can give `nil`: then `!` after it has a meaning.
-    pub fn may_give_nil(&self, receiver: Ty, name: &str, args: usize) -> bool {
-        let row = row(receiver, name, args);
-        row.is_some_and(|(.., gives)| matches!(gives, Gives::MaybeItem | Gives::MaybeValue))
     }
 
     /// A built-in method of a number, a range or a collection. The name is already checked.
@@ -1393,7 +1396,7 @@ impl Known<'_> {
                 "adds numbers",
                 "the elements here are",
             ),
-            "sort" | "sort_in_place" | "max" | "min" => {
+            "sort" | "sort_in_place" | "max" | "min" | "max!" | "min!" => {
                 (item, has_order(item), order, "the elements here are")
             }
             "sort_by" | "max_by" | "min_by" => {

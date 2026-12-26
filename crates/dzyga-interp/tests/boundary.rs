@@ -651,13 +651,10 @@ fn implicit_calls_can_only_panic() {
 
 #[test]
 fn bang() {
-    check(ADD, "puts add!(1, 2)", "3\n");
-    check_error(ADD, "add!(1, 2) + 1", "add!(1, 2)", &["Dynamic"]);
-    check_panic(ADD, "give!(nil)", "", "give!(nil)", &["nil"]);
-    let lib = "# dynamic\nerror Bad\nend\ndef f\n  raise Bad\nend\nclass User\n  def go : Int\n    5\n  end\n\
-               end";
-    check_panic(lib, "f!", "", "f!", &["Bad"]);
-    check(lib, "user = User.new!\nputs user.go!", "5\n");
+    let words = &["`add!`", "write `add ?? panic"];
+    check_error(ADD, "puts add!(1, 2)", "add!(1, 2)", words);
+    let lib = "# dynamic\ndef add!(a, b) : Int\n  a + b\nend";
+    check(lib, "puts add!(1, 2)", "3\n");
 }
 
 // All places where ordinary code gets a value
@@ -821,12 +818,7 @@ fn wrong_value_never_gets_into_ordinary_code() {
 fn values_that_ordinary_code_takes_itself() {
     let lib = "# dynamic\nLIMIT : Int = \"BAD\"\ndef give(&block) : Int\n  block.call(1)\n  \"BAD\"\n\
                end\nclass Box\n  value : Int = \"BAD\"\nend";
-    for value in [
-        "LIMIT",
-        "(give { |x| x })",
-        "Box.new.value",
-        "Box.new!.value",
-    ] {
+    for value in ["LIMIT", "(give { |x| x })", "Box.new.value"] {
         let place = format!("{value}.as(Int)");
         let main = format!("puts 1\nputs {place}");
         let End::Output(output, Some((_, message))) = launch(lib, &main) else {
@@ -1194,6 +1186,10 @@ const METHODS: &[(&str, &str, &str, &str)] = &[
     ("[1, 2]", "sort_in_place", "", ""),
     ("[1, 2]", "max", "", ""),
     ("[1, 2]", "min", "", ""),
+    ("[1, 2]", "first!", "", ""),
+    ("[1, 2]", "last!", "", ""),
+    ("[1, 2]", "max!", "", ""),
+    ("[1, 2]", "min!", "", ""),
     ("[1, 2]", "each { |n| n }", "Array(Int)", "Array(Int)"),
     (
         "[1, 2]",
@@ -1239,6 +1235,9 @@ const METHODS: &[(&str, &str, &str, &str)] = &[
     ("[1, 2]", "sort_by { |n| n }", "Array(Int)", "Array(Int)"),
     ("[1, 2]", "max_by { |n| n }", "", ""),
     ("[1, 2]", "min_by { |n| n }", "", ""),
+    ("Set[1]", "first!", "", ""),
+    ("Set[1]", "max!", "", ""),
+    ("Set[1]", "min!", "", ""),
     ("Set[1]", "first", "", ""),
     ("Set[1]", "first(1)", "Array(Int)", "Array(Int)"),
     (
@@ -1283,6 +1282,9 @@ const METHODS: &[(&str, &str, &str, &str)] = &[
     ("Set[1]", "min", "", ""),
     ("Set[1]", "max_by { |n| n }", "", ""),
     ("Set[1]", "min_by { |n| n }", "", ""),
+    ("(1..2)", "first!", "", ""),
+    ("(1..2)", "max!", "", ""),
+    ("(1..2)", "min!", "", ""),
     ("(1..2)", "first", "", ""),
     ("(1..2)", "first(1)", "Array(Int)", "Array(Dynamic)"),
     (

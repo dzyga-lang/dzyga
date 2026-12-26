@@ -9,8 +9,9 @@ rescue e : Error
   puts "day #{catalog.today}: sorry, #{e.message}"
 end
 
-def give_back(catalog : Library::Catalog, code : String, reader : Library::Reader)
-  text = case catalog.give_back!(code, reader)
+def give_back(catalog : Library::Catalog, code : String, reader : Library::Reader) raises Library::UnknownBook
+  text = case catalog.give_back(code, reader)
+    in nil then "it was not taken"
     in 0   then "nothing to pay"
     in sum then "late, the fine is #{sum}"
   end
@@ -55,4 +56,4 @@ puts olga, petro
 
 puts "The most popular: #{catalog.most_popular?.to_s ?? "nothing"}"
 puts "For Petro: #{catalog.search { |book| book.for_age?(petro.age) }.map(&:code)}"
-puts "Free copies of Cosmos: #{catalog.available(catalog.find!("C1"))}"
+puts "Free copies of Cosmos: #{catalog.available(catalog.find("C1"))}"

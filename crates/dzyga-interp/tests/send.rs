@@ -105,18 +105,16 @@ fn field() {
 
 #[test]
 fn name_with_a_bang() {
-    prints("puts \"5\".send(:to_i!)", "5\n");
-    stops("\"a\".send(:to_i!)", &["`to_i!` got `nil`"]);
-    stops("calc.send(:none!)", &["`none!` got `nil`"]);
-    stops("calc.send(:bad!)", &["PanicError: Oops: x"]);
+    prints("puts \"5\".send(:to_i!), [3, 7].send(:max!)", "5\n7\n");
+    stops("\"a\".send(:to_i!)", &["`to_i!` needs a text with `Int`"]);
     stops(
-        "calc.send(:twice!) { |n| break nil }",
-        &["`twice!` got `nil`"],
+        "calc.send(:none!)",
+        &["`Calc` has no method `none!`", "write `none ?? panic"],
     );
-    stops("calc.send(:add!, 1)", &["`!` after `add` changes nothing"]);
-    stops("calc.send!(:none)", &["`send!` got `nil`"]);
-    prints("puts calc.send(:twice!) { |n| n + 1 }", "3\n");
+    stops("calc.send!(:none)", &["`Calc` has no method `send!`"]);
     prints("x = calc.send(:bad) rescue 5\nputs x", "5\n");
+    let own = "class A\n  def save! : Int\n    1\n  end\nend\n";
+    prints(&format!("{own}puts A.new.send(:save!)"), "1\n");
 }
 
 #[test]
@@ -182,8 +180,8 @@ fn question_about_a_name_with_a_bang() {
     prints("puts \"a\".respond_to?(:to_i!)", "true\n");
     prints("puts \"a\".respond_to?(:size!)", "false\n");
     prints(
-        "puts calc.respond_to?(:none!), calc.respond_to?(:add!)",
-        "true\nfalse\n",
+        "puts calc.respond_to?(:none!), [1].respond_to?(:max!)",
+        "false\ntrue\n",
     );
 }
 

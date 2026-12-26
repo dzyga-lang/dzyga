@@ -5,7 +5,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use dzyga_ir::{Bang, Miss, Program};
+use dzyga_ir::{Miss, Program};
 use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
 
@@ -257,7 +257,7 @@ fn stand_in(
     name: Rc<str>,
 ) -> (Frame, Rc<Future>) {
     let span = place(program, frames);
-    let future = Future::of(actor.clone(), name, Bang::Useless, Limit::default(), span);
+    let future = Future::of(actor.clone(), name, Limit::default(), span);
     frames.mail.add(&future);
     let top = frames.len() - 1;
     let place = frames.iter().rposition(Frame::is_own_code).unwrap_or(top);

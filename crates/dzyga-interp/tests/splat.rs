@@ -235,18 +235,17 @@ fn splat_with_a_name_a_block_and_a_bang() {
         "items = [\"a\", \"b\"]\nputs join(*items, mark: \"+\"), calc.join(*items, mark: \"+\")
 each_name(*items) { |name| puts name }\neach_name(*items, &->(name) { puts name })
 def find(*ids : Int) : Int?\n  ids.first\nend
-puts find!(*[7])",
+puts find(*[7])",
         "[\"a\", \"b\"]+\n[\"a\", \"b\"]+\na\nb\na\nb\n7\n",
     );
-    panics(
-        "def find(*ids : Int) : Int?\n  ids.first\nend\nfind!(*[])",
-        "find!(*[])",
-        "PanicError: `find!` got `nil` instead of a value",
+    check(
+        "def find!(*ids : Int) : Int\n  ids.first!\nend\nputs find!(*[7])",
+        "7\n",
     );
     panics(
-        "error Lost\nend\ndef find(*ids : Int) : Int raises Lost\n  raise Lost\nend\nfind!(*[1])",
-        "find!(*[1])",
-        "PanicError: Lost",
+        "def find!(*ids : Int) : Int\n  ids.first!\nend\nfind!(*[])",
+        "ids.first!",
+        "EmptyError: `first!` needs at least one element, and there are none",
     );
 }
 

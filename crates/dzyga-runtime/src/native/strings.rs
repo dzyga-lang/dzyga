@@ -12,6 +12,7 @@ use super::arrays::Array;
 use super::{Site, numbers, output, panic, range};
 use crate::error_kind::ErrorKind;
 use crate::heap::{Heap, Object, Shape};
+use crate::not_a_number;
 use crate::strings::{at, chars, index, pad, quoted, repeat, size, slice, split, strip};
 use crate::strings::{parse_float, parse_int};
 
@@ -283,6 +284,26 @@ pub unsafe extern "C" fn dzyga_string_to_f(text: *const Head, result: *mut f64) 
         *result = number.unwrap_or(0.0);
         number.is_some()
     }
+}
+
+/// # Safety
+/// `text` is a live string.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_string_need_int(site: &Site, text: *const Head) -> i64 {
+    // SAFETY: the caller promises this.
+    let text = unsafe { get(text) };
+    let number = parse_int(text).ok_or_else(|| not_a_number("to_i!", text));
+    check(site, ErrorKind::Parse, number)
+}
+
+/// # Safety
+/// See `dzyga_string_need_int`.
+#[cfg_attr(dzyga_native, unsafe(no_mangle))]
+pub unsafe extern "C" fn dzyga_string_need_float(site: &Site, text: *const Head) -> f64 {
+    // SAFETY: the caller promises this.
+    let text = unsafe { get(text) };
+    let number = parse_float(text).ok_or_else(|| not_a_number("to_f!", text));
+    check(site, ErrorKind::Parse, number)
 }
 
 /// # Safety

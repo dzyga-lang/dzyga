@@ -13,7 +13,7 @@ use dzyga_syntax::ast::{
 use super::ClassInfo;
 use crate::ir::BinaryOp;
 use crate::lower::scopes::{Missing, Named, Scope, path_names};
-use crate::lower::{Builder, Context, Owner, Place, split_bang};
+use crate::lower::{Builder, Context, Owner, Place};
 use crate::names::similar;
 use crate::{Access, ClassId, End, FieldId, FuncId, Function, InstrKind, Ty, VarId};
 
@@ -304,12 +304,11 @@ impl Builder<'_> {
     /// `build(User, :admin, name: "Oleg")`, `build_list(User, 3)` or `sequence` in a wrong place.
     pub fn factory_call(
         &mut self,
-        written: &str,
+        name: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        let (name, _) = split_bang(written);
         let problem = if !self.in_tests {
             Some(format!(
                 "there is no function `{name}`, and `{name}` of factories only works in tests"
@@ -367,7 +366,7 @@ impl Builder<'_> {
                     values[made.field] = Some(value);
                 }
             }
-            b.make(id, &class, written, (values, wrong_args), span)
+            b.make(id, &class, (values, wrong_args), span)
         };
         match count {
             None => make(self, values),

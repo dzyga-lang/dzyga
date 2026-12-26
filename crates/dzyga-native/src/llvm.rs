@@ -79,6 +79,8 @@ declare zeroext i1 @dzyga_string_end_with(ptr, ptr)
 declare i64 @dzyga_string_index(ptr, ptr)
 declare zeroext i1 @dzyga_string_to_i(ptr, ptr)
 declare zeroext i1 @dzyga_string_to_f(ptr, ptr)
+declare i64 @dzyga_string_need_int(ptr, ptr)
+declare double @dzyga_string_need_float(ptr, ptr)
 declare ptr @dzyga_string_strip(ptr, ptr)
 declare ptr @dzyga_string_downcase(ptr, ptr)
 declare ptr @dzyga_string_upcase(ptr, ptr)
@@ -713,14 +715,6 @@ impl<'a, 'm> Code<'a, 'm> {
                 self.with_range(target, kind, span);
                 false
             }
-            InstrKind::NotNil {
-                value,
-                name,
-                receiver,
-            } => {
-                self.not_nil(target, *value, (name, receiver.is_some()), span);
-                false
-            }
             InstrKind::Binary {
                 op, left, right, ..
             } if self.compares_nil(*op, [*left, *right]) => {
@@ -821,7 +815,6 @@ impl<'a, 'm> Code<'a, 'm> {
             | InstrKind::Plain(id)
             | InstrKind::Ready(id)
             | InstrKind::Field { object: id, .. }
-            | InstrKind::NotNil { value: id, .. }
             | InstrKind::Data { value: id, .. }
             | InstrKind::Part { value: id, .. }
             | InstrKind::CheckTuple { value: id, .. }

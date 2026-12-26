@@ -694,7 +694,7 @@ fn env_file_of_a_spin() {
 #[test]
 fn dynamic_file_and_debugger_in_a_spin() {
     let http = "# dynamic\nmodule Http\n  def get(x) : Int\n    debugger\n    x\n  end\nend\n";
-    let main = ("app/main.dzg", "puts Http.get!(5)\n");
+    let main = ("app/main.dzg", "puts Http.get(5)\n");
     let files = [USES_HTTP, EMPTY, ("http/http.dzg", http), main];
     let folder = save("dynamic", &files);
     let args = ["run", "app/main.dzg"];
@@ -713,7 +713,7 @@ const DYNAMIC_HTTP: (&str, &str) = (
 
 #[test]
 fn dynamic_spin_is_not_allowed() {
-    let main = ("app/main.dzg", "puts Http.get!(\"a\")\n");
+    let main = ("app/main.dzg", "puts Http.get(\"a\")\n");
     let uses = |command: &str| format!("{command}\n{}", USES_HTTP.1);
     let banned = uses("allow_dynamic false");
     let test = ("app/tests/a.dzg", "test \"a\" do\n  assert 1 == 1\nend\n");
@@ -751,7 +751,7 @@ fn own_dynamic_files_and_tests_of_a_spin() {
     let banned = format!("allow_dynamic false\n{}", USES_HTTP.1);
     let files = [
         ("app/Spinfile", &*banned),
-        ("app/main.dzg", "puts Http.get(own!(\"a\").as(String))\n"),
+        ("app/main.dzg", "puts Http.get(own(\"a\").as(String))\n"),
         ("app/own.dzg", "# dynamic\ndef own(x) : String\n  x\nend\n"),
         EMPTY,
         HTTP,
@@ -774,7 +774,7 @@ fn allow_dynamic_in_a_spin() {
         ("billing/Spinfile", banned),
         (
             "billing/billing.dzg",
-            "module Billing\n  def bill : String\n    Http.get!(\"a\").as(String)\n  end\nend\n",
+            "module Billing\n  def bill : String raises Error\n    Http.get(\"a\").as(String)\n  end\nend\n",
         ),
         EMPTY,
         DYNAMIC_HTTP,

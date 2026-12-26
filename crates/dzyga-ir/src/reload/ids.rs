@@ -257,7 +257,6 @@ fn instr(ids: &mut dyn Ids, kind: &mut InstrKind) {
         | InstrKind::NoBranch { .. }
         | InstrKind::Ready(_)
         | InstrKind::SetName { .. }
-        | InstrKind::NotNil { .. }
         | InstrKind::Puts(_)
         | InstrKind::Raised(_)
         | InstrKind::Unexpected { .. }

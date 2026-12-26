@@ -357,11 +357,10 @@ impl Names {
     pub fn at_home(
         &self,
         id: usize,
-        written: &str,
+        name: &str,
         of_mixin: Option<&HashMap<String, usize>>,
     ) -> Option<Meaning> {
         let home = self.home(id);
-        let name = written.strip_suffix('!').unwrap_or(written);
         if self.homes[id].in_mixin {
             if let Some(id) = of_mixin.and_then(|macros| macros.get(name)) {
                 return Some(Meaning::Macro(*id));
