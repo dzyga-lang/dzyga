@@ -320,8 +320,9 @@ impl<W: Write> Server<W> {
                 Key::Project(root) => find_root(root).filter(|found| found == root),
                 Key::File(_) => None,
             };
-            let problems = if root.is_none() && open.is_empty() {
-                // The file is closed, or the project is not a project any more.
+            let problems = if root.is_none() && (is_project || open.is_empty()) {
+                // The file is closed, or the project is not a project any more: then its files are
+                // checked one by one, and `open` has files of other projects too.
                 self.programs.remove(&key);
                 Vec::new()
             } else {
