@@ -164,6 +164,7 @@ impl Code<'_, '_> {
 
     /// Adds a value right in a text to the line being printed: `nil` is an empty text there.
     pub fn show_text(&mut self, pointer: &str, ty: Ty, span: Span) {
+        let ty = self.module.unwrapped(ty);
         let Ty::Optional(_) = ty else {
             return self.show_value(pointer, ty, span);
         };
@@ -175,7 +176,7 @@ impl Code<'_, '_> {
         let (some, end) = (self.name(), self.name());
         self.line(&format!("br i1 {there}, label %l{some}, label %l{end}"));
         writeln!(self.text, "l{some}:").unwrap();
-        self.show_value(pointer, self.module.bare(ty), span);
+        self.show_text(pointer, self.module.bare(ty), span);
         self.line(&format!("br label %l{end}"));
         writeln!(self.text, "l{end}:").unwrap();
     }

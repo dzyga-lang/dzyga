@@ -354,6 +354,11 @@ impl<'a> Origins<'a> {
                 // written back.
                 InstrKind::Copy(_) => Origin::Variable,
                 InstrKind::Const(id) => Origin::Constant(*id),
+                InstrKind::Field { class, field, .. }
+                    if self.program.classes[*class].is_wrapper =>
+                {
+                    Origin::Closed(*class, *field)
+                }
                 InstrKind::Field { object, .. } => self.in_object(*object),
                 InstrKind::Outer(var) => self.outer(*var),
                 InstrKind::Load(cell) => match self.made.get(cell) {
@@ -413,7 +418,8 @@ impl<'a> Origins<'a> {
         if class.setter(name).is_some() {
             return Origin::Setter(path.to_string());
         }
-        if !class.fields[field].is_open(classes, from) && !class.is_struct() {
+        let is_closed = !class.fields[field].is_open(classes, from) && !class.is_struct();
+        if is_closed || class.is_wrapper {
             return Origin::Closed(id, field);
         }
         self.in_object(object)
@@ -654,6 +660,9 @@ pub fn check(program: &Program, id: FuncId, changing: &HashSet<FuncId>) -> Vec<E
                 }
                 Origin::Setter(path) => format!("`{path}` has its own setter"),
                 Origin::Copy => "it is a copy, the change would be lost".into(),
+                Origin::Closed(class, _) if program.classes[class].is_wrapper => {
+                    program.classes[class].never_written()
+                }
                 Origin::Closed(class, field) => {
                     let class = &program.classes[class];
                     let (field, class) = (&class.fields[field], class.title());

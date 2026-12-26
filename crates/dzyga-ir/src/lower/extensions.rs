@@ -506,8 +506,8 @@ impl Context {
             }
         };
         let class = &self.classes[id];
-        let is_struct = class.kind == ClassKind::Struct;
-        if is_common || is_struct && name == "with" || class.has_library(name) {
+        let has_with = class.kind == ClassKind::Struct && !class.is_wrapper;
+        if is_common || has_with && name == "with" || class.has_library(name) {
             return Some(class.title());
         }
         // What the extension itself has added does not count.

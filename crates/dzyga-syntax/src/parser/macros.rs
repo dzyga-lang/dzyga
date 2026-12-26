@@ -897,6 +897,7 @@ impl Parser<'_> {
             idle_stop: None,
             name: String::new(),
             name_span: nowhere,
+            is_wrapper: false,
             params: Vec::new(),
             parent: None,
             parent_args: Vec::new(),

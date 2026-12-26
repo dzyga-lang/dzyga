@@ -593,7 +593,12 @@ impl Plan {
                 for (id, value) in fields {
                     let field = maker.fields.iter().find(|field| field.id == *id);
                     let field = field.expect("the plan is for this class");
-                    all.push(format!("{}: {}", field.name, value.code(field.given, at)));
+                    let value = value.code(field.given, at);
+                    all.push(if at.program.classes[maker.class].is_wrapper {
+                        value
+                    } else {
+                        format!("{}: {value}", field.name)
+                    });
                 }
                 let class = super::shapes::name(at.program, ty);
                 if all.is_empty() {

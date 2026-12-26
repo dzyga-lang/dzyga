@@ -1943,3 +1943,32 @@ fn a_patch_of_a_spin() {
         "{problems:?}"
     );
 }
+
+#[test]
+fn struct_of_one_value() {
+    let text = "\
+struct OrderId(Int)
+struct Last(OrderId)
+def show(id : OrderId) : Int
+  id.value
+end
+last = Last.new(OrderId.new(5))
+puts show(last.value)
+case last
+in Last(OrderId(n)) then puts n
+end
+";
+    let pairs = [
+        ("(id : §OrderId", "1:7-14"),
+        ("Last(§OrderId)\ndef", "1:7-14"),
+        ("new(§OrderId.new", "1:7-14"),
+        ("in Last(§OrderId", "1:7-14"),
+        ("id.§value", "1:15-18"),
+        ("last.§value", "2:12-19"),
+        ("puts §n", "9:16-17"),
+    ];
+    check_places("lsp_one_value", text, &pairs);
+    let (mut editor, path) = one("lsp_one_value_hover", text);
+    assert_eq!(editor.code(&path, "(id : §OrderId"), "struct OrderId(Int)");
+    assert_eq!(editor.code(&path, "last.§value"), "Last.value : OrderId");
+}

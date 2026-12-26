@@ -681,3 +681,22 @@ fn error_from_the_top_in_an_example() {
     let (code, out, errors) = dzyga(&folder, &["test"], "");
     assert_eq!(code, Some(0), "{out}{errors}");
 }
+
+#[test]
+fn struct_of_one_value() {
+    let source = "# A number of an order.\nstruct OrderId(Int)\n  invariant value > 0\n\n  \
+                  # Where it is on the site.\n  def link : String\n    \"/orders/#{value}\"\n  \
+                  end\nend\n";
+    let folder = save("one_value", &[("Spinfile", ""), ("a.dzg", source)]);
+    check_doc(
+        &folder,
+        "OrderId",
+        "struct OrderId(Int)\n\nA number of an order.\n\nvalue : Int\n\nlink : String\n  \
+         Where it is on the site.\n\nFile:     a.dzg:2\n",
+    );
+    check_doc(
+        &folder,
+        "OrderId.value",
+        "OrderId.value : Int\n\nFile:     a.dzg:2\n",
+    );
+}

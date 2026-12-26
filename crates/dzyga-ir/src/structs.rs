@@ -6,6 +6,7 @@ use dzyga_syntax::{bang_hint, is_hidden};
 
 use crate::ir::inherits;
 use crate::names::{ON_START, is_hook, similar};
+use crate::types::TO_JSON;
 use crate::{
     Access, Class, ClassId, Classes, Field, FieldId, Literal, Method, MethodParam, Written,
     missing_argument, rest_by_name,
@@ -18,7 +19,7 @@ pub enum Use {
     Method(usize),
     Field(FieldId),
     With,
-    /// The built-in `to_s` or `hash`.
+    /// The built-in `to_s` or `hash`, and `to_json` of a struct of one value.
     Common,
 }
 
@@ -67,6 +68,14 @@ impl Class {
         }
         match name {
             "to_s" | "hash" => return Ok(Use::Common),
+            TO_JSON if own.is_wrapper => return Ok(Use::Common),
+            "with" if own.is_wrapper => {
+                let class = &own.name;
+                return Err(format!(
+                    "`{class}` has only one value and no `with`. Create a new one: \
+                     `{class}.new(...)`"
+                ));
+            }
             "with" if own.is_struct() => return Ok(Use::With),
             _ => {}
         }
@@ -142,6 +151,9 @@ impl Class {
         if own.is_config {
             let config = own.title();
             return Err(format!("{config} never changes, neither do its fields"));
+        }
+        if own.is_wrapper {
+            return Err(own.never_written());
         }
         if !field.is_open(classes, from) {
             let (class, why) = (&own.name, field.closed());

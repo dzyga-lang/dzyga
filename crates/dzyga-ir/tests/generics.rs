@@ -179,7 +179,7 @@ fn a_parameter_has_a_free_name() {
         &[("User", &["already a type `User`"])],
     );
     wrong_alone(
-        "struct Box(Int)\nend\n",
+        "class Box(Int)\nend\n",
         &[("Int", &["already a type `Int`"])],
     );
     wrong_alone("enum Box(Box)\n  a\nend\n", &[("Box", &["already"])]);

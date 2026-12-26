@@ -226,6 +226,7 @@ impl Context {
             keyed: own.keyed,
             hidden: own.hidden,
             is_config: own.is_config,
+            is_wrapper: own.is_wrapper,
             code: own.code,
             is_dynamic: own.is_dynamic,
             package: own.package.clone(),
@@ -1237,6 +1238,7 @@ fn without_bodies(class: &Class) -> Class {
         parent_args: class.parent_args.clone(),
         methods: methods.collect(),
         fields: class.fields.clone(),
+        is_wrapper: class.is_wrapper,
         ..no_text(class.kind)
     }
 }
@@ -1250,6 +1252,7 @@ pub fn no_text(kind: ClassKind) -> Class {
         idle_stop: None,
         name: String::new(),
         name_span: Span { start: 0, end: 0 },
+        is_wrapper: false,
         params: Vec::new(),
         parent: None,
         parent_args: Vec::new(),

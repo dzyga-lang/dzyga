@@ -362,7 +362,7 @@ impl Module<'_> {
             Ty::Text => "  %v = load ptr, ptr %p\n  call void @dzyga_text_string(ptr %v)\n".into(),
             Ty::Optional(_) => self.show_there(item, "%p"),
             Ty::Array(_) => self.join_inside(),
-            _ => self.show_part(item, "%p", "%v"),
+            _ => self.show_wrapped(item, "%p", ""),
         };
         let [params, _] = self.show_context(array);
         // Each element is a text of its own, so the count of nested values begins anew.

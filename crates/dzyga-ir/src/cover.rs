@@ -311,7 +311,11 @@ impl Cover<'_> {
         fields.dedup_by_key(|(field, _)| *field);
         let about = &self.classes[id];
         let fields = fields.into_iter();
-        let fields = fields.map(|(id, ty)| (id, about.fields[id].name.to_string(), ty));
+        let label = |id: FieldId| match about.is_wrapper {
+            true => String::new(),
+            false => format!("{}: ", about.fields[id].name),
+        };
+        let fields = fields.map(|(id, ty)| (id, label(id), ty));
         Part {
             name: about.name.to_string(),
             kind: Kind::Struct(id, fields.collect()),
@@ -359,6 +363,7 @@ enum Kind {
     /// An object of exactly this class.
     Object(ClassId),
     /// The fields somebody looks at: their names and types.
+    /// The text is what stands before the pattern: `x: `.
     Struct(ClassId, Vec<(FieldId, String, Ty)>),
     /// `None` is any value that is not in the branches.
     Key(Option<String>),
@@ -378,7 +383,7 @@ impl Part {
         match &self.kind {
             Kind::Struct(_, fields) => {
                 let fields = fields.iter().zip(data);
-                let fields = fields.map(|((_, name, _), value)| format!("{name}: {value}"));
+                let fields = fields.map(|((_, label, _), value)| format!("{label}{value}"));
                 format!("{name}({})", fields.collect::<Vec<_>>().join(", "))
             }
             _ if data.is_empty() => name.clone(),

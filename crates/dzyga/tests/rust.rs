@@ -777,3 +777,18 @@ fn patch() {
     let (out, errors, code) = done(&["run", "a.dzg"]);
     assert_eq!((&*out, code), ("3\n", Some(0)), "{errors}");
 }
+
+/// The struct itself does not go there, but its value does.
+#[test]
+fn struct_of_one_value() {
+    let code = "struct OrderId(Int)\nputs OrderId.new(Calc.add(OrderId.new(5).value))\n";
+    check("one_value", code, "6\n");
+    let code = "struct OrderId(Int)\nmodule Own\n  rust def add(id : OrderId) : Int\nend\n";
+    let folder = own("one_value_type", code, "pub fn add(a: i64) -> i64 { a }\n");
+    check_refused(
+        &folder,
+        &["run", "a.dzg"],
+        "a.dzg:3:21: ",
+        &["`OrderId` cannot be passed to Rust"],
+    );
+}

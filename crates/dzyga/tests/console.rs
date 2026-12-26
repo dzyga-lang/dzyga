@@ -1058,3 +1058,25 @@ Shop.max
     assert_eq!((&*errors, code), ("", 0));
     assert!(out.ends_with("1\n"), "{out}");
 }
+
+#[test]
+fn struct_of_one_value() {
+    check(
+        "struct OrderId(Int)\nid = OrderId.new(5)\nid\nputs id\n",
+        "=> OrderId(5)\n=> OrderId(5)\n5\n=> nil\n",
+    );
+    // One letter is a parameter, and fields come next.
+    check(
+        "struct Box(T)\n  item : T\nend\nBox(Int).new(item: 5)\n",
+        "=> Box(item: 5)\n",
+    );
+    check(
+        "struct Pair(A, B)\n  a : A\n  b : B\nend\nPair(Int, Int).new(a: 5, b: 6)\n",
+        "=> Pair(a: 5, b: 6)\n",
+    );
+    check_errors(
+        "struct Box(T)\n",
+        "",
+        &["(console 1):1:1: `struct Box(T)` needs fields"],
+    );
+}

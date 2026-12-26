@@ -5,8 +5,8 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Class, ClassKind, Method};
+use dzyga_syntax::{Span, VALUE};
 
 use super::inherit::{field_name, show_signature, show_type};
 use super::{ClassInfo, FieldInfo, Hidden, MethodInfo, OwnParts, lower_class};
@@ -275,7 +275,7 @@ impl Context {
         });
         let before = self.before();
         if kind == ClassKind::Struct {
-            self.check_in_struct(text);
+            self.check_in_struct(text, host, place);
         }
         let own = if kind == ClassKind::Mixin {
             let mut own = info.own_text();
@@ -295,6 +295,7 @@ impl Context {
             keyed: None,
             hidden: info.hidden,
             is_config: false,
+            is_wrapper: false,
             code: own.code,
             is_dynamic: info.is_dynamic,
             package: info.package.clone(),
@@ -326,7 +327,19 @@ impl Context {
         id
     }
 
-    fn check_in_struct(&mut self, text: &Class) {
+    /// `place` is the `include`.
+    fn check_in_struct(&mut self, text: &Class, host: ClassId, place: Span) {
+        if self.classes[host].is_wrapper {
+            if let Some(field) = text.fields.first() {
+                let host = &self.classes[host].name;
+                let message = format!(
+                    "`{host}` has only one value, `{VALUE}`, and this mixin adds field `{}`",
+                    field.name
+                );
+                self.error(place, message);
+            }
+            return;
+        }
         for field in &text.fields {
             let name = &field.name;
             if field.lazy {
