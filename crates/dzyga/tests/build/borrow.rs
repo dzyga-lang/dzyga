@@ -390,5 +390,5 @@ fn an_element_cannot_grow_its_array() {
     // The array would move to another place, and `self` would stay in the old one.
     let source = element("all << Point.new\n    x += 5\n    x", "borrow mut");
     let expected = "not supported yet: a method of an element that gets its array `points`";
-    check_errors("borrow_grow", &source, &[("11:18", expected)]);
+    check_errors("borrow_grow", &source, &[("11:14", expected)]);
 }

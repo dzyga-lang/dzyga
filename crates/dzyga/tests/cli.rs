@@ -375,7 +375,7 @@ fn folder_instead_of_input() {
     assert_eq!(out.stdout, b"1\n");
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains(":2:10: InputError: could not read the input: it is a directory"),
+        stderr.contains(":2:6: InputError: could not read the input: it is a directory"),
         "{stderr}"
     );
 }
