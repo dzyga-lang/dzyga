@@ -32,8 +32,14 @@ fn uri(path: &Path) -> String {
 impl Editor {
     /// Without `initialize`.
     fn start() -> Self {
+        Self::start_with(Path::new("no cache"))
+    }
+
+    /// The same with this folder for downloaded spins.
+    fn start_with(cache: &Path) -> Self {
         let mut server = Command::new(env!("CARGO_BIN_EXE_dzyga"))
             .env_remove("DZYGA_ENV")
+            .env("DZYGA_CACHE", cache)
             .arg("lsp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -68,10 +74,14 @@ impl Editor {
     }
 
     fn new() -> Self {
-        let mut editor = Self::start();
+        Self::start().ready()
+    }
+
+    fn ready(mut self) -> Self {
+        let editor = &mut self;
         editor.request("initialize", object([]));
         editor.notify("initialized", object([]));
-        editor
+        self
     }
 
     fn raw(&mut self, text: &str) {
@@ -493,6 +503,24 @@ fn the_same_errors_as_check() {
             .collect();
         assert_eq!(first, check(&path), "{text}");
     }
+}
+
+#[test]
+fn internal_name_of_a_spin() {
+    let http = b"module Http\n  internal def secret : Int\n    1\n  end\nend\n";
+    let files: &[(&str, &[u8])] = &[
+        ("app/Spinfile", b"spin \"http\", path: \"../http\"\n"),
+        ("app/main.dzg", b"puts Http.secret\n"),
+        ("http/Spinfile", b""),
+        ("http/http.dzg", http),
+    ];
+    let path = save_project("lsp_internal", files).join("app/main.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, &read(&path));
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let start = "error 0:5-16 `Http.secret` is `internal`";
+    assert!(problems[0].starts_with(start), "{problems:?}");
 }
 
 #[test]
@@ -1024,6 +1052,147 @@ puts x, hello
     check_places("lsp_macros", text, &pairs);
 }
 
+const SPEC: &str = "\
+module Spec
+  macro describe(name, &body)
+    quote
+      $body
+    end
+  end
+  macro it(name, &body)
+    quote
+      test \"#{$name}\" do
+        $body
+      end
+    end
+  end
+end
+";
+
+fn with_spec(name: &str, main: &str) -> PathBuf {
+    let files: &[(&str, &[u8])] = &[
+        ("app/Spinfile", b"spin \"spec\", path: \"../spec\"\n"),
+        ("app/main.dzg", main.as_bytes()),
+        ("spec/Spinfile", b""),
+        ("spec/spec.dzg", SPEC.as_bytes()),
+    ];
+    save_project(name, files)
+}
+
+#[test]
+fn macros_of_modules() {
+    let main = "use Spec\nSpec.describe Int do\n  it \"works\" do\n    assert 1 == 1\n  end\nend\n\
+                it \"too\" do\nend\n";
+    let path = with_spec("lsp_module_macros", main).join("app/main.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, main);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    for (part, place) in [
+        ("§it \"too\"", "spec.dzg:7:8-10"),
+        ("§it \"works\"", "spec.dzg:7:8-10"),
+        ("Spec.§describe", "spec.dzg:2:8-16"),
+        ("§Spec.describe", "spec.dzg:1:7-11"),
+        ("use §Spec", "spec.dzg:1:7-11"),
+    ] {
+        assert_eq!(editor.definition(&path, part), [place], "{part}");
+    }
+    assert_eq!(editor.code(&path, "§it \"too\""), "Spec.it(name, &body)");
+}
+
+#[test]
+fn decorators_of_modules() {
+    let web = "module Web\n  # Answers.\n  decorator get(path : String)\n    around do |call|\n      \
+               call.run\n    end\n  end\nend\n";
+    let main = "use Web\n@get(\"/\")\n@Web.get(\"/a\")\n@::Web.get(\"/b\")\ndef a\nend\ndef get : Int\n  \
+                1\nend\n";
+    let files: &[(&str, &[u8])] = &[
+        ("app/Spinfile", b"spin \"web\", path: \"../web\"\n"),
+        ("app/main.dzg", main.as_bytes()),
+        ("web/Spinfile", b""),
+        ("web/web.dzg", web.as_bytes()),
+    ];
+    let path = save_project("lsp_module_decorators", files).join("app/main.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, main);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    for (part, place) in [
+        ("@§get", "web.dzg:3:12-15"),
+        ("@Web.§get", "web.dzg:3:12-15"),
+        ("@::Web.§get", "web.dzg:3:12-15"),
+        ("@§Web.get", "web.dzg:1:7-10"),
+    ] {
+        assert_eq!(editor.definition(&path, part), [place], "{part}");
+    }
+    for part in ["@§get", "@Web.§get"] {
+        assert_eq!(editor.code(&path, part), "Web.get(path : String)");
+    }
+    editor.change(&path, &main.replace("@Web.get", "@Web.gte"));
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("`@Web.get`"), "{problems:?}");
+}
+
+#[test]
+fn marks_in_the_editor() {
+    let text = "\
+class Route
+  path : String
+  handler : Int -> Int
+end
+decorator get(path : String)
+  mark do |method|
+    Route.new(path: path, handler: method)
+  end
+end
+class Site
+  @get(\"/\")
+  def a(x : Int) : Int
+    x
+  end
+end
+routes = marks(Site.new, Route)
+puts routes.size
+";
+    let path = save_project(
+        "lsp_marks",
+        &[("Spinfile", b""), ("main.dzg", text.as_bytes())],
+    );
+    let path = path.join("main.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, text);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    assert_eq!(editor.code(&path, "§routes = "), "routes : Array(Route)");
+    assert_eq!(editor.definition(&path, "@§get"), ["main.dzg:5:10-13"]);
+    assert_eq!(
+        editor.definition(&path, "handler: §method"),
+        ["main.dzg:6:11-17"]
+    );
+    editor.change(&path, &text.replace("def a(x : Int)", "def a(x : String)"));
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with("error 10:2-11") && problems[0].contains("`String -> Int`"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn renamed_macro_of_a_spin_is_not_saved() {
+    let main = "use Spec\nSpec.it \"works\" do\n  assert 1 == 1\nend\n";
+    let folder = with_spec("lsp_module_unsaved", main);
+    let (path, spin) = (folder.join("app/main.dzg"), folder.join("spec/spec.dzg"));
+    let mut editor = Editor::new();
+    editor.open(&path, main);
+    editor.open(&spin, SPEC);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    editor.change(&spin, &SPEC.replace("macro it(", "macro example("));
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("error 1:"), "{problems:?}");
+    editor.change(&spin, SPEC);
+    assert_eq!(editor.problems(&path), [""; 0]);
+}
+
 // Hover
 
 #[test]
@@ -1046,7 +1215,7 @@ LIMIT = 5
 puts LIMIT
 [\"a\"].each { |word| puts word }
 def run(&block : Int -> Int) : Int
-  try block.call(1)
+  block.call(1)
 end
 def size(text : String?) : Int
   return 0 unless text
@@ -1071,7 +1240,7 @@ end
         ("puts §LIMIT", "LIMIT : Int"),
         ("{ |§word| ", "word : String"),
         ("puts §word", "word : String"),
-        ("try §block.call", "block : Int -> Int"),
+        ("  §block.call", "block : Int -> Int"),
         ("unless §text", "text : String?"),
         ("  §text.size", "text : String"),
         // Not names.
@@ -1090,10 +1259,10 @@ end
 fn input() {
     let text = "\
 def ask : String? raises InputError
-  try gets
+  gets
 end
 begin
-  line = try ask
+  line = ask
   puts line
 rescue e : InputError
   puts e.message
@@ -1108,9 +1277,12 @@ end
     ] {
         assert_eq!(editor.code(&path, part), want, "{part}");
     }
-    let (mut editor, path) = one("lsp_input_without_try", "line = gets\nputs line\n");
+    let (mut editor, path) = one(
+        "lsp_input_not_named",
+        "def ask\n  line = gets\n  puts line\nend\n",
+    );
     let problems = editor.problems(&path);
-    assert!(problems[0].contains("`try gets`"), "{problems:?}");
+    assert!(problems[0].contains("`raises InputError`"), "{problems:?}");
     assert_eq!(editor.code(&path, "puts §line"), "line : String?");
 }
 
@@ -1134,11 +1306,11 @@ class Account
   end
 end
 account = Account.new(balance: 5)
-puts try account.deposit(5), account.balance
+puts account.deposit(5), account.balance
 ";
     let (mut editor, path) = one("lsp_comment", text);
     assert_eq!(
-        editor.hover(&path, "try account.§deposit"),
+        editor.hover(&path, "puts account.§deposit"),
         "```dzyga\nAccount.deposit(amount : Int) : Int\n```\n\nErrors: `Closed`\n\n\
          Puts money there.\n\nNever less than zero.\n\n\
          ```dzyga\naccount.deposit(5)  # => 10\n```"
@@ -1614,6 +1786,47 @@ fn a_spin_without_a_folder() {
     assert_eq!(editor.problems(&spinfile), [""; 0]);
 }
 
+/// A downloaded spin has no `Spinfile.lock` of its own, and this is not a mistake.
+#[test]
+fn a_file_from_the_cache() {
+    let (app, git) = ("app/Spinfile", "git: \"https://example.com");
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let place = |file: &str| format!("cache/spins/http-1.0.0-{commit}/{file}");
+    let text = "puts Http.get(\"a\")\n";
+    let lock = format!(
+        "format 1\nspin http\n  version 1.0.0\n  git https://example.com/http\n  commit {commit}\n"
+    );
+    let (spinfile, code) = (place("Spinfile"), place("http.dzg"));
+    let uses = format!("spin \"http\", {git}/http\"\n");
+    let needs = format!("spin \"money\", {git}/money\"\n");
+    let files = [
+        (app, &*uses),
+        ("app/Spinfile.lock", &*lock),
+        ("app/main.dzg", text),
+        (&*spinfile, ""),
+        (&*code, HTTP),
+    ];
+    let files = files.map(|(name, text)| (name, text.as_bytes()));
+    let folder = fs::canonicalize(save_project("lsp_cache", &files)).unwrap();
+    let mut editor = Editor::start_with(&folder.join("cache")).ready();
+    let main = folder.join("app/main.dzg");
+    editor.open(&main, text);
+    assert_eq!(editor.problems(&main), [""; 0]);
+    assert_eq!(editor.definition(&main, "Http.§get"), ["http.dzg:3:6-9"]);
+
+    let (spinfile, http) = (folder.join(spinfile), folder.join(code));
+    fs::write(&spinfile, needs).unwrap();
+    let mut editor = Editor::start_with(&folder.join("cache")).ready();
+    editor.open(&http, HTTP);
+    assert_eq!(editor.problems(&spinfile), [""; 0]);
+    assert_eq!(editor.definition(&http, "    §url"), ["http.dzg:3:10-13"]);
+    // The project that needs it shows the problem.
+    editor.open(&main, text);
+    let problems = editor.problems(&spinfile);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("run `dzyga install`"), "{problems:?}");
+}
+
 /// The project from `programs/` with two spins.
 #[test]
 fn shop_from_programs() {
@@ -1627,4 +1840,106 @@ fn shop_from_programs() {
     assert!(place[0].starts_with("cart.dzg:"), "{place:?}");
     let place = editor.definition(&cart, "::Invoice.§goods(lines)");
     assert!(place[0].starts_with("invoice.dzg:"), "{place:?}");
+}
+
+// Members of a repository
+
+const MEMBER: &str = "config App\n  size : Int = 1\n  on :staging\n    size = 2\n  end\nend\n";
+
+#[test]
+fn environments_from_the_root_of_a_repository() {
+    let root = "members \"apps/*\"\nenvironments :development, :test, :staging, :production\n";
+    let files = [
+        ("Spinfile", root),
+        ("apps/web/Spinfile", ""),
+        ("apps/web/main.dzg", MEMBER),
+    ];
+    let folder = project("lsp_members", &files);
+    let (main, spinfile) = (folder.join("apps/web/main.dzg"), folder.join("Spinfile"));
+    let mut editor = Editor::new();
+    editor.open(&main, MEMBER);
+    assert_eq!(editor.problems(&main), [""; 0]);
+    editor.open(&spinfile, root);
+    editor.change(&spinfile, &root.replace(" :staging,", ""));
+    let problems = editor.problems(&main);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("`:staging`"), "{problems:?}");
+    // Not a member any more, and then a member again.
+    editor.change(&spinfile, &root.replace("apps/*", "apps"));
+    assert_eq!(editor.problems(&main).len(), 1);
+    editor.change(&spinfile, root);
+    assert_eq!(editor.problems(&main), [""; 0]);
+}
+
+#[test]
+fn wrong_members() {
+    let root = "members \"apps/*\", \"libs/*\"\n";
+    let files = [
+        ("Spinfile", root),
+        ("apps/web/Spinfile", ""),
+        ("apps/web/main.dzg", "puts 1\n"),
+    ];
+    let folder = project("lsp_wrong_members", &files);
+    let (main, spinfile) = (folder.join("apps/web/main.dzg"), folder.join("Spinfile"));
+    let mut editor = Editor::new();
+    editor.open(&main, "puts 1\n");
+    editor.open(&spinfile, root);
+    let problems = editor.problems(&spinfile);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("0:18"), "{problems:?}");
+    assert!(problems[0].contains("`libs/*`"), "{problems:?}");
+}
+
+#[test]
+fn style_from_the_root_of_a_repository() {
+    let files = [
+        (
+            "Spinfile",
+            "members \"apps/*\"\nformat do\n  indent 4\nend\n",
+        ),
+        ("apps/web/Spinfile", ""),
+        ("apps/web/main.dzg", ""),
+    ];
+    let folder = project("lsp_members_style", &files);
+    let main = folder.join("apps/web/main.dzg");
+    let mut editor = Editor::new();
+    editor.open(&main, "if true\n  puts 1\nend\n");
+    let new = editor.formatted(&main);
+    assert_eq!(new.as_deref(), Some("if true\n    puts 1\nend\n"));
+}
+
+#[test]
+fn a_patch_of_a_spin() {
+    let text = "puts Http.get(\"a\")\n";
+    let (main, http) = with_spin("lsp_patch", text);
+    let patch = main.with_file_name("patch.dzg");
+    let lock =
+        "format 2\n\npatch Http.get\n  | def get(url : String) : String\n  |   url\n  | end\n";
+    fs::write(main.with_file_name("Spinfile.lock"), lock).unwrap();
+    let good = "patch Http\n  def get(url : String) : String\n    name = original\n    \"#{name}#{url}\"\n  end\nend\n";
+    let bad = good.replace("url : String", "url : Int");
+    let mut editor = Editor::new();
+    editor.open(&main, text);
+    editor.open(&patch, &bad);
+    let problems = editor.problems(&patch);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with("error 1:6-9 a patch cannot change"),
+        "{problems:?}"
+    );
+    editor.change(&patch, good);
+    assert_eq!(editor.problems(&patch), [""; 0]);
+    assert_eq!(editor.definition(&patch, "§url}"), ["patch.dzg:2:10-13"]);
+    assert_eq!(editor.definition(&patch, "#{§name}"), ["patch.dzg:3:4-8"]);
+    // The description of the method is in the spin.
+    let hover = editor.hover(&main, "Http.§get");
+    assert!(hover.contains("Gets a page."), "{hover}");
+    // Not saved: the method is not the same any more.
+    editor.open(&http, &HTTP.replace("    url\n", "    url.upcase\n"));
+    let problems = editor.problems(&patch);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("`Http.get` has changed"),
+        "{problems:?}"
+    );
 }

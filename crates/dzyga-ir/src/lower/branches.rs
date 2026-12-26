@@ -343,9 +343,7 @@ impl Builder<'_> {
                         block: None,
                     };
                     self.cx.getters.push(field.name_span);
-                    let why = "but a pattern reads the field silently, `try` has no place there: \
-                               read it in the branch";
-                    let part = self.without_try(why.into(), |b| b.emit(read, field.name_span));
+                    let part = self.emit(read, field.name_span);
                     self.pattern(
                         &field.pattern,
                         &(part, hint.unwrap_or_default()),
@@ -394,6 +392,10 @@ impl Builder<'_> {
 
     /// `in Timeout`: only a name with a capital letter.
     fn lone_name(&mut self, path: &TypePath) {
+        if let Some(message) = self.cx.closed_path(self.scope, &path.path) {
+            self.cx.error(path.span, message);
+            return;
+        }
         let names: Vec<&str> = path.path.iter().map(String::as_str).collect();
         let name = path.path.join("::");
         let kind = match self.cx.find_path(self.scope, &names) {
@@ -444,7 +446,9 @@ impl Builder<'_> {
     pub fn named_type(&mut self, path: &TypePath, what: &str) -> Option<Named> {
         let name = path.path.join("::");
         let names: Vec<&str> = path.path.iter().map(String::as_str).collect();
-        let message = if BUILTIN_TYPES.contains(&name.as_str()) {
+        let message = if let Some(message) = self.cx.closed_path(self.scope, &path.path) {
+            message
+        } else if BUILTIN_TYPES.contains(&name.as_str()) {
             format!("`{name}` is a built-in type, but a valid {what} name is needed here")
         } else {
             match self.cx.find_path(self.scope, &names) {

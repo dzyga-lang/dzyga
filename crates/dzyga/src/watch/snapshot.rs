@@ -10,8 +10,9 @@ use std::time::SystemTime;
 
 use dzyga_macro::Files;
 
+use crate::project::patches::common_files;
 use crate::project::spins::{Found, find_spins};
-use crate::project::{SPINFILE, current_folder, find_files, find_root, shown_path};
+use crate::project::{LOCK, SPINFILE, current_folder, find_files, find_root, shown_path};
 use crate::settings;
 
 #[cfg(test)]
@@ -85,7 +86,11 @@ pub struct Snapshot {
     root: Option<PathBuf>,
     /// Folders of the spins.
     spins: Vec<PathBuf>,
-    /// `Spinfile`, `.env` files even if there are none, project files and directories that cannot be read. The paths are real.
+    /// The root of the repository if the project is its member.
+    top: Option<PathBuf>,
+    /// What is wrong with the members of the repository.
+    gaps: Vec<String>,
+    /// `Spinfile`, `Spinfile.lock` and `.env` files even if there are none, project files and directories that cannot be read. The paths are real.
     files: BTreeMap<PathBuf, Mark>,
     /// Files that macros have read.
     read: Marks,
@@ -152,7 +157,19 @@ impl Watched {
         }
         let folder = root.as_deref().or(real.as_deref().and_then(Path::parent));
         let places = folder.map(|folder| settings::files_of(folder, &self.environment));
-        for path in places.into_iter().flatten() {
+        let top = found.top;
+        let common = top.as_ref().or(root.as_ref());
+        let lock = common.map(|root| root.join(LOCK));
+        if let Some(top) = &top {
+            for (path, _) in common_files(top, &mut |path| fs::read_to_string(path)) {
+                let mark = mark(&path);
+                files.insert(path, mark);
+            }
+            let spinfile = top.join(SPINFILE);
+            let spinfile_mark = mark(&spinfile);
+            files.insert(spinfile, spinfile_mark);
+        }
+        for path in places.into_iter().flatten().chain(lock) {
             // The program does not read a directory with this name.
             let mark = mark(&path).and_then(|state| {
                 let is_file = path.is_file();
@@ -165,6 +182,8 @@ impl Watched {
             real,
             root,
             spins,
+            top,
+            gaps: found.gaps,
             files,
             read: self
                 .read
@@ -266,10 +285,13 @@ impl Changed {
             let is_given = [&old.real, &new.real]
                 .into_iter()
                 .any(|real| real.as_ref() == Some(path));
-            if before == after || only_moved || is_given {
+            // Another file with versions is read now, and this one is the same.
+            let is_other_lock =
+                old.top != new.top && path.ends_with(LOCK) && (before.is_none() || after.is_none());
+            if before == after || only_moved || is_given || is_other_lock {
                 continue;
             }
-            let kind = if path.ends_with(SPINFILE) {
+            let kind = if path.ends_with(SPINFILE) || path.ends_with(LOCK) {
                 Kind::Spinfile
             } else if is_rust(path) {
                 Kind::Data
@@ -284,6 +306,12 @@ impl Changed {
                 .iter()
                 .map(|spin| (Kind::Spinfile, spin.join(SPINFILE)));
             self.files.extend(spinfiles);
+        }
+        // The same about folders of the members.
+        if self.is_empty() && old.gaps != new.gaps {
+            let root = new.top.as_ref().or(new.root.as_ref());
+            let spinfile = root.map(|root| (Kind::Spinfile, root.join(SPINFILE)));
+            self.files.extend(spinfile);
         }
         for (path, after) in &new.read {
             let is_code = new.files.contains_key(path) || new.real.as_ref() == Some(path);

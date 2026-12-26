@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use crate::{Error, MARK, Span, Spinfile};
+use crate::names::Origin;
+use crate::parser::timers::plain_names;
+use crate::{Error, MARK, Span, Spinfile, Version};
 
 /// The texts of all files of the program. They stand on one ruler one after another, and `Span`
 /// is a place on it, not in a file.
@@ -14,6 +16,43 @@ pub struct Sources {
     pub spins: Vec<Spin>,
     /// Numbers of the spins from the `Spinfile` of the project itself.
     pub uses: Vec<usize>,
+    /// Numbers of the spins that cannot have dynamic code: `allow_dynamic false`.
+    pub no_dynamic: Vec<usize>,
+    /// The macros of modules: `use` and errors need them after they are gone from the program.
+    pub macros: Vec<ModuleMacro>,
+    pub patches: Patches,
+}
+
+/// What is known about patches outside of the code.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Patches {
+    /// From `Spinfile.lock`.
+    pub locked: Vec<LockedPatch>,
+    /// There are other programs in the repository: a patch for a spin that is not here can be for
+    /// them.
+    pub is_shared: bool,
+    /// The folder with the patches if the project is a member of a repository.
+    pub top: Option<String>,
+}
+
+/// The code of a method that has a patch, as it was when the patch was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockedPatch {
+    /// `Http::Client#read_body`
+    pub name: String,
+    pub code: String,
+}
+
+/// A macro declared directly in a module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleMacro {
+    /// The modules around: `Spec::Matchers` is two names.
+    pub module: Vec<String>,
+    pub name: String,
+    /// Its place among the files.
+    pub name_span: Span,
+    pub is_internal: bool,
+    pub spin: Option<usize>,
 }
 
 /// A package that the program takes from another folder.
@@ -29,6 +68,8 @@ pub struct Spin {
     pub environments: Vec<String>,
     /// Numbers of the spins from its own `Spinfile`.
     pub uses: Vec<usize>,
+    /// Known only if the program has patches.
+    pub version: Option<Version>,
 }
 
 impl Default for Sources {
@@ -38,6 +79,9 @@ impl Default for Sources {
             environments: Spinfile::default().environments,
             spins: Vec::new(),
             uses: Vec::new(),
+            no_dynamic: Vec::new(),
+            macros: Vec::new(),
+            patches: Patches::default(),
         }
     }
 }
@@ -55,6 +99,18 @@ pub struct SourceFile {
     pub expansion: Option<Expansion>,
     /// The number of the spin that the file is from. `None` for a file of the project itself.
     pub spin: Option<usize>,
+    /// The number of the spin whose methods this file of the project fixes: names in it mean the
+    /// same as in the spin.
+    pub fixes: Option<usize>,
+    /// The file is from the root of the repository, and the project is its member.
+    pub is_common: bool,
+}
+
+impl SourceFile {
+    /// The spin whose names the code sees.
+    pub fn home(&self) -> Option<usize> {
+        self.spin.or(self.fixes)
+    }
 }
 
 /// How the text of a file was made from the file.
@@ -89,6 +145,10 @@ pub struct Copied {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expanded {
     pub name: String,
+    /// The number of the macro.
+    pub id: usize,
+    /// Names from `$(...)` in the result: they belong to the code of the call.
+    pub names: Vec<Span>,
     /// The place of the result in the new text.
     pub place: Span,
     /// The name and the arguments of the call in the old text.
@@ -134,9 +194,13 @@ impl Layer {
     }
 
     fn call(&self, at: usize) -> Option<&Expanded> {
+        self.call_number(at).map(|number| &self.calls[number])
+    }
+
+    fn call_number(&self, at: usize) -> Option<usize> {
         let after = self.calls.partition_point(|call| call.place.start <= at);
-        let call = &self.calls[after.checked_sub(1)?];
-        (at < call.place.end).then_some(call)
+        let number = after.checked_sub(1)?;
+        (at < self.calls[number].place.end).then_some(number)
     }
 
     fn copy(&self, at: usize) -> Option<&Copied> {
@@ -179,6 +243,33 @@ impl Expansion {
             end: self.origin + span.end,
         };
         (span, name)
+    }
+
+    /// Which macro wrote the code at this place, if one did. A part that `$` has put there belongs
+    /// to the code of the call. `at` is counted from the start of the text.
+    pub fn origin(&self, mut at: usize) -> Option<Origin> {
+        for (step, layer) in self.layers.iter().enumerate().rev() {
+            let Some(number) = layer.call_number(at) else {
+                at = layer.old_place(at);
+                continue;
+            };
+            let call = &layer.calls[number];
+            if let Some(part) = layer.copy(at) {
+                at = part.from + (at - part.start);
+            } else if call
+                .names
+                .iter()
+                .any(|name| (name.start..name.end).contains(&at))
+            {
+                at = call.head.start;
+            } else {
+                return Some(Origin {
+                    id: call.id,
+                    call: (step, number),
+                });
+            }
+        }
+        None
     }
 }
 
@@ -248,6 +339,8 @@ impl Sources {
             dynamic,
             expansion: None,
             spin,
+            fixes: None,
+            is_common: false,
         });
     }
 
@@ -263,6 +356,8 @@ impl Sources {
             dynamic: file.dynamic,
             expansion: Some(expansion),
             spin: file.spin,
+            fixes: file.fixes,
+            is_common: file.is_common,
         });
     }
 
@@ -289,7 +384,8 @@ impl Sources {
         if let Some(name) = name {
             error.message = format!("{} (in the code of macro `{name}`)", error.message);
         }
-        error.message = without_marks(&error.message).into_owned();
+        let message = without_marks(&error.message);
+        error.message = plain_names(&message).into_owned();
         error
     }
 
@@ -311,6 +407,23 @@ impl Sources {
     /// The spin whose code is at this place.
     pub fn spin(&self, at: usize) -> Option<usize> {
         self.file(at).spin
+    }
+
+    /// Tells that patches in the file with this number are for this spin.
+    pub fn set_fixes(&mut self, file: usize, spin: usize) {
+        self.files[file].fixes = Some(spin);
+    }
+
+    /// Tells that the last file is from the root of the repository.
+    pub fn set_common(&mut self) {
+        if let Some(file) = self.files.last_mut() {
+            file.is_common = true;
+        }
+    }
+
+    /// The spin whose names the code at this place sees.
+    pub fn home(&self, at: usize) -> Option<usize> {
+        self.file(at).home()
     }
 
     /// Where the next file will start.

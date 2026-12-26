@@ -14,7 +14,7 @@ class Playlist
   end
 
   def each(&block : Song -> nil)
-    try songs.each { |song| try block.call(song) }
+    songs.each { |song| block.call(song) }
   end
 end
 

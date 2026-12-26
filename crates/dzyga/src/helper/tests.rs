@@ -101,7 +101,7 @@ fn names() {
     typed.check("1 + cust", &["customer"]);
     typed.check("put", &["puts"]);
     typed.check("Kern", &["Kernel"]);
-    let all = ["dbg", "exit", "gets", "loop", "puts"];
+    let all = ["dbg", "exit", "gets", "loop", "marks", "puts"];
     typed.check("Kernel.", &all);
     typed.check("puts Kernel.ge", &["gets"]);
     typed.check("::Kernel.", &all);

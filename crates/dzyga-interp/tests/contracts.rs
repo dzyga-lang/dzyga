@@ -33,7 +33,7 @@ class Account
   end
   def each_step(&block : Int -> nil)
     self.balance -= 10
-    try block.call(balance)
+    block.call(balance)
     self.balance += 10
   end
   def leave
@@ -195,7 +195,7 @@ fn condition_before_decorators() {
     let source = "decorator logged
   around do |call|
     puts \"in\"
-    result = try call.run
+    result = call.run
     puts \"out\"
     result
   end
@@ -261,7 +261,7 @@ def f(n : Int) raises Bad
   raise Bad.new
 end
 begin
-  try f(0)
+  f(0)
 rescue e : {name}
   puts \"rescue\"
 finally
@@ -281,7 +281,7 @@ fn all_kinds_of_parameters() {
   requires b > a
   requires rest.size < 3
   ensures result > b
-  try block.call(a) + b + rest.sum
+  block.call(a) + b + rest.sum
 end
 puts f(1) { |n| n * 10 }
 puts f(1, 2, 3, 4) { |n| n * 10 }
@@ -321,7 +321,7 @@ def f : Int raises Bad
   raise Bad.new
 end
 begin
-  try f
+  f
 rescue e : Bad
   puts \"bad\"
 end
@@ -333,7 +333,7 @@ end
 fn break_goes_past_ensures() {
     let source = "def f(&block : Int -> nil)
   ensures false
-  try block.call(1)
+  block.call(1)
 end
 f { |n| break }
 puts \"end\"
@@ -573,7 +573,7 @@ box.drop
 #[test]
 fn error_and_a_broken_invariant() {
     let code = "begin
-  try Account.new.fail(1)
+  Account.new.fail(1)
 rescue e : Bad
   puts \"bad\"
 end";
@@ -584,7 +584,7 @@ end";
 #[test]
 fn error_and_a_fine_invariant() {
     let code = "begin
-  try Account.new.fail(0)
+  Account.new.fail(0)
 rescue e : Bad
   puts \"bad\"
 end";
@@ -608,7 +608,7 @@ fn methods_of_the_language() {
   writable limit : Int = 5
   invariant items.size <= limit
   def each(&block : Int -> nil)
-    try items.each { |i| try block.call(i) }
+    items.each { |i| block.call(i) }
   end
   def to_s : String
     \"box\"
@@ -778,8 +778,8 @@ fn invariant_after_spawn() {
 fn method_in_an_invariant_of_an_actor() {
     let source = "decorator twice
   around do |call|
-    try call.run
-    try call.run
+    call.run
+    call.run
   end
 end
 actor A
@@ -816,7 +816,7 @@ a.drop(k: 7)
 #[test]
 fn error_of_a_message_and_a_broken_invariant() {
     let code = "begin
-  try Account.spawn.fail
+  Account.spawn.fail
 rescue e : Bad
   puts \"bad\"
 end";
@@ -876,10 +876,7 @@ fn error_in_a_condition() {
     let source = after(RISKY, "def f(n : Int)\n  requires risky(n)\n  puts n\nend");
     let lowered = lower(&parse(&source).unwrap());
     assert!(!lowered.type_errors.is_empty());
-    let source = after(
-        RISKY,
-        "def f(n : Int)\n  requires try risky(n)\n  puts n\nend",
-    );
+    let source = after(RISKY, "def f(n : Int)\n  requires risky(n)\n  puts n\nend");
     let lowered = lower(&parse(&source).unwrap());
     let errors = lowered.type_errors;
     assert!(

@@ -115,7 +115,7 @@ puts \"end\"",
 fn call_with_a_bang() {
     let find = "def stop(id : Int) : String raises NotFound
   exit 3 if id == 1
-  try find(id)
+  find(id)
 end\n";
     exits(&format!("{find}puts stop!(1)"), "", 3);
     exits(
@@ -158,7 +158,7 @@ fn from_a_block() {
 fn from_a_block_of_another_function_and_a_lambda() {
     exits(
         "def with(&block : () -> nil)
-  try block.call
+  block.call
 finally
   puts \"closed\"
 end
@@ -308,7 +308,7 @@ fn return_and_raise_do_not_cancel_exit() {
         "return 5",
         "[1].each { |n| return n }",
         "raise Invalid.new(field: \"a\")",
-        "try find(7)",
+        "find(7)",
     ] {
         exits(
             &format!(
@@ -374,7 +374,7 @@ finally
     puts n
     break
   end
-  try find(7) rescue puts(\"caught\")
+  find(7) rescue puts(\"caught\")
 end",
         "2\ncaught\n",
         3,
@@ -449,7 +449,7 @@ fn exit_replaces_an_error() {
     exits(
         "begin
   begin
-    try find(7)
+    find(7)
   finally
     exit 4
   end
@@ -486,7 +486,7 @@ end",
 #[test]
 fn from_rescue() {
     exits(
-        "begin\n  try find(7)\nrescue e : NotFound\n  exit e.id\nfinally\n  puts \"end\"\nend",
+        "begin\n  find(7)\nrescue e : NotFound\n  exit e.id\nfinally\n  puts \"end\"\nend",
         "end\n",
         7,
     );

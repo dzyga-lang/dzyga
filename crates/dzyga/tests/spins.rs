@@ -299,7 +299,6 @@ fn other_names_at_the_top() {
         "extend Int as Units\nend",
         "puts 1",
         "enum Color\n  red\nend",
-        "use Units",
     ] {
         let text = format!("module Http\nend\n{code}\n");
         let folder = save("other_names", &with(&files, &[("http/a.dzg", &text)]));
@@ -369,7 +368,7 @@ fn names_of_the_project_in_a_spin() {
 #[test]
 fn decorator_of_the_project_in_a_spin() {
     let http = "module Http\n  class A\n    @log\n    def f\n    end\n  end\nend\n";
-    let app = "decorator log\n  around do |call|\n    try call.run\n  end\nend\nputs 1\n";
+    let app = "decorator log\n  around do |call|\n    call.run\n  end\nend\nputs 1\n";
     let files = [
         USES_HTTP,
         EMPTY,
@@ -459,7 +458,7 @@ fn types_mixins_and_errors_of_a_spin() {
                 def fail : Int raises Timeout\n    raise Timeout.new(after: 5)\n  end\nend\n";
     let main = "class Mine < Http::Client\n  include Http::Named\nend\nextend Http::Client\n  \
                 def twice : String\n    \"#{ask}#{ask}\"\n  end\nend\nputs Mine.new.ask, Mine.new.name, \
-                Mine.new.twice\nbegin\n  try Http.fail\nrescue e : Http::Timeout\n  puts e.after\nend\n\
+                Mine.new.twice\nbegin\n  Http.fail\nrescue e : Http::Timeout\n  puts e.after\nend\n\
                 way = Http::Way.slow\ncase way\nin :fast\n  puts 1\nin :slow\n  puts 2\nend\n";
     check_app("types", main, http, "client\nnamed\nclientclient\n5\n2\n");
 }
@@ -703,4 +702,83 @@ fn dynamic_file_and_debugger_in_a_spin() {
     assert_eq!((&*out, code), ("5\n", 0), "{errors}");
     assert!(errors.contains("http/http.dzg:4"), "{errors}");
     assert!(errors.contains("=> 6"), "{errors}");
+}
+
+// `allow_dynamic`
+
+const DYNAMIC_HTTP: (&str, &str) = (
+    "http/http.dzg",
+    "# dynamic\nmodule Http\n  def get(x) : String\n    x\n  end\nend\n",
+);
+
+#[test]
+fn dynamic_spin_is_not_allowed() {
+    let main = ("app/main.dzg", "puts Http.get!(\"a\")\n");
+    let uses = |command: &str| format!("{command}\n{}", USES_HTTP.1);
+    let banned = uses("allow_dynamic false");
+    let test = ("app/tests/a.dzg", "test \"a\" do\n  assert 1 == 1\nend\n");
+    let files = [("app/Spinfile", &*banned), main, test, EMPTY, DYNAMIC_HTTP];
+    let folder = save("no_dynamic", &files);
+    let words = [
+        "`http` is dynamic",
+        "`allow_dynamic false, except: [\"http\"]`",
+    ];
+    for command in ["run", "check", "test", "build", "expand", "config"] {
+        check_error(
+            &folder,
+            &[command, "app/main.dzg"],
+            "http/http.dzg:1:1",
+            &words,
+        );
+    }
+    check_error(
+        &folder.join("app"),
+        &["test"],
+        "../http/http.dzg:1:1",
+        &words,
+    );
+    let spinfile = folder.join("app/Spinfile");
+    let run = ["run", "app/main.dzg"];
+    fs::write(&spinfile, uses("allow_dynamic false, except: [\"http\"]")).unwrap();
+    check(&folder, &run, "a\n");
+    fs::write(&spinfile, uses("allow_dynamic false, except: [\"htp\"]")).unwrap();
+    let words = ["the program has no spin `htp`"];
+    check_error(&folder, &run, "app/Spinfile:1:31", &words);
+}
+
+#[test]
+fn own_dynamic_files_and_tests_of_a_spin() {
+    let banned = format!("allow_dynamic false\n{}", USES_HTTP.1);
+    let files = [
+        ("app/Spinfile", &*banned),
+        ("app/main.dzg", "puts Http.get(own!(\"a\").as(String))\n"),
+        ("app/own.dzg", "# dynamic\ndef own(x) : String\n  x\nend\n"),
+        EMPTY,
+        HTTP,
+        (
+            "http/tests/a.dzg",
+            "# dynamic\ntest \"a\" do\n  assert Http.get(\"a\") == \"page a\"\nend\n",
+        ),
+    ];
+    let folder = save("own_dynamic", &files);
+    check(&folder, &["run", "app/main.dzg"], "page a\n");
+}
+
+/// Only the `Spinfile` of the project decides.
+#[test]
+fn allow_dynamic_in_a_spin() {
+    let banned = "allow_dynamic false\nspin \"http\", path: \"../http\"\n";
+    let files = [
+        ("app/Spinfile", "spin \"billing\", path: \"../billing\"\n"),
+        ("app/main.dzg", "puts Billing.bill\n"),
+        ("billing/Spinfile", banned),
+        (
+            "billing/billing.dzg",
+            "module Billing\n  def bill : String\n    Http.get!(\"a\").as(String)\n  end\nend\n",
+        ),
+        EMPTY,
+        DYNAMIC_HTTP,
+    ];
+    let folder = save("ban_in_spin", &files);
+    check(&folder, &["run", "app/main.dzg"], "a\n");
 }

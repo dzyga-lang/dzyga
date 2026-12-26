@@ -46,7 +46,7 @@ fn everything_together() {
 decorator loud
   around do |call|
     puts \"before\"
-    try call.run
+    call.run
   end
 end
 struct Pair(A, B)
@@ -363,21 +363,26 @@ def down(n : Int, x : T) : T forall T
 fn other_types() {
     let source = "def id(x : T) : T forall T\n  x\nend\n\
                   struct Pair(A, B)\n  left : A\n  right : B\nend\n\
-                  puts id(\"a\")\nputs id([1])\np = Pair(Array(String), Int).new(left: [\"a\"], right: 1)\n";
+                  puts id(\"a\")\nputs id({1 => 2})\np = Pair(Hash(Int, Int), Int).new(left: {1 => 2}, right: 1)\n";
     check_errors(
         "generics_types",
         source,
         &[
-            ("9:6", "not supported yet: `T` is `Array(Int)` here"),
-            ("10:5", "not supported yet: `A` is `Array(String)` here"),
+            ("9:6", "not supported yet: `T` is `Hash(Int, Int)` here"),
+            ("9:9", "not supported yet: a hash"),
+            ("10:5", "not supported yet: `A` is `Hash(Int, Int)` here"),
+            ("10:41", "not supported yet: a hash"),
         ],
     );
     let source = "def inner(x : T) : T forall T\n  x\nend\n\
-                  def outer(x : T) : T forall T\n  inner(x)\nend\nouter([\"a\"])\n";
+                  def outer(x : T) : T forall T\n  inner(x)\nend\nouter({1 => 2})\n";
     check_errors(
         "generics_types_through",
         source,
-        &[("7:1", "not supported yet: `T` is `Array(String)` here")],
+        &[
+            ("7:1", "not supported yet: `T` is `Hash(Int, Int)` here"),
+            ("7:7", "not supported yet: a hash"),
+        ],
     );
     let source = "def f(x : T) : T forall T\n  {1 => 2}\n  x\nend\nputs f(1), f(1.5)\n";
     check_errors("generics_inside", source, &[("2:3", "not supported yet: ")]);
@@ -418,7 +423,7 @@ fn not_supported_yet() {
         ),
         (
             "block",
-            "def f(x : T, &block : T -> T) : T forall T\n  try block.call(x)\nend\nputs f({1 => 2}) { |x| x }",
+            "def f(x : T, &block : T -> T) : T forall T\n  block.call(x)\nend\nputs f({1 => 2}) { |x| x }",
             "4:8",
         ),
         (

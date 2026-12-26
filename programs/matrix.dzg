@@ -94,8 +94,8 @@ struct Matrix
 
   def self.build(height : Int, width : Int, &cell : (Int, Int) -> Fraction) : Matrix
     # A variable cannot be called `rows` here, a field has this name.
-    cells = try (0...height).map do |i|
-      try (0...width).map { |j| try cell.call(i, j) }
+    cells = (0...height).map do |i|
+      (0...width).map { |j| cell.call(i, j) }
     end
     new(rows: cells)
   end
@@ -178,7 +178,7 @@ struct Matrix
   end
 
   def inverse : Matrix raises Singular
-    _, result = try solve
+    _, result = solve
     result
   end
 
@@ -216,32 +216,32 @@ puts Fraction.of(-7, 4).to_f
 a = Matrix.of([[2, 1, -1], [-3, -1, 2], [-2, 1, 2]])
 puts a
 puts "Determinant: #{a.determinant}"
-inverse = try a.inverse
+inverse = a.inverse
 puts "Inverse:"
 puts inverse
-puts "Product is the identity: #{try a * inverse == Matrix.identity(3)}"
+puts "Product is the identity: #{a * inverse == Matrix.identity(3)}"
 
 # 2x + y - z = 8, -3x - y + 2z = -11, -2x + y + 2z = -3
 b = Matrix.of([[8], [-11], [-3]])
 puts "Solution:"
-puts (try inverse * b).transpose
+puts (inverse * b).transpose
 
 # Computers usually fail here: the numbers are badly conditioned.
 hilbert = Matrix.build(4, 4) { |i, j| Fraction.of(1, i + j + 1) }
 puts hilbert
 puts "Determinant: #{hilbert.determinant}"
-puts try hilbert.inverse
+puts hilbert.inverse
 
 same = Matrix.of([[1, 2], [2, 4]])
 puts "Determinant: #{same.determinant}"
 begin
-  puts try same.inverse
+  puts same.inverse
 rescue e : Singular
   puts e.message
 end
 begin
-  puts try a * same
+  puts a * same
 rescue e : WrongSize
   puts e.message
 end
-puts same + same == (try same * Matrix.of([[2, 0], [0, 2]]))
+puts same + same == (same * Matrix.of([[2, 0], [0, 2]]))

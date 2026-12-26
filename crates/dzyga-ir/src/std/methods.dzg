@@ -5,55 +5,55 @@
 
 def map(items : Array(T), &block : T -> U) : Array(U) forall T, U
   result : Array(U) = []
-  try items.each { |item| result << (try block.call(item)) }
+  items.each { |item| result << block.call(item) }
   result
 end
 
 def select(items : Array(T), &block : T -> Bool) : Array(T) forall T
   result : Array(T) = []
-  try items.each { |item| result << item if try block.call(item) }
+  items.each { |item| result << item if block.call(item) }
   result
 end
 
 def reject(items : Array(T), &block : T -> Bool) : Array(T) forall T
   result : Array(T) = []
-  try items.each { |item| result << item if !(try block.call(item)) }
+  items.each { |item| result << item if !(block.call(item)) }
   result
 end
 
 def find(items : Array(T), &block : T -> Bool) : T? forall T
-  try items.each { |item| return item if try block.call(item) }
+  items.each { |item| return item if block.call(item) }
   nil
 end
 
 def any?(items : Array(T), &block : T -> Bool) : Bool forall T
-  try items.each { |item| return true if try block.call(item) }
+  items.each { |item| return true if block.call(item) }
   false
 end
 
 def all?(items : Array(T), &block : T -> Bool) : Bool forall T
-  try items.each { |item| return false if !(try block.call(item)) }
+  items.each { |item| return false if !(block.call(item)) }
   true
 end
 
 def none?(items : Array(T), &block : T -> Bool) : Bool forall T
-  try items.each { |item| return false if try block.call(item) }
+  items.each { |item| return false if block.call(item) }
   true
 end
 
 def count(items : Array(T), &block : T -> Bool) : Int forall T
   count = 0
-  try items.each { |item| count += 1 if try block.call(item) }
+  items.each { |item| count += 1 if block.call(item) }
   count
 end
 
 def include?(items : Array(T), wanted : T) : Bool forall T
-  try items.each { |item| return true if item == wanted }
+  items.each { |item| return true if item == wanted }
   false
 end
 
 def first(items : Array(T)) : T? forall T
-  try items.each { |item| return item }
+  items.each { |item| return item }
   nil
 end
 
@@ -61,7 +61,7 @@ end
 def first_some(items : Array(T), count : Int) : Array(T) forall T
   result : Array(T) = []
   return result if count == 0
-  try items.each do |item|
+  items.each do |item|
     result << item
     return result if result.size == count
   end
@@ -70,32 +70,32 @@ end
 
 def to_a(items : Array(T)) : Array(T) forall T
   result : Array(T) = []
-  try items.each { |item| result << item }
+  items.each { |item| result << item }
   result
 end
 
 def flat_map(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
   result = []
-  try items.each { |item| result.native_append(try block.call(item)) }
+  items.each { |item| result.native_append(block.call(item)) }
   result
 end
 
 def reduce(items : Array(T), start : U, &block : (U, T) -> U) : U forall T, U
   result = start
-  try items.each { |item| result = try block.call(result, item) }
+  items.each { |item| result = block.call(result, item) }
   result
 end
 
 def sum(items : Dynamic) : Dynamic
   all = []
-  try items.each { |item| all << item }
+  items.each { |item| all << item }
   all.sum
 end
 
 def each_with_index(items : Array(T), &block : (T, Int) -> nil) : Array(T) forall T
   index = 0
-  try items.each do |item|
-    try block.call(item, index)
+  items.each do |item|
+    block.call(item, index)
     index += 1
   end
   items
@@ -103,21 +103,21 @@ end
 
 def each_slice(items : Array(T), size : Int, &block : Array(T) -> nil) : Array(T) forall T
   part : Array(T) = []
-  try items.each do |item|
+  items.each do |item|
     part << item
     if part.size == size
-      try block.call(part)
+      block.call(part)
       part = []
     end
   end
-  try block.call(part) if !part.empty?
+  block.call(part) if !part.empty?
   items
 end
 
 def group_by(items : Array(T), &block : T -> U) : Hash(U, Array(T)) forall T, U
   groups : Hash(U, Array(T)) = {}
-  try items.each do |item|
-    key = try block.call(item)
+  items.each do |item|
+    key = block.call(item)
     group = groups[key]
     if group == nil
       groups[key] = [item]
@@ -131,8 +131,8 @@ end
 def partition(items : Array(T), &block : T -> Bool) : (Array(T), Array(T)) forall T
   yes : Array(T) = []
   no : Array(T) = []
-  try items.each do |item|
-    if try block.call(item)
+  items.each do |item|
+    if block.call(item)
       yes << item
     else
       no << item
@@ -143,15 +143,15 @@ end
 
 def sort(items : Dynamic) : Dynamic
   all = []
-  try items.each { |item| all << item }
+  items.each { |item| all << item }
   all.sort
 end
 
 def sort_by(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
   all = []
   keys = []
-  try items.each do |item|
-    key = try block.call(item)
+  items.each do |item|
+    key = block.call(item)
     all << item
     keys << key
   end
@@ -160,13 +160,13 @@ end
 
 def max(items : Dynamic) : Dynamic
   all = []
-  try items.each { |item| all << item }
+  items.each { |item| all << item }
   all.max
 end
 
 def min(items : Dynamic) : Dynamic
   all = []
-  try items.each { |item| all << item }
+  items.each { |item| all << item }
   all.min
 end
 
@@ -174,8 +174,8 @@ def max_by(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
   best = nil
   best_key = nil
   is_first = true
-  try items.each do |item|
-    key = try block.call(item)
+  items.each do |item|
+    key = block.call(item)
     if is_first || key > best_key
       best = item
       best_key = key
@@ -189,8 +189,8 @@ def min_by(items : Dynamic, &block : Dynamic -> Dynamic) : Dynamic
   best = nil
   best_key = nil
   is_first = true
-  try items.each do |item|
-    key = try block.call(item)
+  items.each do |item|
+    key = block.call(item)
     if is_first || key < best_key
       best = item
       best_key = key
@@ -204,10 +204,10 @@ end
 # calls go one after another for now, so nobody looks at the limit here.
 def parallel_map(items : Array(T), limit : Int, &block : T -> U) : Array(U) forall T, U
   all : Array(T) = []
-  try items.each { |item| all << item }
+  items.each { |item| all << item }
   result : Array(U) = []
   for item in all
-    result << (try block.call(item))
+    result << block.call(item)
   end
   result
 end

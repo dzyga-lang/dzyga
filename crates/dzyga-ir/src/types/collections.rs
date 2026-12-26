@@ -1083,8 +1083,26 @@ impl Known<'_> {
                 self.call_block(*level, &spread.args, &spread.written, Some(spread))
             }
             // For `puts`, and it takes anything.
-            SpreadCall::Array => Ok(self.array_of(Ty::Dynamic)),
+            SpreadCall::Array => Ok(self.array_of(self.one_type(spread).unwrap_or(Ty::Dynamic))),
         }
+    }
+
+    /// The type of all arguments of the call, if it is the same.
+    fn one_type(&self, spread: &Spread) -> Option<Ty> {
+        let mut found = Ty::Never;
+        for (i, arg) in spread.args.iter().enumerate() {
+            let types = match spread.splats.contains(&i) {
+                true => super::parts_after_star(self.types, (self.star)(*arg))?.types(),
+                false => vec![self.ty(*arg)],
+            };
+            for ty in types.into_iter().filter(|ty| *ty != Ty::Never) {
+                if ![Ty::Never, ty].contains(&found) {
+                    return None;
+                }
+                found = ty;
+            }
+        }
+        Some(found)
     }
 
     /// Whether the arguments with `*` fit the parameters. `title` is how to call the function or the

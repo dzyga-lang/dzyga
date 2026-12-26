@@ -5,8 +5,8 @@
 
 use std::rc::Rc;
 
-use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Class, Contract, ContractKind, Def, Expr, ExprKind, Param};
+use dzyga_syntax::{Span, plain_name};
 
 use super::decorators::{BLOCK, CALL, PARAM, Wrapped};
 use super::{Builder, Context, LocalKind, Owner, Place, Signature, path, sign};
@@ -66,7 +66,7 @@ pub fn lower_contracts(
     };
     let rests = params.iter().map(|param| param.rest);
     function.wrapped = Some(Rc::new(Wrapped {
-        name: def.name.as_str().into(),
+        name: plain_name(&def.name).into(),
         signature: Rc::new(next),
         owner,
         params: names.into_iter().zip(rests).collect(),
@@ -189,7 +189,7 @@ impl Builder<'_> {
         self.value(&Expr { kind, span })
     }
 
-    /// `try call.run`
+    /// `call.run`
     pub fn run_method(&mut self, span: Span) -> VarId {
         let (in_lambda, of_test) = (false, false);
         self.add_local(CALL, LocalKind::Call { in_lambda, of_test });
@@ -204,8 +204,6 @@ impl Builder<'_> {
             args: Vec::new(),
             block: None,
         };
-        let value = Box::new(Expr { kind, span });
-        let kind = ExprKind::Try { word: span, value };
         self.value(&Expr { kind, span })
     }
 }

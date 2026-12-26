@@ -35,7 +35,7 @@ end
 
 # With `raises` the fall goes up as an error.
 def twice(printer : Printer) : Int raises ActorDown
-  try printer.print(1, 0) + printer.print(2, 0)
+  printer.print(1, 0) + printer.print(2, 0)
 end
 
 puts (twice(printer) rescue 0)

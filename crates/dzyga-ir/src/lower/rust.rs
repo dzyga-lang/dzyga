@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
-use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Def, Type, TypeKind};
+use dzyga_syntax::{Span, plain_name};
 
 use super::library::is_library;
 use super::{Builder, Context, LocalKind, ScopeId};
@@ -115,16 +115,13 @@ impl Builder<'_> {
         let args = args.collect();
         let function = RustFunction {
             spin: self.cx.spin_at(word),
-            name: def.name.as_str().into(),
+            name: plain_name(&def.name).into(),
             params,
             result,
             raises: !def.raises.is_empty(),
             signature: "".into(),
             place,
         };
-        if error.is_some() {
-            self.may_raise();
-        }
         let ty = self.cx.result_type(self.scope, def);
         let function = Rc::new(function.signed());
         let kind = InstrKind::Rust {

@@ -44,10 +44,10 @@ first = anya.async.balance
 second = oleh.async.balance
 puts first.await + second.await
 
-# An error comes to `await`, so `try` is there and not at `async`.
+# An error comes to `await`, not to `async`.
 answer = oleh.async.withdraw(10)
 begin
-  try answer.await
+  answer.await
 rescue e : NotEnoughMoney
   puts "need #{e.need} more"
 end
@@ -58,12 +58,12 @@ anya.async.deposit(7)
 puts (broken.await rescue -1)
 puts anya.balance
 
-# The type of an answer. It does not say which errors there can be, so `await` needs `try`.
+# The type of an answer. It does not say which errors there can be, so `await` can raise any.
 def sum(answers : Array(Future(Int))) : Int raises Error
-  try answers.map { |answer| try answer.await }.sum
+  answers.map { |answer| answer.await }.sum
 end
 
-puts try sum([anya.async.balance, oleh.async.balance])
+puts sum([anya.async.balance, oleh.async.balance])
 
 # Nobody asks for this error, so it goes to the log.
 oleh.async.withdraw(1000)

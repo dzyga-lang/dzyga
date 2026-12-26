@@ -144,8 +144,8 @@ fn own_methods_are_ordinary_calls() {
 fn error_goes_to_the_one_who_called() {
     let source = "error Low\n  left : Int\nend\nactor A\n  sum : Int = 5\n  def take(n : Int) : Int \
                   raises Low\n    raise Low.new(left: sum) if n > sum\n    self.sum -= n\n  \
-                  end\nend\na = A.spawn\nbegin\n  try a.take(9)\nrescue e : Low\n  puts e.left\n\
-                  end\nputs try a.take(2)";
+                  end\nend\na = A.spawn\nbegin\n  a.take(9)\nrescue e : Low\n  puts e.left\n\
+                  end\nputs a.take(2)";
     check(source, "5\n3\n");
 }
 
@@ -216,7 +216,7 @@ fn object() {
 fn error_with_data() {
     let source = "error Bad\n  items : Array(Int)\nend\nactor A\n  items : Array(Int) = [1]\n  \
                   def go raises Bad\n    raise Bad.new(items: items)\n  end\n  def show\n    \
-                  puts items\n  end\nend\na = A.spawn\nbegin\n  try a.go\nrescue e : Bad\n  \
+                  puts items\n  end\nend\na = A.spawn\nbegin\n  a.go\nrescue e : Bad\n  \
                   e.items << 2\n  puts e.items\nend\na.show";
     check(source, "[1, 2]\n[1]\n");
 }
@@ -413,7 +413,7 @@ fn lambda_in_an_answer() {
 #[test]
 fn lambda_in_an_error() {
     let source = "error Bad\n  f : Int -> Int\nend\nactor A\n  def go raises Bad\n    \
-                  raise Bad.new(f: ->(x : Int) { x + 1 })\n  end\nend\nbegin\n  try A.spawn.go\n\
+                  raise Bad.new(f: ->(x : Int) { x + 1 })\n  end\nend\nbegin\n  A.spawn.go\n\
                   rescue e : Bad\n  puts 1\nend";
     let words = &["not supported yet", "lambda"];
     let place = "raise Bad.new(f: ->(x : Int) { x + 1 })";

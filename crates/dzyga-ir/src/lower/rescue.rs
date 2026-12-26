@@ -1,16 +1,16 @@
-//! Errors: `begin`, `rescue`, `finally` and `try`. `begin` with `rescue` is an IR region: an error
+//! Errors: `begin`, `rescue` and `finally`. `begin` with `rescue` is an IR region: an error
 //! from it goes to its handler, and the handler chooses a `rescue` with ordinary branches.
 
 use std::rc::Rc;
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Begin, BlockArg, Body, ClassKind, Expr, ExprKind, TypePath};
+use dzyga_syntax::ast::{Begin, Body, ClassKind, Expr, ExprKind, TypePath};
 
 use super::classes::BUILTIN_TYPES;
 use super::flow::{Flow, place_of};
 use super::raises::{CaughtAbove, Thrown};
 use super::scopes::{Named, path_names, with_article};
-use super::{Builder, path, split_bang};
+use super::{Builder, path};
 use crate::{BlockId, ClassId, End, InstrKind, Misses, Region, RegionId, RegionKind, Ty, VarId};
 
 /// What `rescue` catches.
@@ -142,7 +142,6 @@ impl Builder<'_> {
 
     /// `raise value`
     pub fn raise(&mut self, value: &Expr, span: Span) {
-        self.may_raise();
         let note = match &value.kind {
             ExprKind::Local(name) => self.note_of(name),
             _ => None,
@@ -275,12 +274,10 @@ impl Builder<'_> {
     pub fn rescue_in_line(&mut self, value: &Expr, fallback: &Expr, hint: Ty, span: Span) -> VarId {
         let result = self.var(None);
         let after = self.block();
-        let around = self.f.try_with_rescue.replace(value.span);
         let (_, end, _) = self.rescued(after, None, value.span, span, |b| {
-            let value = b.tried(|b| b.value_as(value, hint));
+            let value = b.value_as(value, hint);
             b.emit_to(result, InstrKind::Move(value), span);
         });
-        self.f.try_with_rescue = around;
         let hint = match self.f.vars[result].ty {
             ty if hint == Ty::Unknown && !self.cx.is_dynamic(span) && ty != Ty::Never => {
                 self.cx.without_nil(ty)
@@ -333,11 +330,9 @@ impl Builder<'_> {
         let inside = self.block();
         self.end(End::Jump(inside));
         self.f.current = inside;
-        self.f.rescues += 1;
         self.f.caught_misses.push(misses);
         let known = self.flow_now();
         code(self);
-        self.f.rescues -= 1;
         self.f.caught_misses.pop();
         let end = self.flow_now();
         self.end(End::Jump(after));
@@ -347,78 +342,6 @@ impl Builder<'_> {
         self.flow = known;
         self.forget(place);
         (error, end, self.thrown_since(thrown))
-    }
-
-    /// The code to the right of `try`. It does nothing by itself: an error goes the same way with
-    /// it and without it.
-    pub fn tried<T>(&mut self, code: impl FnOnce(&mut Self) -> T) -> T {
-        self.f.tries += 1;
-        let result = code(self);
-        self.f.tries -= 1;
-        result
-    }
-
-    /// The same, and besides there must be something to try. `span` is the whole expression, `word`
-    /// is only the `try`.
-    pub fn checked_try<T>(
-        &mut self,
-        span: Span,
-        word: Span,
-        code: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        let with_rescue = self.f.try_with_rescue.take() == Some(span);
-        let (thrown, told) = (self.thrown_now(), self.told_now());
-        let runs = self.runs;
-        let result = self.tried(code);
-        if !with_rescue && self.runs == runs {
-            self.check_useless_try(thrown, told, word);
-        }
-        result
-    }
-
-    /// There is a `try` or a `raise` here. If there is no `rescue` nearby, the error leaves this
-    /// code.
-    pub fn may_raise(&mut self) {
-        self.f.raises |= self.f.rescues == 0;
-    }
-
-    /// Checks `try` before a call with a block: if an error leaves the block, it interrupts the
-    /// call too.
-    pub fn check_outer_try(&mut self, call: &Expr) {
-        let (receiver, name, block) = match &call.kind {
-            ExprKind::Call {
-                receiver,
-                safe,
-                name,
-                block: Some(BlockArg::Code(block)),
-                ..
-            } => {
-                let dot = if *safe { "?." } else { "." };
-                (receiver.as_ref().map(|r| (path(r), dot)), &**name, block)
-            }
-            ExprKind::Super {
-                block: Some(BlockArg::Code(block)),
-                ..
-            } => (None, "super", block),
-            _ => return,
-        };
-        let raises = self.f.raising_block.take() == Some(block.span);
-        // An error does not leave a call with `!`.
-        if !raises || self.f.tries > 0 || split_bang(name).1 {
-            return;
-        }
-        let written = match receiver {
-            None => format!(": `try {name}`"),
-            Some((receiver, dot)) if !receiver.starts_with("...") => {
-                format!(": `try {receiver}{dot}{name}`")
-            }
-            Some(_) => String::new(),
-        };
-        let message = format!(
-            "an error from the block interrupts `{name}` too, `try` is needed before the \
-             call{written}"
-        );
-        self.cx.error(call.span, message);
     }
 
     /// The class with this name after `rescue`. `Some(None)` is `Error`, and `None` is a wrong name.

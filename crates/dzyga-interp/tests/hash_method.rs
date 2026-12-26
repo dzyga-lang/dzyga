@@ -383,3 +383,66 @@ e.hash",
         "RecursionError: variants nested too deep",
     );
 }
+
+#[test]
+fn field_with_the_name_hash_of_an_heir_is_not_the_hash() {
+    let source = "class A
+end
+class B < A
+  hash : String = \"h\"
+end
+a : A = B.new
+n : Int = a.hash
+puts n + 1 == a.hash + 1, a.hash.to_s == \"#{a.hash}\"
+";
+    check(source, "true\ntrue\n");
+}
+
+#[test]
+fn field_with_the_name_hash_in_a_caught_error() {
+    let source = "error Base
+  code : Int = 1
+end
+error Sub < Base
+  hash : String = \"h\"
+end
+begin
+  raise Sub.new(message: \"m\")
+rescue e : Base
+  n : Int = e.hash
+  puts n == e.hash
+end
+begin
+  raise Sub.new(message: \"m\")
+rescue e : Sub
+  puts e.hash
+end
+";
+    check(source, "true\nh\n");
+}
+
+#[test]
+fn field_with_the_name_hash_in_keys_and_arrays() {
+    let source = "class A
+end
+class B < A
+  hash : String = \"h\"
+end
+struct P
+  hash : String
+end
+b = B.new
+a : A = b
+by_a : Hash(A, Int) = {a => 5}
+puts by_a[a], by_a[b], by_a.key?(B.new)
+by_p = {P.new(hash: \"x\") => 7}
+puts by_p[P.new(hash: \"x\")], by_p.key?(P.new(hash: \"y\"))
+list : Array(A) = [a, b]
+puts list == [b, b], list == [b, B.new], [P.new(hash: \"x\")] == [P.new(hash: \"x\")]
+puts [P.new(hash: \"x\")] == [P.new(hash: \"z\")], (a, 1).hash == (b, 1).hash
+";
+    check(
+        source,
+        "5\n5\nfalse\n7\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\n",
+    );
+}

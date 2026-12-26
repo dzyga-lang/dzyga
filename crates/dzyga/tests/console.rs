@@ -399,7 +399,7 @@ fn panic_in_an_old_input() {
 #[test]
 fn uncaught_error() {
     check_errors(
-        "error Lost\nend\ndef f raises Lost\n  raise Lost.new\nend\ntry f\n1\n",
+        "error Lost\nend\ndef f raises Lost\n  raise Lost.new\nend\nf\n1\n",
         "=> 1\n",
         &["(console 2):2:3: Lost"],
     );
@@ -490,14 +490,9 @@ fn closed_output() {
 
 #[test]
 fn gets_reads_the_next_line() {
-    check(
-        "name = try gets\nAnya\nname\n",
-        "=> \"Anya\"\n=> \"Anya\"\n",
-    );
-    check("try gets\n", "=> nil\n");
-    let (out, errors, _) = run("gets\n1\n");
-    assert_eq!(out, "=> 1\n");
-    assert!(errors.contains("`try gets`"), "{errors}");
+    check("name = gets\nAnya\nname\n", "=> \"Anya\"\n=> \"Anya\"\n");
+    check("gets\n", "=> nil\n");
+    check("gets\n1\n2\n", "=> \"1\"\n=> 2\n");
 }
 
 // Project
@@ -722,7 +717,7 @@ fn json() {
 #[test]
 fn enumerable() {
     let bag = "class Bag\n  include Enumerable(Int)\n  def each(&block : Int -> nil)\n    \
-               try block.call(4)\n    try block.call(2)\n  end\nend\nbag = Bag.new\n";
+               block.call(4)\n    block.call(2)\n  end\nend\nbag = Bag.new\n";
     let (out, errors, code) = run(&format!(
         "{bag}bag.sort\nbag.map {{ |n| n + 1 }}\nbag.nope\nbag.group_by\n\
          [1, 2].partition {{ |n| n > 1 }}\n(1..3).first(2)\nSet[2].max\n"
@@ -775,7 +770,7 @@ fn mixin_from_an_extension() {
 #[test]
 fn decorators() {
     let logged = |text: &str| {
-        format!("decorator logged\naround do |call|\nputs \"{text}\"\ntry call.run\nend\nend\n")
+        format!("decorator logged\naround do |call|\nputs \"{text}\"\ncall.run\nend\nend\n")
     };
     let function = |name: &str| format!("@logged\ndef {name} : Int\n5\nend\n");
     check(

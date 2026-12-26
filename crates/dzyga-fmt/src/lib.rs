@@ -11,7 +11,7 @@ mod strings;
 
 use std::collections::HashSet;
 
-use dzyga_syntax::{Error, Macros, Part, Sources, Style, parse_spinfile};
+use dzyga_syntax::{Error, Part, Sources, Style, has_use, parse_spinfile, read_unsure, words};
 
 use render::Care;
 
@@ -33,11 +33,8 @@ pub fn format(
     macros: &HashSet<String>,
 ) -> Result<Formatted, Vec<Error>> {
     let read = |source: &str| {
-        let mut part = Part::new(source, 0);
-        if !macros.is_empty() {
-            part.macros = Macros::Any(macros);
-        }
-        let read = part.read().map_err(|broken| broken.errors)?;
+        let read = read_unsure(macros, has_use(source), || Part::new(source, 0));
+        let read = read.map_err(|broken| broken.errors)?;
         Ok(format!("{:?}", read.tree.body))
     };
     formatted(source, style, read)
@@ -66,7 +63,7 @@ fn formatted(
     } else {
         same::locals(&read(&plain)?)
     };
-    let (tree, tokens) = (same::without_places(&tree), same::words(source));
+    let (tree, tokens) = (same::without_places(&tree), words(source, true));
     let is_dynamic = is_dynamic(source);
     for care in [Care::Usual, Care::KeepSpaces] {
         let mut text = render::render(&plain, style, &locals, care);
@@ -87,7 +84,7 @@ fn formatted(
             return Ok(Formatted::Text(text));
         }
         let is_same = self::is_dynamic(&text) == is_dynamic
-            && same::words(&text) == tokens
+            && words(&text, true) == tokens
             && read(&text).is_ok_and(|new| same::without_places(&new) == tree);
         if is_same {
             return Ok(Formatted::Text(text));

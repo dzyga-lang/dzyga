@@ -7,16 +7,18 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::Span;
-use dzyga_syntax::ast::{Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Extend, TypeParam};
+use dzyga_syntax::ast::{
+    Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Extend, TypeParam, TypePath,
+};
 
 use super::classes::{BUILTIN_TYPES, ClassInfo, is_operator};
 use super::kernel::KERNEL;
 use super::library::{self, is_library};
-use super::scopes::{Named, Scope, ScopeId};
+use super::scopes::{Missing, Named, Scope, ScopeId};
 use super::{Builder, Context, FuncId, Infer, Item, Signature, split_bang, told};
 use crate::types::{block_methods, builtin_methods};
 use crate::{
-    ClassId, Extension, InstrKind, Library, Params, Target, Ty, VarId, closed_extension,
+    ClassId, Extension, InstrKind, Library, Package, Params, Target, Ty, VarId, closed_extension,
     extension_method,
 };
 
@@ -153,17 +155,18 @@ impl Context {
         self.extensions.push(id);
     }
 
-    pub fn collect_use(&mut self, name: &TypeParam) {
-        let file = self.unit(name.span);
+    pub fn collect_use(&mut self, path: &TypePath) {
+        let (name, span) = (path.path.join("::"), path.span);
+        let file = self.unit(span);
         let mut known = self.uses.iter();
-        let twice = known
-            .any(|(at, known, span)| *at == file && *known == name.name && !self.is_old(*span));
+        let twice =
+            known.any(|(at, known, span)| *at == file && *known == name && !self.is_old(*span));
         if twice {
-            let message = format!("`use {}` is already in this file", name.name);
-            self.error(name.span, message);
+            let message = format!("`use {name}` is already in this file");
+            self.error(span, message);
             return;
         }
-        self.uses.push((file, name.name.clone(), name.span));
+        self.uses.push((file, name, span));
     }
 
     pub fn extension(&self, id: ClassId) -> Option<&ExtensionInfo> {
@@ -256,7 +259,11 @@ impl Context {
                                    language";
                     return Err(message.into());
                 }
-                let found = self.find_path(self.top_at(class.name_span), &names);
+                let top = self.top_at(class.name_span);
+                if let Some(message) = self.closed_in_path(top, &names) {
+                    return Err(message);
+                }
+                let found = self.find_path(top, &names);
                 let Ok(named) = found else {
                     return Err(format!("there is no type `{path}`"));
                 };
@@ -339,12 +346,27 @@ impl Context {
             if known.contains(&name) || self.is_old_place(span.start) {
                 continue;
             }
-            let message = match self.scopes[Scope::FILE].own(&name) {
+            let path: Vec<&str> = name.split("::").collect();
+            let found = match self.find_path(self.top_at(span), &path) {
+                Ok(found) => Some(found),
+                Err(Missing::Error(message)) if path.len() > 1 => {
+                    self.error(span, message);
+                    continue;
+                }
+                Err(Missing::Told) => continue,
+                Err(_) => None,
+            };
+            let message = match found {
+                // Its macros are already gone, and a module with nothing to use has got its error.
+                Some(Named::Module(_)) => continue,
                 Some(named) => {
                     let what = self.with_article(named);
-                    format!("`{name}` is {what}, `use` needs the name of an extension")
+                    format!(
+                        "`{name}` is {what}, `use` needs the name of an extension or a module \
+                         with macros or decorators"
+                    )
                 }
-                None => format!("there is no extension `{name}`"),
+                None => format!("there is no extension and no module `{name}`"),
             };
             self.error(span, message);
         }
@@ -613,17 +635,24 @@ impl Context {
                 let mixin = &self.classes[link.mixin];
                 let names = mixin.open_methods().into_iter();
                 let place = link.place;
-                let ready = names.filter(|(name, _)| !mixin.needs(name));
+                let ready = names.filter(|(name, ..)| !mixin.needs(name));
                 ready
-                    .map(move |(name, _)| (name, place))
+                    .map(move |(name, _, package)| (name, place, package))
                     .collect::<Vec<_>>()
             });
             own.into_iter().chain(mixins).collect::<Vec<_>>()
         };
         let (first_methods, second_methods) = (methods(first), methods(second));
-        let mut pairs = second_methods.iter().filter_map(|(name, place)| {
+        // Nobody sees both methods if each one is `internal` in its own package. A class keeps all
+        // its methods together, so there it is still an error.
+        let is_class = matches!(left, Target::Class(_));
+        let are_apart = |a: &Option<Package>, b: &Option<Package>| {
+            !is_class && a.is_some() && b.is_some() && a != b
+        };
+        let mut pairs = second_methods.iter().filter_map(|(name, place, package)| {
             let mut known = first_methods.iter();
-            let (_, other) = known.find(|(other, _)| other == name)?;
+            let (_, other, _) =
+                known.find(|(other, _, from)| other == name && !are_apart(from, package))?;
             Some((name, *other, *place))
         });
         let (name, one, two) = pairs.next()?;
@@ -786,14 +815,20 @@ impl Builder<'_> {
         }
         let target = Target::of(&self.cx.types, ty)?;
         let classes = &self.cx.described;
-        let found = extension_method(classes, target, name, self.file);
+        let package = self.package();
+        let from = (self.file, &package);
+        let found = extension_method(classes, target, name, from);
+        let closed = found.and_then(|(_, method)| method.closed(classes, &package));
+        if let Some(message) = closed {
+            return Some(Err(message));
+        }
         if let Some((id, _)) =
             found.filter(|(id, method)| !method.private || self.class == Some(*id))
         {
             return Some(Ok(id));
         }
         let ty = self.cx.type_name(ty);
-        closed_extension(classes, &ty, target, name, self.file).map(Err)
+        closed_extension(classes, &ty, target, name, from).map(Err)
     }
 
     /// The library has methods for `Int` that only programs with these names need.

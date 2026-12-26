@@ -12,7 +12,7 @@ use crate::{Bang, EnumId, InstrKind, Params, Ty, Types, VarId, Variant};
 
 pub struct EnumInfo {
     /// The body it is declared in.
-    scope: ScopeId,
+    pub scope: ScopeId,
     pub about: crate::Enum,
     /// The data of each variant as function parameters. The function number means nothing here.
     pub data: Vec<Signature>,
@@ -55,6 +55,7 @@ impl EnumInfo {
                 block_name: None,
                 is_dynamic,
                 is_loose: false,
+                internal: None,
             }
         });
         Self {

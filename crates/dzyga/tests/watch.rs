@@ -281,7 +281,7 @@ fn endless_loop() {
 
 #[test]
 fn program_that_waits_for_input() {
-    let watch = Watch::one("waits_for_input", "puts \"a\"\nputs try gets");
+    let watch = Watch::one("waits_for_input", "puts \"a\"\nputs gets");
     watch.out.expect(&["a"]);
     watch.save("a.dzg", "puts \"b\"");
     watch.expect_run("a.dzg", "b");
@@ -322,7 +322,7 @@ fn long_output_is_kept() {
 
 #[test]
 fn error_while_the_program_works() {
-    let text = "puts \"Name?\"\nputs \"old: #{try gets}\"";
+    let text = "puts \"Name?\"\nputs \"old: #{gets}\"";
     let mut watch = Watch::one("error_while_works", text);
     watch.out.expect(&["Name?"]);
     watch.save("a.dzg", "puts \"new\"\nputs nmae");
@@ -473,7 +473,7 @@ fn killed_program() {
 
 #[test]
 fn input_from_a_file() {
-    let files = [("a.dzg", "puts try gets"), ("in.txt", "0\n1\n2\n")];
+    let files = [("a.dzg", "puts gets"), ("in.txt", "0\n1\n2\n")];
     // The second time the first two characters were read before the command.
     for (name, read, expected) in [("input_file", 0, "0"), ("input_rest", 2, "1")] {
         let folder = save_files(name, &files);
@@ -493,7 +493,7 @@ fn input_from_a_file() {
 /// A stopped program has managed to read something too.
 #[test]
 fn input_from_a_file_after_a_stop() {
-    let files = [("a.dzg", "puts try gets\nloop { }"), ("in.txt", "1\n2\n")];
+    let files = [("a.dzg", "puts gets\nloop { }"), ("in.txt", "1\n2\n")];
     let folder = save_files("input_stop", &files);
     let input = File::open(folder.join("in.txt")).unwrap();
     let watch = Watch::start_in(folder, &["a.dzg"], input.into());
@@ -506,7 +506,7 @@ fn input_from_a_file_after_a_stop() {
 
 #[test]
 fn input_from_a_pipe() {
-    let mut watch = Watch::one("input_pipe", "puts try gets");
+    let mut watch = Watch::one("input_pipe", "puts gets");
     let mut input = watch.input.take().unwrap();
     input.write_all(b"1\n").unwrap();
     watch.out.expect(&["1"]);
@@ -540,7 +540,7 @@ fn ctrl_c() {
             "ctrl_c_loop",
             "puts \"a\"\nbegin\n  loop { }\nfinally\n  puts \"closed\"\nend",
         ),
-        ("ctrl_c_gets", "puts \"a\"\ntry gets"),
+        ("ctrl_c_gets", "puts \"a\"\ngets"),
         (
             "ctrl_c_actor",
             "actor A\n  def on_stop\n    puts \"stop\"\n  end\nend\nA.spawn\nputs \"a\"\nloop { }",
@@ -878,8 +878,8 @@ fn file_for_a_macro_appeared() {
 /// Reads lines and prints each one after `greeting` from another file.
 const GREETER: &str = "n = 0
 puts \"ready\"
-try loop do
-  line = try gets
+loop do
+  line = gets
   break if !line
   n += 1
   puts \"#{n} #{greeting(line)}\"
@@ -929,6 +929,71 @@ fn swap_in_a_running_program() {
     watch.save("lib/a.dzg", &greeting("last"));
     watch.errors.expect(&[&changed("lib/a.dzg"), DONE]);
     watch.out.expect(&["ready"]);
+    watch.end();
+}
+
+/// A changed patch is a changed method.
+#[cfg(unix)]
+#[test]
+fn swap_of_a_patch() {
+    let http = "module Http\n  def name(line : String) : String\n    line\n  end\nend\n";
+    let patch = |word: &str| {
+        format!(
+            "patch Http\n  def name(line : String) : String\n    \"{word} #{{original}}\"\n  end\nend\n"
+        )
+    };
+    let lib = "def greeting(name : String) : String\n  Http.name(name)\nend\n";
+    let files = [
+        ("app/Spinfile", "spin \"http\", path: \"../http\"\n"),
+        ("http/Spinfile", ""),
+        ("http/http.dzg", http),
+        ("app/main.dzg", GREETER),
+        ("app/lib/a.dzg", lib),
+        ("app/lib/patch.dzg", &patch("old")),
+    ];
+    let folder = save_files("patch", &files).join("app");
+    let install = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .arg("install")
+        .current_dir(&folder)
+        .status();
+    assert!(install.unwrap().success());
+    let mut watch = Watch::start_in(folder, &["main.dzg"], Stdio::piped());
+    watch.out.expect(&["ready"]);
+    watch.say("a");
+    watch.out.expect(&["1 old a"]);
+    let program = watch.program();
+    watch.save("lib/patch.dzg", &patch("new"));
+    watch.errors.expect(&[&reloaded("lib/patch.dzg")]);
+    watch.say("b");
+    watch.out.expect(&["2 new b"]);
+    assert_eq!(watch.program(), program);
+    drop(watch.input.take());
+    watch.errors.expect(&[DONE]);
+    watch.end();
+}
+
+/// A patch of a repository is outside of the folder of the program.
+#[test]
+fn patch_of_a_repository() {
+    let http = "module Http\n  def name : Int\n    1\n  end\nend\n";
+    let patch = |n: i32| format!("patch Http\n  def name : Int\n    {n}\n  end\nend\n");
+    let lock = "format 2\n\npatch Http.name\n  | def name : Int\n  |   1\n  | end\n";
+    let files = [
+        ("http/Spinfile", ""),
+        ("http/http.dzg", http),
+        ("all/Spinfile", "members \"app\"\n"),
+        ("all/Spinfile.lock", lock),
+        ("all/patch.dzg", &patch(2)),
+        ("all/app/Spinfile", "spin \"http\", path: \"../../http\"\n"),
+        ("all/app/main.dzg", "puts Http.name\n"),
+    ];
+    let folder = save_files("common_patch", &files).join("all/app");
+    let watch = Watch::start_in(folder, &["main.dzg"], Stdio::piped());
+    watch.out.expect(&["2"]);
+    watch.errors.expect(&[DONE]);
+    watch.save("../patch.dzg", &patch(3));
+    watch.errors.expect(&[&changed("../patch.dzg"), DONE]);
+    watch.out.expect(&["3"]);
     watch.end();
 }
 
@@ -1044,7 +1109,7 @@ fn changes_that_start_the_program_again() {
 /// The file for a macro changes while the program waits.
 #[test]
 fn file_for_a_macro_while_the_program_works() {
-    let program = format!("{COUNTRIES}try gets\n");
+    let program = format!("{COUNTRIES}gets\n");
     let files = [("a.dzg", program.as_str()), ("countries.txt", "ua\n")];
     let watch = Watch::start("macro_file_works", &files, &["a.dzg"]);
     watch.out.expect(&["1"]);
@@ -1152,7 +1217,7 @@ fn long_path_of_the_temporary_folder() {
 #[cfg(unix)]
 #[test]
 fn no_files_are_left() {
-    let folder = save_files("no_files", &[("a.dzg", "puts 1\ntry gets\n")]);
+    let folder = save_files("no_files", &[("a.dzg", "puts 1\ngets\n")]);
     let temp = folder.join("temp");
     fs::create_dir(&temp).unwrap();
     let mut command = command(&folder, &["a.dzg"]);
@@ -1351,4 +1416,206 @@ fn functions_in_rust() {
         errors[0].contains("`pub fn number2() -> i64`"),
         "{errors:?}"
     );
+}
+
+// Macros of modules
+
+#[test]
+fn macro_of_a_spin_and_use() {
+    let spec = |times: u8| {
+        format!(
+            "module Spec\n  macro more(x)\n    quote\n      $x * {times}\n    end\n  end\nend\n"
+        )
+    };
+    let main = "use Spec\nputs more(4)\n";
+    let first = spec(2);
+    let files = [
+        ("app/Spinfile", "spin \"spec\", path: \"../spec\"\n"),
+        ("app/main.dzg", main),
+        ("spec/Spinfile", ""),
+        ("spec/spec.dzg", &*first),
+    ];
+    let folder = save_files("module_macro", &files).join("app");
+    let watch = Watch::start_in(folder, &["main.dzg"], Stdio::piped());
+    watch.out.expect(&["8"]);
+    watch.errors.expect(&[DONE]);
+    watch.save("../spec/spec.dzg", &spec(3));
+    watch.expect_run("../spec/spec.dzg", "12");
+    watch.save("main.dzg", "puts more(4)\n");
+    let errors = watch.errors.until(BROKEN);
+    assert!(
+        errors.iter().any(|line| line.contains("`use Spec`")),
+        "{errors:#?}"
+    );
+    watch.save("main.dzg", main);
+    watch.expect_run("main.dzg", "12");
+    watch.end();
+}
+
+#[cfg(unix)]
+#[test]
+fn decorator_of_a_spin_and_use() {
+    let web = |word: &str| {
+        format!(
+            "module Web\n  decorator logged\n    around do |call|\n      puts \"{word}\"\n      \
+             call.run\n    end\n  end\nend\n"
+        )
+    };
+    let main = GREETER.replace("greeting(line)", "word");
+    let first = web("old");
+    let lib = "use Web\n@logged\ndef word : String\n  \"a\"\nend\n";
+    let files = [
+        ("app/Spinfile", "spin \"web\", path: \"../web\"\n"),
+        ("app/main.dzg", &*main),
+        ("app/lib.dzg", lib),
+        ("web/Spinfile", ""),
+        ("web/web.dzg", &*first),
+    ];
+    let folder = save_files("module_decorator", &files).join("app");
+    let mut watch = Watch::start_in(folder, &["main.dzg"], Stdio::piped());
+    watch.out.expect(&["ready"]);
+    let program = watch.program();
+    watch.save("../web/web.dzg", &web("new"));
+    watch.errors.expect(&[&reloaded("../web/web.dzg")]);
+    watch.say("a");
+    watch.out.expect(&["new", "1 a"]);
+    assert_eq!(watch.program(), program);
+    // The same decorator by its full name.
+    let full = lib.replace("use Web\n", "").replace("@", "@Web.");
+    watch.save("lib.dzg", &full);
+    watch.errors.expect(&[&changed("lib.dzg")]);
+    watch.out.expect(&["ready"]);
+    watch.save("lib.dzg", lib);
+    watch.errors.expect(&[&changed("lib.dzg")]);
+    watch.out.expect(&["ready"]);
+}
+
+const MARKED: &str = "\
+class Site
+  @path(\"/a\")
+  def a : String
+    \"old\"
+  end
+  @path(\"/b\")
+  def b : String
+    \"b\"
+  end
+end
+";
+
+const PATH: &str = "\
+class Page
+  path : String
+  code : () -> String
+end
+decorator path(path : String)
+  mark do |method|
+    Page.new(path: path, code: method)
+  end
+end
+";
+
+/// The list of marks is taken once.
+const MARKS: &str = "\
+pages = marks(Site.new, Page)
+puts \"ready\"
+loop do
+  line = gets
+  break if !line
+  puts pages.map { |page| \"#{page.path} #{page.code.call}\" }.join(\", \")
+end
+";
+
+#[cfg(unix)]
+#[test]
+fn marks_of_a_class() {
+    let files = [
+        ("Spinfile", ""),
+        ("main.dzg", MARKS),
+        ("site.dzg", MARKED),
+        ("path.dzg", PATH),
+    ];
+    let mut watch = Watch::start("marks", &files, &["main.dzg"]);
+    watch.out.expect(&["ready"]);
+    let program = watch.program();
+    // The old list runs the new body.
+    let new = MARKED.replace("old", "new");
+    let with_class =
+        new.clone() + "class Other\n  @path(\"/other\")\n  def a : String\n    \"\"\n  end\nend\n";
+    for text in [&new, &with_class] {
+        watch.save("site.dzg", text);
+        watch.errors.expect(&[&reloaded("site.dzg")]);
+        watch.say("a");
+        watch.out.expect(&["/a new, /b b"]);
+    }
+    assert_eq!(watch.program(), program);
+
+    let first = "  @path(\"/a\")\n  def a : String\n    \"new\"\n  end\n";
+    let swapped = new
+        .replace(first, "")
+        .replace("\"b\"\n  end\n", &format!("\"b\"\n  end\n{first}"));
+    let about = "  @path(\"/c\")\n  def c : String\n    \"c\"\n  end\nend\n";
+    let added = format!("{}{about}", new.strip_suffix("end\n").unwrap());
+    for (text, expected) in [
+        (new.replace("/a", "/hi"), "/hi new, /b b"),
+        (new.replace("  @path(\"/a\")\n", ""), "/b b"),
+        (swapped, "/b b, /a new"),
+        (added, "/a new, /b b, /c c"),
+    ] {
+        watch.save("site.dzg", &text);
+        watch.errors.expect(&[&changed("site.dzg")]);
+        watch.out.expect(&["ready"]);
+        watch.say("a");
+        watch.out.expect(&[expected]);
+    }
+    watch.save(
+        "path.dzg",
+        &PATH.replace("path: path,", "path: \"#{path}/\","),
+    );
+    watch.errors.expect(&[&changed("path.dzg")]);
+    watch.out.expect(&["ready"]);
+    watch.say("a");
+    watch.out.expect(&["/a/ new, /b/ b, /c/ c"]);
+}
+
+// Members of a repository
+
+const MEMBER: [(&str, &str); 3] = [
+    ("Spinfile", "members \"apps/*\"\n"),
+    ("apps/web/Spinfile", ""),
+    ("apps/web/main.dzg", "puts \"web\"\n"),
+];
+
+#[test]
+fn change_in_the_root_of_a_repository() {
+    let watch = Watch::start("root", &MEMBER, &["apps/web/main.dzg"]);
+    watch.out.expect(&["web"]);
+    watch.errors.expect(&[DONE]);
+    watch.save("Spinfile", "members \"apps/*\"\ndzyga \"9.9\"\n");
+    let error = watch.errors.until(BROKEN);
+    assert!(error[0].starts_with("Spinfile:2:7: "), "{error:?}");
+    watch.save("Spinfile", "members \"apps/*\"\n# fixed\n");
+    watch.expect_run("Spinfile", "web");
+    watch.save("Spinfile.lock", "format 1\n");
+    watch.expect_run("Spinfile.lock", "web");
+    // The project is not a member any more, and its own `Spinfile.lock` has always been here.
+    watch.save("Spinfile", "members \"apps/w\"\n");
+    watch.expect_run("Spinfile", "web");
+    watch.end();
+}
+
+#[test]
+fn folder_of_a_member_appears() {
+    let watch = Watch::start("new_member", &MEMBER, &["apps/web/main.dzg"]);
+    watch.out.expect(&["web"]);
+    watch.errors.expect(&[DONE]);
+    watch.save("Spinfile", "members \"apps/*\", \"libs/*\"\n");
+    let error = watch.errors.until(BROKEN);
+    assert!(error[0].starts_with("Spinfile:1:19: "), "{error:?}");
+    let new = watch.folder.join("not ready");
+    fs::create_dir_all(new.join("http")).unwrap();
+    fs::write(new.join("http/Spinfile"), "").unwrap();
+    fs::rename(new, watch.folder.join("libs")).unwrap();
+    watch.expect_run("Spinfile", "web");
+    watch.end();
 }

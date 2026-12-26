@@ -20,15 +20,18 @@ mod extensions;
 mod flow;
 mod futures;
 mod generic;
+mod internal;
 mod json;
 mod kernel;
 mod lent;
 pub mod library;
 mod log;
 mod macros;
+mod marks;
 mod matchers;
 mod nil;
 mod outside;
+mod patches;
 mod raises;
 mod rescue;
 mod rust;
@@ -53,7 +56,10 @@ use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
     Matcher, Param, SharedTable, Slot, StrPiece, Supervisor, Test, TestSetup, Type, TypeKind,
 };
-use dzyga_syntax::{Error, Op, Sources, Span, Spin, Spinfile, Tree, is_hidden, ruby_hint};
+use dzyga_syntax::names::macro_advice;
+use dzyga_syntax::{
+    Error, ModuleMacro, Op, Sources, Span, Spin, Spinfile, Tree, is_hidden, plain_name, ruby_hint,
+};
 
 use crate::borrow;
 use crate::builtins::{self, builtins};
@@ -66,8 +72,8 @@ use crate::types::{Mixed, Source, Unsupported, Wants, is_by_name, text, told, ty
 use crate::{
     Bang, BinaryOp, Block, BlockId, ClassId, Classes, ConstId, Constant, End, EnumId, Enums,
     FieldId, FuncId, Function, FunctionType, Instr, InstrKind, ItemPart, Kept, Known, Literal,
-    Misses, OuterVar, ParamId, Params, Program, Region, RegionId, SpreadCall, Table, Ty, Types,
-    UnaryOp, Var, VarId, missing_argument, rest_by_name,
+    Misses, OuterVar, Package, ParamId, Params, Program, Region, RegionId, SpreadCall, Table, Ty,
+    Types, UnaryOp, Var, VarId, missing_argument, rest_by_name,
 };
 use blocks::{BlockPlace, CallValue, GivenValue, Ready};
 use classes::{
@@ -87,6 +93,7 @@ use kernel::is_kernel;
 use library::{TextId, is_library};
 use macros::is_file;
 pub use macros::{MacroProgram, lower_macros};
+use marks::not_replaced;
 use nil::Chain;
 pub use nil::split_bang;
 use raises::{Note, Raises, Thrown};
@@ -96,7 +103,9 @@ use tables::{no_assignment, not_a_value};
 use typing::{ConstCode, Late, LetCode};
 use unpack::{is_group, slot_text, slot_texts};
 
-const BUILTINS: &[&str] = &["puts", "panic", "exit", "gets", "dbg", "loop", "debugger"];
+const BUILTINS: &[&str] = &[
+    "puts", "panic", "exit", "gets", "dbg", "loop", "marks", "debugger",
+];
 
 pub struct Lowered {
     /// The program or all errors found, in file order.
@@ -141,7 +150,8 @@ pub fn lower_tests(body: &[Expr]) -> Lowered {
 
 /// The same for a file that the command reads.
 pub fn lower_file_tests(tree: &Tree, sources: &Sources) -> Lowered {
-    lower_as(&[&tree.body], Some(0), Some((sources, None)), true)
+    let trees = std::slice::from_ref(tree);
+    lower_trees(trees, Some(0), Some((sources, None)), true)
 }
 
 /// Lowers all files of a project together. Only commands from `main` are executed, it is its number
@@ -149,13 +159,13 @@ pub fn lower_file_tests(tree: &Tree, sources: &Sources) -> Lowered {
 pub fn lower_files(trees: &[Tree], main: usize, sources: &Sources) -> Lowered {
     let main_name = &sources.file(trees[main].start).name;
     let project = Some((sources, Some(&**main_name)));
-    lower_as(&bodies(trees), Some(main), project, false)
+    lower_trees(trees, Some(main), project, false)
 }
 
 /// Lowers all files of a project for running tests. There is no file being run: commands are
 /// checked in all of them, and the constants of each are computed like those of the other files.
 pub fn lower_project_tests(trees: &[Tree], sources: &Sources) -> Lowered {
-    lower_as(&bodies(trees), None, Some((sources, None)), true)
+    lower_trees(trees, None, Some((sources, None)), true)
 }
 
 /// The same, and if the file number `file` has commands, it is checked like the one being run. A
@@ -165,12 +175,7 @@ pub fn lower_project_check(trees: &[Tree], file: usize, sources: &Sources) -> Lo
         return lower_project_tests(trees, sources);
     }
     let name = &sources.file(trees[file].start).name;
-    lower_as(
-        &bodies(trees),
-        Some(file),
-        Some((sources, Some(&**name))),
-        true,
-    )
+    lower_trees(trees, Some(file), Some((sources, Some(&**name))), true)
 }
 
 /// The same as `lower_project_tests`, or as `lower_file_tests` if `is_project` is not set, together
@@ -178,6 +183,7 @@ pub fn lower_project_check(trees: &[Tree], file: usize, sources: &Sources) -> Lo
 pub fn lower_seeing(trees: &[Tree], is_project: bool, sources: &Sources) -> Lowered {
     let new = || Context {
         seen: Some(Vec::new()),
+        internals: internals(trees),
         ..Context::new(Rc::default())
     };
     let main = (!is_project && !trees.is_empty()).then_some(0);
@@ -204,6 +210,25 @@ pub fn is_builtin(name: &str) -> bool {
 
 fn bodies(trees: &[Tree]) -> Vec<&[Expr]> {
     trees.iter().map(|tree| &*tree.body).collect()
+}
+
+/// Where declarations with `internal` before them start in these files.
+fn internals(trees: &[Tree]) -> HashSet<usize> {
+    let all = trees.iter().flat_map(|tree| &tree.internals);
+    all.copied().collect()
+}
+
+fn lower_trees(
+    trees: &[Tree],
+    main: Option<usize>,
+    project: Option<(&Sources, Option<&str>)>,
+    only_constants: bool,
+) -> Lowered {
+    let new = || Context {
+        internals: internals(trees),
+        ..Context::new(Rc::default())
+    };
+    lower_with(new, &bodies(trees), main, project, only_constants)
 }
 
 /// `project` is the files of the project and the name of the one being run, if there is one.
@@ -263,17 +288,22 @@ fn with_library(
     } else {
         &unfolded
     };
+    let patched = patches::merge(files).unwrap_or_default();
+    let bodies: Vec<&[Expr]> = patched.files.iter().map(Vec::as_slice).collect();
+    let files = if bodies.is_empty() { files } else { &bodies };
     let merged = extensions::merge(files).unwrap_or_default();
     let bodies: Vec<&[Expr]> = merged.files.iter().map(Vec::as_slice).collect();
     let files = if bodies.is_empty() { files } else { &bodies };
     loop {
         let mut cx = new();
         cx.outside_text.clone_from(&merged.outside);
+        cx.originals.clone_from(&patched.originals);
         if let Some((sources, _)) = project {
             cx.files = sources.files().iter().map(|file| file.start).collect();
-            cx.file_spins = sources.files().iter().map(|file| file.spin).collect();
+            cx.file_spins = sources.files().iter().map(|file| file.home()).collect();
             cx.spins.clone_from(&sources.spins);
             cx.spin_uses.clone_from(&sources.uses);
+            cx.macros.clone_from(&sources.macros);
             cx.note_expanded(sources);
         }
         cx.note_shared(&shared);
@@ -307,6 +337,7 @@ fn lower_in(
         }
     }
     let items = cx.collect(files, library, main, Program::FIRST_OWN);
+    cx.check_exposed(&items);
     cx.declare_factories();
     if let Some((sources, _)) = project {
         cx.name_other_places(sources);
@@ -350,6 +381,7 @@ fn lower_in(
     let mut tests = Vec::new();
     lower_items(cx, items, &mut functions, &mut tests);
     let configs = cx.lower_configs();
+    cx.check_exposed_constants();
     cx.check()?;
     #[cfg(debug_assertions)]
     cx.no_unknown_types(&functions, 0);
@@ -579,13 +611,19 @@ fn lower_method(
     cx.visible
         .extend(forall.iter().flat_map(|params| params.iter()));
     let first = functions.len();
+    let mut marked = Vec::new();
     // After an error the numbers can be wrong, and then nothing is known about this method.
     if cx.decorated.contains_key(&first) {
         if !def.contracts.is_empty() {
             contracts::lower_contracts(cx, def, owner, first, &full_name, functions);
         }
-        for number in 0..def.decorators.len() {
-            decorators::lower_wrapper(cx, def, number, owner, first, &full_name, functions);
+        // A mark is not around the method: its function stands after the body.
+        for (number, decorated) in def.decorators.iter().enumerate() {
+            if cx.is_mark(owner.scope, decorated) {
+                marked.push(number);
+            } else {
+                decorators::lower_wrapper(cx, def, number, owner, first, &full_name, functions);
+            }
         }
     }
     let mut function = Builder::with_params(cx, def, owner, functions.len(), &params, &def.body);
@@ -624,13 +662,16 @@ fn lower_method(
     };
     function.end(End::Return(result));
     // An error that leaves `on_start` or `on_stop` is a fall of the actor.
-    if !is_abstract && !function.is_hook(def) && !is_hidden(&def.name) {
+    if !is_abstract && !function.is_hook(def) && !is_hidden(plain_name(&def.name)) {
         function.check_declared(def);
     }
     let mut function = function.finish(full_name.clone(), own + params.len());
     function.is_dynamic = cx.is_dynamic(def.name_span);
     sign(cx, def, owner, first, &mut function);
     functions.push(function);
+    for number in marked {
+        marks::lower_mark(cx, def, number, owner, first, &full_name, functions);
+    }
 
     // A default value is a separate function of the previous parameters.
     for (i, param) in params.iter().enumerate() {
@@ -806,9 +847,17 @@ struct Context {
     spins: Vec<Spin>,
     /// Numbers of the spins that the project itself names in its `Spinfile`.
     spin_uses: Vec<usize>,
+    /// The macros of modules, for advice: calls of them are already expanded.
+    macros: Vec<ModuleMacro>,
     /// Bodies with the names that code of each spin sees: its own module and the modules of the
     /// spins it needs. They stand where a file of the project has `Scope::FILE`.
     spin_scopes: Vec<ScopeId>,
+    /// Where declarations with `internal` before them start.
+    internals: HashSet<usize>,
+    /// Types and modules with `internal` before them.
+    closed: HashSet<Named>,
+    /// Public constants whose types are not known yet.
+    exposed: Vec<internal::Exposed>,
     /// Numbers of texts that are the same file as another one.
     same_files: HashMap<usize, usize>,
     /// The texts of the library that are already here, and the ones the program needs too.
@@ -816,8 +865,8 @@ struct Context {
     wanted: RefCell<Vec<TextId>>,
     /// The only `test_setup`.
     setup: Option<SetupInfo>,
-    /// Decorators by their names.
-    decorators: HashMap<String, Rc<DecoratorInfo>>,
+    /// Decorators by the module or the file and the name.
+    decorators: HashMap<(ScopeId, String), Rc<DecoratorInfo>>,
     /// How many functions stand around the method and its signature, by the number of the outer one.
     decorated: HashMap<FuncId, (usize, Signature)>,
     /// The hidden classes of all `extend`s.
@@ -829,6 +878,9 @@ struct Context {
     /// Methods and mixins that an `extend` adds to a class or a struct, by their places: where the
     /// `extend` is.
     outside_text: HashMap<usize, usize>,
+    /// Methods from patches by the places of their names, and the names of the ones that they stand
+    /// instead of.
+    originals: HashMap<usize, String>,
     /// Where the first input of the console starts.
     first_input: Option<usize>,
     /// Whether we are collecting names from the file being run.
@@ -888,6 +940,8 @@ pub struct Signature {
     is_dynamic: bool,
     /// Whether it is what an ordinary file sees of such a function: any argument fits.
     is_loose: bool,
+    /// See `Method::internal`.
+    internal: Option<Package>,
 }
 
 #[derive(Clone)]
@@ -930,6 +984,7 @@ impl Signature {
             block_name: self.block_name.clone(),
             is_dynamic: self.is_dynamic,
             is_loose: self.is_loose,
+            internal: self.internal.clone(),
         }
     }
 }
@@ -1101,6 +1156,18 @@ impl Context {
         errors
     }
 
+    /// The advice about a macro of some module with this name.
+    fn macro_advice(&self, name: &str, span: Span) -> String {
+        let spin = self.spin_at(span);
+        let top = &self.scopes[self.top_at(span)];
+        let mut known = self.macros.iter();
+        let found = known.find(|known| {
+            let is_seen = top.own(&known.module[0]).is_some();
+            known.name == name && is_seen && (!known.is_internal || known.spin == spin)
+        });
+        found.map_or(String::new(), |found| macro_advice(&found.module, name))
+    }
+
     /// The text after macros is the same file, and so is an example from its comment.
     fn note_expanded(&mut self, sources: &Sources) {
         for (number, file) in sources.files().iter().enumerate() {
@@ -1163,7 +1230,8 @@ impl Context {
     }
 
     /// Numbers are given out in the same order as `lower_def` and `lower_class` add functions.
-    fn signature(&mut self, def: &Def, next_id: &mut FuncId) -> Signature {
+    /// `place` is where the declaration starts, without `internal`.
+    fn signature(&mut self, def: &Def, place: Span, next_id: &mut FuncId) -> Signature {
         let mut take_id = || {
             *next_id += 1;
             *next_id - 1
@@ -1224,6 +1292,7 @@ impl Context {
             block_name,
             is_dynamic: self.is_dynamic(def.name_span),
             is_loose: false,
+            internal: self.internal_at(place),
         }
     }
 
@@ -1363,6 +1432,8 @@ enum LocalKind {
     },
     /// `call` in `around` of a decorator or `example` in `around` of a test.
     Call { in_lambda: bool, of_test: bool },
+    /// `method` in `mark` of a decorator.
+    Method,
 }
 
 /// Where `break` and `next` lead.
@@ -1385,6 +1456,8 @@ enum Place<'a> {
     Def(&'a Def),
     /// `around` of a decorator before this method. `None` when the decorator is checked by itself.
     Around(Option<&'a Def>),
+    /// `mark` of a decorator.
+    Mark,
     /// The value of a field default or of a constant from a body.
     Value,
     Lambda,
@@ -1427,8 +1500,6 @@ struct Builder<'a> {
     changes: Changes,
     /// What `call` in `around` runs.
     wrapped: Option<Rc<Wrapped>>,
-    /// How many `call.run` there were.
-    runs: usize,
     /// Whether there was `call.args`.
     reads_args: bool,
     /// The `debugger` this code was typed at.
@@ -1475,11 +1546,6 @@ struct Code {
     chains: Vec<Chain>,
     /// How many bodies of `if`, `while` and `for` are open.
     nested: usize,
-    /// How many `try` stand to the left of this place. A `try` outside a language block does not
-    /// count.
-    tries: usize,
-    /// How many `rescue` catch errors in this place.
-    rescues: usize,
     /// Which errors about actors each of them catches.
     caught_misses: Vec<Misses>,
     /// Where `acc.async` or `acc.within(...)` stands before the dot of a call.
@@ -1508,20 +1574,10 @@ struct Code {
     is_making: bool,
     /// What stands to the left of `+=` and how it is written.
     compound_target: Option<(Span, String)>,
-    /// Set where a call stands in a place `try` cannot be written before: why it is so.
-    no_try: Option<String>,
-    /// The same text for the parts of the compound assignment that is being built.
-    compound: Option<String>,
-    /// The `try` whose `rescue` in the same line tells that there is nothing to catch.
-    try_with_rescue: Option<Span>,
     /// Values that are one of these errors.
     errors: HashMap<VarId, Rc<[ClassId]>>,
-    /// Whether there is a `try` or a `raise` here whose error nobody catches.
-    raises: bool,
     /// Whether this is the block of `parallel_map`.
     is_parallel: bool,
-    /// The last language block inside this code, if an error leaves it this way.
-    raising_block: Option<Span>,
     /// What the value of this language block or lambda must be.
     wants: Wants,
     /// The values it gives, if their type is not known in advance.
@@ -1532,8 +1588,6 @@ struct Code {
     ready: Option<Ready>,
     /// The type of the place the next call without a dot goes to.
     call_place: Ty,
-    /// Whether the built-in function is called as `Kernel.name`, for the advice in an error.
-    by_full_name: bool,
     /// The type of the call that is being built, if its signature says more than the function.
     gives: Option<Ty>,
     /// What `T` from `forall` is in this call.
@@ -1575,10 +1629,8 @@ impl Code {
             sources: HashMap::new(),
             chains: Vec::new(),
             nested: 0,
-            tries: 0,
             not_nil: HashSet::new(),
             only_nil: None,
-            rescues: 0,
             caught_misses: Vec::new(),
             limited: HashSet::new(),
             async_at: None,
@@ -1593,19 +1645,13 @@ impl Code {
             added: None,
             is_making: false,
             compound_target: None,
-            no_try: None,
-            compound: None,
-            try_with_rescue: None,
             errors: HashMap::new(),
-            raises: false,
             is_parallel: false,
-            raising_block: None,
             wants: Wants::Unknown,
             values: Vec::new(),
             breaks: Vec::new(),
             ready: None,
             call_place: Ty::Unknown,
-            by_full_name: false,
             gives: None,
             found: None,
             maybe_nil: HashMap::new(),
@@ -1629,7 +1675,7 @@ impl Code {
         mut self,
         types: &Types,
         name: String,
-        (class, file): (Option<ClassId>, usize),
+        (class, file, package): (Option<ClassId>, usize, Package),
         params: usize,
         outer: Option<FuncId>,
         is_dynamic: bool,
@@ -1656,6 +1702,7 @@ impl Code {
             class,
             wraps: None,
             file,
+            package,
             cells: 0,
             params,
             is_default: false,
@@ -1714,7 +1761,6 @@ impl<'a> Builder<'a> {
             flow: Flow::default(),
             changes,
             wrapped: None,
-            runs: 0,
             reads_args: false,
             stop: None,
         }
@@ -1755,7 +1801,7 @@ impl<'a> Builder<'a> {
         self.settle_empty();
         self.settle_mixed();
         let types = self.cx.types.clone();
-        let text = (self.text_class(), self.file);
+        let text = self.text();
         let seen = std::mem::take(&mut self.f.seen);
         let function = self
             .f
@@ -1769,6 +1815,11 @@ impl<'a> Builder<'a> {
         if self.cx.seen.is_some() {
             self.f.seen.push((span, value));
         }
+    }
+
+    /// What `Function` keeps about the place of the code.
+    fn text(&self) -> (Option<ClassId>, usize, Package) {
+        (self.text_class(), self.file, self.package())
     }
 
     /// The class in whose text the code is written: for the code of a mixin it is the mixin itself,
@@ -2050,6 +2101,7 @@ impl<'a> Builder<'a> {
             ExprKind::Def(_)
             | ExprKind::Enum(_)
             | ExprKind::Extend(_)
+            | ExprKind::Patch(_)
             | ExprKind::Use(_)
             | ExprKind::Decorator(_)
             | ExprKind::Macro(_)
@@ -2468,7 +2520,7 @@ impl<'a> Builder<'a> {
                 let message = "`return` is not allowed in `match`: its value is the last line";
                 (Ty::Unknown, Some(message))
             }
-            Place::Lambda => (self.code(self.outer.len()).wants.place(), None),
+            Place::Lambda | Place::Mark => (self.code(self.outer.len()).wants.place(), None),
             Place::Def(def) => {
                 let problem = match (&def.result, value) {
                     (None, Some(_)) => Some(
@@ -2503,7 +2555,7 @@ impl<'a> Builder<'a> {
             }
             _ => result,
         };
-        if let Place::Lambda = self.place {
+        if let Place::Lambda | Place::Mark = self.place {
             self.gives(self.outer.len(), result, value, span);
         } else {
             self.give_away(result, span);
@@ -2525,21 +2577,9 @@ impl<'a> Builder<'a> {
         value: &Expr,
         span: Span,
     ) -> VarId {
-        let why = (op != Op::Assign).then(|| {
-            let (target, value) = (path(target), path(value));
-            let whole = if op == Op::CoalesceAssign {
-                format!("(try {target}) ?? {value}")
-            } else {
-                format!("try {target} {} {value}", compound(op).text())
-            };
-            let op = op.text();
-            format!("and `try` has no place in `{target} {op} {value}`: write `{target} = {whole}`")
-        });
-        let around = std::mem::replace(&mut self.f.compound, why);
         let outer = self.f.compound_target.replace((target.span, path(target)));
         let result = self.assign_place(target, ty, op, value, span);
         self.f.compound_target = outer;
-        self.f.compound = around;
         result
     }
 
@@ -2655,6 +2695,10 @@ impl<'a> Builder<'a> {
                 Some((_, LocalKind::Call { of_test, .. })) => {
                     let message = only_calls(name, *of_test);
                     self.cx.error(target.span, message);
+                    return self.value(value);
+                }
+                Some((_, LocalKind::Method)) => {
+                    self.cx.error(target.span, not_replaced(name));
                     return self.value(value);
                 }
                 None => None,
@@ -2784,7 +2828,7 @@ impl<'a> Builder<'a> {
             args: args.clone(),
             written: written.clone(),
         };
-        let old = self.emit_compound(read, place);
+        let old = self.emit(read, place);
         if op == Op::CoalesceAssign {
             // In a dynamic file the value stays as it is.
             let is_dynamic = self.cx.is_dynamic(span);
@@ -2838,15 +2882,7 @@ impl<'a> Builder<'a> {
             right,
             literal,
         };
-        self.emit_compound(binary, span)
-    }
-
-    /// An instruction of `a += b`: there is no place for `try` before it.
-    fn emit_compound(&mut self, kind: InstrKind, span: Span) -> VarId {
-        let around = std::mem::replace(&mut self.f.no_try, self.f.compound.clone());
-        let value = self.emit(kind, span);
-        self.f.no_try = around;
-        value
+        self.emit(binary, span)
     }
 
     // Expressions
@@ -2900,8 +2936,8 @@ impl<'a> Builder<'a> {
                 }
                 Some((_, LocalKind::Block { .. })) => {
                     let message = format!(
-                        "a block cannot be saved, it can only be called, `try {name}.call(...)`, \
-                         or passed on, `&{name}`"
+                        "a block cannot be saved, it can only be called, `{name}.call(...)`, or \
+                         passed on, `&{name}`"
                     );
                     self.cx.error(span, message);
                     InstrKind::Nil
@@ -2911,6 +2947,7 @@ impl<'a> Builder<'a> {
                     self.cx.error(span, message);
                     InstrKind::Nil
                 }
+                Some((_, LocalKind::Method)) => return self.marked_method(name, hint, span),
                 None => self.unknown_name(name, span),
             },
             ExprKind::Name(name) => {
@@ -2994,6 +3031,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Enum(_)
             | ExprKind::Module(_)
             | ExprKind::Extend(_)
+            | ExprKind::Patch(_)
             | ExprKind::Use(_)
             | ExprKind::Decorator(_)
             | ExprKind::Macro(_)
@@ -3031,10 +3069,6 @@ impl<'a> Builder<'a> {
                 end: end.as_ref().map(|end| self.bound(end)),
                 exclusive: *exclusive,
             },
-            ExprKind::Try { word, value } => {
-                self.may_raise();
-                return self.checked_try(span, *word, |b| b.value_as(value, hint));
-            }
             ExprKind::Splat(value) => {
                 let value = self.value(value);
                 let array = self.emit(InstrKind::Splat(value), span);
@@ -3200,6 +3234,7 @@ impl<'a> Builder<'a> {
                 block: None,
             } if args.is_empty()
                 && !self.is_around_call(receiver)
+                && !self.is_marked(receiver)
                 && self.may_be_field(receiver, name) =>
             {
                 let object = self.before_call(receiver, *safe);
@@ -3227,11 +3262,6 @@ impl<'a> Builder<'a> {
                 return self.emit(member, span);
             }
             ExprKind::Chain(inner) => return self.chain(inner, Self::place, span),
-            // `try` changes nothing, so the struct stays in place.
-            ExprKind::Try { word, value } => {
-                self.may_raise();
-                return self.checked_try(span, *word, |b| b.place_as(value, hint));
-            }
             _ => return self.value_as(expr, hint),
         };
         self.emit(InstrKind::Place(Box::new(read)), span)
@@ -3393,8 +3423,13 @@ impl<'a> Builder<'a> {
     fn any_call(&mut self, expr: &Expr, hint: Ty) -> VarId {
         let span = expr.span;
         self.f.call_place = hint;
-        let value = match &expr.kind {
-            ExprKind::Super { args, block } => {
+        match &expr.kind {
+            ExprKind::Super {
+                args,
+                block,
+                is_original: true,
+            } => self.original_call(args.as_deref(), block.as_ref(), span),
+            ExprKind::Super { args, block, .. } => {
                 self.super_call(args.as_deref(), block.as_ref(), span)
             }
             ExprKind::Call {
@@ -3415,11 +3450,7 @@ impl<'a> Builder<'a> {
                 self.dot_call(receiver, *safe, call, hint, span)
             }
             _ => unreachable!("only calls get here"),
-        };
-        if self.cx.is_dynamic(span) {
-            self.check_outer_try(expr);
         }
-        value
     }
 
     /// `receiver.name(...)`. `hint` is what is known about the place of its value.
@@ -3455,6 +3486,9 @@ impl<'a> Builder<'a> {
         let (name, bang) = split_bang(written_name);
         if self.is_around_call(receiver) {
             return self.around_call(receiver, safe, (written_name, args, block), span);
+        }
+        if let Some(value) = self.of_method(receiver, safe, (written_name, args, block), span) {
+            return value;
         }
         let is_by_name = self.cx.is_dynamic(span)
             && is_by_name(name)
@@ -3718,6 +3752,11 @@ impl<'a> Builder<'a> {
         self.emit(kind, span)
     }
 
+    /// The package whose code this is.
+    fn package(&self) -> Package {
+        self.cx.package_of(self.file)
+    }
+
     /// The error about a file variable in the value of a constant when tests are run.
     fn file_var(&self, name: &str) -> Option<String> {
         self.file_vars.iter().any(|var| var == name).then(|| {
@@ -3748,7 +3787,8 @@ impl<'a> Builder<'a> {
         } else if let Some(hint) = ruby_hint(name) {
             hint
         } else {
-            let hint = self.no_abstract(name).unwrap_or_default();
+            let hint = self.no_abstract(name);
+            let hint = hint.unwrap_or_else(|| self.cx.macro_advice(name, span));
             format!("unknown name `{name}`: there is no variable or function called that{hint}")
         };
         self.cx.error(span, message);
@@ -3817,6 +3857,9 @@ impl<'a> Builder<'a> {
         span: Span,
     ) -> VarId {
         let (name, bang) = split_bang(written);
+        if name == marks::MARKS {
+            return self.marks(bang, args, block, span);
+        }
         if bang
             && BUILTINS.contains(&name)
             && name != "gets"
@@ -3850,7 +3893,10 @@ impl<'a> Builder<'a> {
                 None if name == "env" => "`env` is only for fields of `config`. Everywhere else \
                                           read a variable like this: `ENV[\"HOME\"]`"
                     .into(),
-                None => format!("there is no function `{name}`"),
+                None => format!(
+                    "there is no function `{name}`{}",
+                    self.cx.macro_advice(name, span)
+                ),
             };
             self.cx.error(span, message);
         }
@@ -3952,8 +3998,17 @@ impl<'a> Builder<'a> {
     ) -> VarId {
         let (name, _) = split_bang(written);
         let module = &self.cx.scopes[scope];
-        let full_name = format!("{}.{written}", module.name);
+        // Code of a macro calls a function that is directly in a file.
+        let full_name = match &*module.name {
+            "" => written.to_string(),
+            module => format!("{module}.{written}"),
+        };
         if let Some(signature) = module.functions.get(name).cloned() {
+            if let Some(message) = self.closed_function(&module.name, name, &signature) {
+                self.cx.error(span, message);
+                self.check_rest(name, args, block);
+                return self.emit(InstrKind::Nil, span);
+            }
             let signature = self.seen(name, &signature);
             let value = self.call_function(&full_name, &signature, None, args, block, span);
             return self.banged(written, signature.bang, value, span);
@@ -4011,7 +4066,8 @@ impl<'a> Builder<'a> {
         let any = infer
             .as_ref()
             .and_then(|infer| self.block_result(infer, whole, place));
-        if args.iter().any(Arg::is_splat) {
+        let spread_rest = self.spread_rest(signature, args, &given.written);
+        if args.iter().any(Arg::is_splat) && spread_rest.is_none() {
             let call = SpreadCall::Function {
                 func: signature.id,
                 name: name.into(),
@@ -4032,6 +4088,10 @@ impl<'a> Builder<'a> {
         let mut defaults = Vec::new();
         for (param, value) in signature.params.iter().zip(given.params) {
             let value = match (value, param.default) {
+                _ if let Some(items) = spread_rest.clone().filter(|_| param.rest) => {
+                    let ty = self.cx.array_of(param.ty);
+                    self.emit_typed(items, ty, span)
+                }
                 _ if param.rest => {
                     let items = rest.take().unwrap_or_default();
                     self.rest_array(items, param.ty, span)
@@ -4244,13 +4304,12 @@ struct Given {
     written: Vec<VarId>,
 }
 
-/// Whether it is a call, maybe with `try` or in a chain with `?.`.
+/// Whether it is a call, maybe in a chain with `?.`.
 fn is_call(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Call { .. } | ExprKind::Super { .. } | ExprKind::Chain(_) => true,
-        ExprKind::Try { value, .. } => is_call(value),
-        _ => false,
-    }
+    matches!(
+        expr.kind,
+        ExprKind::Call { .. } | ExprKind::Super { .. } | ExprKind::Chain(_)
+    )
 }
 
 /// `super` without parentheses sees the parameters of a method under these names. The real name may
@@ -4280,7 +4339,7 @@ fn path(expr: &Expr) -> String {
             let dot = if *safe { "?." } else { "." };
             format!("{}{dot}{name}", path(receiver))
         }
-        ExprKind::Chain(inner) | ExprKind::Try { value: inner, .. } => path(inner),
+        ExprKind::Chain(inner) => path(inner),
         ExprKind::Index { target, .. } => format!("{}[...]", path(target)),
         _ => "...".into(),
     }
@@ -4319,6 +4378,7 @@ fn is_declaration(expr: &Expr) -> bool {
         | ExprKind::Enum(_)
         | ExprKind::Module(_)
         | ExprKind::Extend(_)
+        | ExprKind::Patch(_)
         | ExprKind::Use(_)
         | ExprKind::Decorator(_)
         | ExprKind::Macro(_)

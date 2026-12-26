@@ -67,14 +67,14 @@ class Page
   title : String
 
   def self.new(id : Int) : Page raises NotFound
-    loaded = try Http.title(id)
+    loaded = Http.title(id)
     super(id: id, title: loaded)
   end
 end
 
 begin
-  puts try Page.new(1)
-  puts try Page.new(404)
+  puts Page.new(1)
+  puts Page.new(404)
 rescue e : NotFound
   puts "no page #{e.id}"
 end

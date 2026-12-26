@@ -39,6 +39,7 @@ pub fn console() -> Result<u8, ()> {
             folder: project::current(),
             spins: Vec::new(),
             crates: Vec::new(),
+            unknown: Vec::new(),
         },
     };
     let stdin = io::stdin();
@@ -457,6 +458,7 @@ impl Console<'_> {
     /// before the run.
     fn run(&mut self) -> Result<Result<Option<u8>, Vec<Error>>, ()> {
         let tree = self.trees.last().expect("the tree has just been added");
+        self.ir.know_macros(&self.sources.macros);
         let Added { func, warnings } = self.ir.add(tree);
         self.show(as_warnings(warnings))?;
         let func = match func {

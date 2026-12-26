@@ -164,7 +164,7 @@ fn error_in_the_block() {
             "{TAGS}error Bad
 end
 def change : Int raises Bad
-  try Tags.update(\"a\") do |old|
+  Tags.update(\"a\") do |old|
     list = old ?? []
     list << \"y\"
     raise Bad if list.size > 1

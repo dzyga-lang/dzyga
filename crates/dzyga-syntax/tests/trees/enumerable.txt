@@ -6,7 +6,7 @@ class Playlist
   private songs : Array(Song) = []
   include Enumerable(Song)
   def <<(song : Song) : Playlist { (songs << $song); self }
-  def each(&block : fn(Song) -> [nil]) { (try songs.each() {|song| (try $block.call($song)) }) }
+  def each(&block : fn(Song) -> [nil]) { songs.each() {|song| $block.call($song) } }
 end
 list = Playlist.new()
 ($list << Song.new(title: <"Rain">, minutes: 3))

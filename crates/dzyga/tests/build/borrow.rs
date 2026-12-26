@@ -123,11 +123,7 @@ fn borrowed_strings_work_in_both() {
     let code = "def f(names : borrow Array(String))\n  puts names.size\nend\nf([\"a\"])";
     assert_eq!(same_done("borrow_strings", code), "1\n");
     let code = "def f(rows : borrow Array(Array(Int)))\n  puts rows.size\nend\nf([[1]])";
-    let folder = save("borrow_rows", code);
-    assert_eq!(dzyga(&folder, &["run", "a.dzg"]), done("1\n"));
-    let (status, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
-    assert_eq!(status, Some(1));
-    assert!(errors.contains("a.dzg:1:21: not supported yet"), "{errors}");
+    assert_eq!(same_done("borrow_rows", code), "1\n");
 }
 
 #[test]
@@ -284,7 +280,7 @@ end
 def pour(from : borrow Array(Int), to : borrow mut Array(Int), &block : Int -> nil) : nil
   puts \"body\"
   to << from[0]
-  try block.call(to.size)
+  block.call(to.size)
 end
 struct Pen
   n : Int = 0
@@ -300,7 +296,7 @@ end
 def f(x : Array(Int), y : Array(Int), &block : Int -> nil) : nil
   puts \"start\"
   {call}
-  try block.call(x.size)
+  block.call(x.size)
 end
 a = [1]
 c = [1]
@@ -350,11 +346,30 @@ fn one_array_under_two_names() {
     }
 }
 
+/// The runtime check, and not the one in the text of the program: the names are different.
 #[test]
-fn a_second_name_is_not_compiled_yet() {
-    let source = "def copy(from : borrow Array(Int), to : borrow mut Array(Int))\n  to << 1\nend\n\
-                  a = [1]\nb = a\ncopy(a, b)";
-    check_errors("borrow_second", source, &[("5:5", "not supported yet")]);
+fn one_array_under_several_names() {
+    let copy = "def copy(from : borrow Array(Int), to : borrow mut Array(Int))\n  to << 1\nend\n";
+    let reason = "`from` and `to` of `copy` are the same array, but one of them is `borrow mut`";
+    for (name, code, place) in [
+        ("name", "a = [1]\nb = a\ncopy(a, b)", "6:1"),
+        (
+            "field",
+            "struct Bag\n  items : Array(Int)\nend\nbag = Bag.new(items: [1])\n\
+             rows = [bag.items]\ncopy(bag.items, rows[0])",
+            "9:1",
+        ),
+        (
+            "param",
+            "def f(a : Array(Int), b : Array(Int))\n  copy(a, b)\nend\nx = [1]\nf(x, x)",
+            "5:3",
+        ),
+    ] {
+        let source = format!("{copy}{code}");
+        same_panic(&format!("borrow_second_{name}"), &source, place, reason);
+    }
+    let source = format!("{copy}a = [1]\nb = a\nc = [5]\ncopy(a, c)\nputs b, c");
+    assert_eq!(same_done("borrow_second_apart", &source), "[1]\n[5, 1]\n");
 }
 
 /// `self` lies in the array that the method gets under another name.
@@ -369,7 +384,7 @@ struct Point
   end
 end
 def f(a : Array(Point), b : Array(Point), &block : Int -> nil) : nil
-  try block.call(a[0].go(b, 3))
+  block.call(a[0].go(b, 3))
 end
 points = [Point.new(x: 1)]
 f(points, points) {{ |n| puts n }}
@@ -385,10 +400,12 @@ fn a_method_sees_its_struct_in_the_array() {
     assert_eq!(same_done("borrow_self", &source), "106\n707\n");
 }
 
+/// The array moves to another place, and `self` must go with it.
 #[test]
-fn an_element_cannot_grow_its_array() {
-    // The array would move to another place, and `self` would stay in the old one.
-    let source = element("all << Point.new\n    x += 5\n    x", "borrow mut");
-    let expected = "not supported yet: a method of an element that gets its array `points`";
-    check_errors("borrow_grow", &source, &[("11:18", expected)]);
+fn an_element_can_grow_its_array() {
+    let body =
+        "for i in 1..100\n      all << Point.new\n    end\n    x += 5\n    x * 1000 + all[0].x";
+    let source = element(body, "borrow mut") + "puts points[0], points.size";
+    let output = same_done("borrow_grow", &source);
+    assert_eq!(output, "6006\n11007\nPoint(x: 11)\n101\n");
 }

@@ -36,7 +36,7 @@ describe Account do
   let acc = Account.new(balance: balance)
 
   it "withdraws money" do
-    assert try acc.withdraw(80) == 20
+    assert acc.withdraw(80) == 20
     assert acc.balance == 20
   end
 
@@ -52,7 +52,7 @@ describe Account do
     end
 
     it "does not withdraw" do
-      left = try acc.withdraw(10) rescue -1
+      left = acc.withdraw(10) rescue -1
       assert left == -1 && acc.balance == 0
     end
 

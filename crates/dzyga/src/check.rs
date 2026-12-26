@@ -1,5 +1,6 @@
 //! The `dzyga check` command: finds errors without running anything and lists calls with `!`.
 
+use std::collections::HashSet;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
@@ -7,40 +8,52 @@ use dzyga_ir::{Lowered, lower_project_check};
 use dzyga_syntax::ast::ExprKind;
 use dzyga_syntax::{Keyword, Op, Span, StrPart, Token, TokenKind, Tree, lex_at};
 
-use crate::project::Project;
-use crate::{Show, compile, test, wrong_output};
+use crate::project::{Project, read_each};
+use crate::{Show, compile, install, test, wrong_output};
 
 /// Checks the file together with its project and returns the exit code. Reports a problem itself.
 pub fn check(path: &Path) -> Result<u8, ()> {
     let (project, file) = Project::read(path)?;
-    check_project(project, |project, trees| {
+    let lower = |project: &Project, trees: &[Tree]| {
         if project.is_real() {
             lower_project_check(trees, file, &project.sources)
         } else {
             test::lower(project, trees)
         }
-    })
+    };
+    check_project(project, lower, &mut HashSet::new())
 }
 
-/// The same for the whole project with this root.
+/// The same for the whole project with this root and for the members of its repository.
 pub fn check_all(root: &Path) -> Result<u8, ()> {
-    check_project(Project::read_all(root)?, test::lower)
+    let mut code = 0;
+    let mut seen = HashSet::new();
+    let read = read_each(root, |folder, project| {
+        let described = install::check_descriptions(folder);
+        code = code.max(check_project(project?, test::lower, &mut seen)?);
+        described
+    });
+    read.map(|()| code)
 }
 
+/// `seen` are the patches that are already shown: the projects of a repository have the same ones.
 fn check_project(
     mut project: Project,
     lower: impl Fn(&Project, &[Tree]) -> Lowered,
+    seen: &mut HashSet<String>,
 ) -> Result<u8, ()> {
     let (trees, _) = compile(&mut project, lower, Show::All)?;
     let out = &mut BufWriter::new(io::stdout().lock());
-    let printed = show_bangs(&project, &trees, out).and_then(|()| out.flush());
+    let printed = show_bangs(&project, &trees, out)
+        .and_then(|()| show_patches(&project, &trees, seen, out))
+        .and_then(|()| out.flush());
     printed.map(|()| 0).map_err(wrong_output)
 }
 
 /// Every call with `!` outside tests and spins, in the order of the files.
 fn show_bangs(project: &Project, trees: &[Tree], out: &mut dyn Write) -> io::Result<()> {
     for (file, tree) in project.code().zip(trees) {
-        if file.spin.is_some() {
+        if file.spin.is_some() || file.is_common {
             continue;
         }
         let is_test = |kind: &ExprKind| {
@@ -70,6 +83,27 @@ fn show_bangs(project: &Project, trees: &[Tree], out: &mut dyn Write) -> io::Res
             }
             let (line, column) = project.sources.line_col(span.start);
             writeln!(out, "{}:{line}:{column}: {name}", file.name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Every patched method, in the order of the files.
+fn show_patches(
+    project: &Project,
+    trees: &[Tree],
+    seen: &mut HashSet<String>,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    let sources = &project.sources;
+    for (span, name) in dzyga_macro::list_patches(trees) {
+        let (line, column) = sources.line_col(span.start);
+        let line = format!(
+            "{}:{line}:{column}: patch {name}",
+            sources.file(span.start).name
+        );
+        if seen.insert(line.clone()) {
+            writeln!(out, "{line}")?;
         }
     }
     Ok(())

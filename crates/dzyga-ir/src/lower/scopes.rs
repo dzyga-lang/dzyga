@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Class, ClassKind, Enum, Expr, ExprKind, Module};
+use dzyga_syntax::names::{ANYWHERE, LANGUAGE, is_root};
 
 use super::classes::BUILTIN_TYPES;
 use super::config::{DZYGA, DZYGA_NOT_A_VALUE, ENV, ENV_NOT_A_VALUE, NOT_IN_MACRO};
@@ -43,13 +44,13 @@ pub struct Scope {
     /// Where they are declared.
     function_places: HashMap<String, Span>,
     /// Set for a module: the names of all its parts. One file has only one part.
-    parts: Vec<Span>,
+    pub parts: Vec<Span>,
     /// Capitalized names and the places where they are declared.
     names: HashMap<String, (Named, Span)>,
 }
 
 /// What stands behind a capitalized name.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Named {
     Const(ConstId),
     Class(ClassId),
@@ -143,7 +144,7 @@ impl Context {
                 ExprKind::Def(def) => {
                     items.push(Item::Def(scope, def));
                     self.note_own_check(&def.name, statement.span);
-                    let signature = self.signature(def, next_id);
+                    let signature = self.signature(def, statement.span, next_id);
                     if scope == Scope::FILE && BUILTINS.contains(&def.name.as_str()) {
                         let message = format!(
                             "`{}` is a built-in function, choose another name for yours",
@@ -164,10 +165,16 @@ impl Context {
                         scope.functions.insert(def.name.clone(), signature);
                     }
                 }
-                ExprKind::Class(class) => self.collect_nested(scope, class, items, next_id),
-                ExprKind::Enum(declared) => self.collect_enum(scope, declared, items),
+                ExprKind::Class(class) => {
+                    self.note_closed(Named::Class(self.classes.len()), statement.span);
+                    self.collect_nested(scope, class, items, next_id);
+                }
+                ExprKind::Enum(declared) => {
+                    self.note_closed(Named::Enum(self.enums.len()), statement.span);
+                    self.collect_enum(scope, declared, items);
+                }
                 ExprKind::Module(module) => {
-                    let inner = self.collect_module(scope, module);
+                    let inner = self.collect_module(scope, module, statement.span);
                     self.collect_body(inner, &module.body, items, next_id);
                 }
                 ExprKind::Assign {
@@ -226,7 +233,7 @@ impl Context {
                 }
                 ExprKind::Use(name) => self.collect_use(name),
                 ExprKind::Decorator(decorator) => {
-                    self.collect_decorator(decorator, statement.span);
+                    self.collect_decorator(scope, decorator, statement.span);
                 }
                 ExprKind::Group(group) => {
                     self.collect_group(group, None, items, next_id);
@@ -283,12 +290,13 @@ impl Context {
     }
 
     /// A module with the same name from another file is the same module.
-    fn collect_module(&mut self, outer: ScopeId, module: &Module) -> ScopeId {
+    fn collect_module(&mut self, outer: ScopeId, module: &Module, place: Span) -> ScopeId {
         self.check_type_name(&module.name, module.name_span, "the module");
         let is_spin = self.is_name_of_spin(outer, &module.name);
         if !is_spin && let Some(Named::Module(known)) = self.scopes[outer].own(&module.name) {
             let mut parts = self.scopes[known].parts.iter();
             if !parts.any(|part| self.same_file(*part, module.name_span)) {
+                self.check_parts(known, module, place);
                 self.scope_mut(known).parts.push(module.name_span);
                 // In this input the name is already taken, although the module is the old one.
                 if self.input > 0 {
@@ -304,6 +312,7 @@ impl Context {
         let mut inner = Scope::new(Some(outer), None, name);
         inner.parts.push(module.name_span);
         self.scopes.push(Rc::new(inner));
+        self.note_closed(Named::Module(scope), place);
         self.declare(outer, &module.name, Named::Module(scope), module.name_span);
         scope
     }
@@ -497,7 +506,14 @@ impl Context {
             None => Ok(self.scopes[scope].own(name)),
         };
         let inside = inside.ok().flatten();
-        inside.or_else(|| self.find_around(self.scopes[scope].outer, name))
+        // An `internal` name of another package must not hide the names around the class.
+        let is_closed = |found: &Named| self.closed_name(scope, *found).is_some();
+        let (closed, open) = match inside {
+            Some(found) if is_closed(&found) => (inside, None),
+            _ => (None, inside),
+        };
+        let around = open.or_else(|| self.find_around(self.scopes[scope].outer, name));
+        around.or(closed)
     }
 
     /// A name from the body of a class or its ancestors.
@@ -527,14 +543,20 @@ impl Context {
         Ok(None)
     }
 
-    /// The other names of a path: each one only inside the previous one.
+    /// The other names of a path: each one only inside the previous one. `user` is the body with the
+    /// path: it may not see some of them.
     fn follow(
         &self,
+        user: ScopeId,
         first: Named,
         rest: &[&str],
         parent: &dyn Fn(ClassId) -> Result<Option<ClassId>, Missing>,
     ) -> Result<Named, Missing> {
-        let mut found = first;
+        let open = |found| match self.closed_name(user, found) {
+            Some(message) => Err(Missing::Error(message)),
+            None => Ok(found),
+        };
+        let mut found = open(first)?;
         for name in rest {
             let (next, what) = match found {
                 Named::Const(id) => {
@@ -574,7 +596,7 @@ impl Context {
                 }
             };
             let missing = || Missing::Error(format!("there is no name `{name}` in {what}"));
-            found = next.ok_or_else(missing)?;
+            found = open(next.ok_or_else(missing)?)?;
         }
         Ok(found)
     }
@@ -584,6 +606,16 @@ impl Context {
     fn start_of<'p, 'n>(&self, scope: ScopeId, path: &'p [&'n str]) -> (ScopeId, &'p [&'n str]) {
         match path {
             ["", rest @ ..] => (self.top(scope), rest),
+            [ANYWHERE, rest @ ..] => {
+                let module = rest.first().copied().unwrap_or_default();
+                let spin = self.spins.iter().position(|spin| spin.module == module);
+                (
+                    spin.map_or(Scope::FILE, |spin| self.spin_scopes[spin]),
+                    rest,
+                )
+            }
+            // Without the library there is nothing around the file.
+            [LANGUAGE, rest @ ..] => (self.scopes[Scope::FILE].outer.unwrap_or(Scope::FILE), rest),
             _ => (scope, path),
         }
     }
@@ -597,7 +629,7 @@ impl Context {
         let top = self.scopes[self.top(scope)].own(path[0]);
         let is_there = top.is_some_and(|top| {
             let parent = |id: ClassId| Ok(self.classes[id].parent);
-            top != near && self.follow(top, &path[1..], &parent).is_ok()
+            top != near && self.follow(scope, top, &path[1..], &parent).is_ok()
         });
         Missing::Error(if is_there {
             format!("{message}, maybe you meant `::{}`", path.join("::"))
@@ -623,7 +655,7 @@ impl Context {
             }
             _ => false,
         };
-        (top != near && !path[0].is_empty() && is_there)
+        (top != near && !is_root(path[0]) && is_there)
             .then(|| format!(", maybe you meant `::{}.{name}`", path.join("::")))
     }
 
@@ -631,15 +663,24 @@ impl Context {
     /// program calls so.
     pub fn is_builtin(&self, scope: ScopeId, expr: &Expr, name: &str) -> bool {
         let path = path_names(expr);
-        let path = path.filter(|path| matches!(path[..], [one] | ["", one] if one == name));
+        let path = path.filter(|path| match path[..] {
+            [one] => one == name,
+            [root, one] => is_root(root) && one == name,
+            _ => false,
+        });
         path.is_some_and(|path| matches!(self.find_path(scope, &path), Err(Missing::Error(_))))
     }
 
     /// A path from code written in this body.
     pub fn find_path(&self, scope: ScopeId, path: &[&str]) -> Result<Named, Missing> {
         let written = path;
+        // The code may see less than the place where its path starts.
+        let user = scope;
         let (scope, path) = self.start_of(scope, written);
-        let is_root = written.len() > path.len();
+        if path.is_empty() {
+            return Ok(Named::Module(Scope::FILE));
+        }
+        let from_top = written.len() > path.len();
         let (first, rest) = path.split_first().expect("a path has at least one name");
         let Some(found) = self.find(scope, first) else {
             return Err(Missing::Error(if rest.is_empty() && *first == "Hash" {
@@ -685,7 +726,7 @@ impl Context {
                 }
             } else if let Some(advice) = self.hidden_spin(scope, first) {
                 advice
-            } else if is_root {
+            } else if from_top {
                 format!("there is no name `{first}` at the top, directly in a file")
             } else if rest.is_empty() {
                 format!("there is no constant `{first}`")
@@ -693,8 +734,27 @@ impl Context {
                 format!("there is no module or class `{first}`")
             }));
         };
-        let named = self.follow(found, rest, &|id| Ok(self.classes[id].parent));
+        let named = self.follow(user, found, rest, &|id| Ok(self.classes[id].parent));
         named.map_err(|missing| self.advised(missing, scope, found, written))
+    }
+
+    /// The error if some name of this path is `internal` in another package.
+    pub fn closed_in_path(&self, scope: ScopeId, path: &[&str]) -> Option<String> {
+        let user = scope;
+        let (scope, path) = self.start_of(scope, path);
+        let mut found = self.find(scope, path.first()?)?;
+        let parent = |id: ClassId| Ok(self.classes[id].parent);
+        for name in &path[1..] {
+            if let Some(message) = self.closed_name(user, found) {
+                return Some(message);
+            }
+            found = match found {
+                Named::Class(id) => self.find_in_class(id, name, &parent).ok()??,
+                Named::Module(scope) => self.scopes[scope].own(name)?,
+                _ => return None,
+            };
+        }
+        self.closed_name(user, found)
     }
 
     /// The class, struct, `error` or `enum` that the type names.
@@ -727,8 +787,9 @@ impl Context {
     ) -> Result<ClassId, Missing> {
         let written: Vec<&str> = path.iter().map(String::as_str).collect();
         let error = |message| Err(Missing::Error(message));
-        let outer = self.scopes[self.classes[class].scope].outer;
-        let (outer, path) = self.start_of(outer.unwrap_or(Scope::FILE), &written);
+        let user = self.scopes[self.classes[class].scope].outer;
+        let user = user.unwrap_or(Scope::FILE);
+        let (outer, path) = self.start_of(user, &written);
         let first = path[0];
         let kind = self.classes[class].kind;
         let (word, only) = match kind {
@@ -749,7 +810,7 @@ impl Context {
                 format!("there is no module or class `{first}`")
             });
         };
-        let named = self.follow(found, &path[1..], parent);
+        let named = self.follow(user, found, &path[1..], parent);
         let what = match named.map_err(|missing| self.advised(missing, outer, found, &written))? {
             Named::Class(id)
                 if kind == ClassKind::Error
@@ -791,11 +852,13 @@ impl Context {
             _ if scope == Scope::FILE => None,
             around => outside.or(around),
         };
-        let (outer, path) = self.start_of(outer.unwrap_or(Scope::FILE), &written);
+        let user = outer.unwrap_or(Scope::FILE);
+        let (outer, path) = self.start_of(user, &written);
         let first = path[0];
         let what = match self.find_around(Some(outer), first) {
             Some(found) => {
-                let named = self.follow(found, &path[1..], &|id| Ok(self.classes[id].parent));
+                let parent = |id: ClassId| Ok(self.classes[id].parent);
+                let named = self.follow(user, found, &path[1..], &parent);
                 match named.map_err(|missing| self.advised(missing, outer, found, &written))? {
                     Named::Class(id) if self.classes[id].kind == ClassKind::Mixin => return Ok(id),
                     named => self.with_article(named),

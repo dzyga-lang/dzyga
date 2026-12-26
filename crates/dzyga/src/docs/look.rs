@@ -126,6 +126,20 @@ impl Word {
         self.is_op(1, Op::Dot) || self.is_op(1, Op::SafeDot)
     }
 
+    /// The module before the name of a decorator: `Web` in `@Web.get`, an empty one in `@get`.
+    /// `None` if it is not a decorator.
+    fn decorator_module(&self) -> Option<String> {
+        if self.is_op(1, Op::At) {
+            return Some(String::new());
+        }
+        if !self.is_op(1, Op::Dot) {
+            return None;
+        }
+        let (path, start) = self.path(2)?;
+        let is_at = |token: &Token| token.kind == TokenKind::Op(Op::At) && token.span.end == start;
+        self.tokens.iter().any(is_at).then_some(path)
+    }
+
     /// `Shop::Cart` up to the token that is `back` tokens before the name, and where it starts.
     fn path(&self, back: usize) -> Option<(String, usize)> {
         let last = self.at.checked_sub(back)?;
@@ -218,17 +232,17 @@ impl<'a> Docs<'a> {
             let whole = Span { start, ..span };
             return found(self.constant(&path, &around.path), seen.types.of(whole));
         }
+        if let Some(module) = word.decorator_module() {
+            return found(
+                self.decorators(&module, name, &around.path, file.start),
+                None,
+            );
+        }
         if word.is_after_dot() {
             let owner = self.owner(&word, seen, &around)?;
             let ty = result(seen, owner.start, span.end);
             let entries = self.after_dot(&owner, &word, name);
             return found(entries, ty).or_else(|| only_type(ty));
-        }
-        if word.is_op(1, Op::At) {
-            let entries = self.in_modules(name, &around.path);
-            let is_decorator =
-                |entry: &&Entry| matches!(entry.declared.kind, DeclaredKind::Decorator(_));
-            return found(entries.into_iter().filter(is_decorator).collect(), None);
         }
         if let Some((tree, at)) = place
             && let Some(variable) = variable(tree, at)
@@ -253,7 +267,11 @@ impl<'a> Docs<'a> {
             return None;
         }
         let ty = seen.types.from(span.start, span.end);
-        found(self.bare(name, &around), ty)
+        let mut entries = self.bare(name, &around);
+        if entries.is_empty() {
+            entries = self.used_macros(name, file.start);
+        }
+        found(entries, ty)
             // `puts` gives nothing useful.
             .or_else(|| only_type(ty.filter(|ty| *ty != "Nil")))
     }
@@ -464,27 +482,65 @@ impl<'a> Docs<'a> {
                 return self.named(&around.path).collect();
             }
         }
-        let is_decorator =
-            |entry: &&Entry| matches!(entry.declared.kind, DeclaredKind::Decorator(_));
-        let found = self.in_modules(name, &around.path);
-        found.into_iter().filter(|one| !is_decorator(one)).collect()
-    }
-
-    /// Functions, macros and decorators of the closest module around or of a file.
-    fn in_modules(&self, name: &str, near: &str) -> Vec<&Entry<'a>> {
-        let is_function = |entry: &&Entry| {
+        let is_callable = |entry: &&Entry| {
             matches!(
                 entry.declared.kind,
-                DeclaredKind::Function(_) | DeclaredKind::Macro(_) | DeclaredKind::Decorator(_)
+                DeclaredKind::Function(_) | DeclaredKind::Macro(_)
             )
         };
+        self.in_modules(name, &around.path, is_callable)
+    }
+
+    /// The decorator from this module or, if there is none, the one that a bare name means.
+    fn decorators(&self, module: &str, name: &str, near: &str, file: usize) -> Vec<&Entry<'a>> {
+        if !module.is_empty() {
+            let modules = self.constant(module, near).into_iter();
+            let mut modules = modules.filter(|entry| entry.is_module());
+            let Some(module) = modules.next() else {
+                return Vec::new();
+            };
+            let full = format!("{}.{name}", module.declared.name);
+            return self.named(&full).filter(is_decorator).collect();
+        }
+        let own = self.in_modules(name, near, is_decorator);
+        if own.is_empty() {
+            self.used(name, file).filter(is_decorator).collect()
+        } else {
+            own
+        }
+    }
+
+    /// The macros with this name from `use` in this file.
+    fn used_macros(&self, name: &str, file: usize) -> Vec<&Entry<'a>> {
+        self.used(name, file)
+            .filter(|entry| matches!(entry.declared.kind, DeclaredKind::Macro(_)))
+            .collect()
+    }
+
+    /// Everything with this name in the modules from `use` in this file.
+    fn used(&self, name: &str, file: usize) -> impl Iterator<Item = &Entry<'a>> {
+        let uses = self.uses.get(&file).into_iter().flatten();
+        uses.flat_map(move |module| {
+            let full = format!("{}.{name}", module.trim_start_matches("::"));
+            let numbers = self.index.get(&full).into_iter().flatten();
+            numbers.map(|number| &self.entries[*number])
+        })
+    }
+
+    /// What `is_right` takes in the closest module around or in a file.
+    fn in_modules(
+        &self,
+        name: &str,
+        near: &str,
+        is_right: impl Fn(&&Entry<'a>) -> bool,
+    ) -> Vec<&Entry<'a>> {
         let own = |name: &str| {
             let mut names = names_near(name, near).map(|full| match full.rsplit_once("::") {
                 Some((outer, name)) => format!("{outer}.{name}"),
                 None => full,
             });
             names.find_map(|full| {
-                let found: Vec<&Entry> = self.named(&full).filter(is_function).collect();
+                let found: Vec<&Entry> = self.named(&full).filter(&is_right).collect();
                 (!found.is_empty()).then_some(found)
             })
         };
@@ -522,6 +578,10 @@ impl<'a> Docs<'a> {
         }
         parts.join("\n\n")
     }
+}
+
+fn is_decorator(entry: &&Entry) -> bool {
+    matches!(entry.declared.kind, DeclaredKind::Decorator(_))
 }
 
 fn is_field(entry: &Entry) -> bool {

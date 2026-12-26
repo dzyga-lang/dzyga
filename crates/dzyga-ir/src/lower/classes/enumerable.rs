@@ -94,12 +94,12 @@ impl Context {
                 continue;
             };
             let name = &*method.name;
+            let word = self.hiding_word(written);
             let problem = if name == "each" {
-                self.wrong_each(id, items, method.private, written, &method.signature)
+                self.wrong_each(id, items, word, written, &method.signature)
             } else {
-                library_method(name, 0).and_then(|ready| {
-                    self.wrong_ready(&ready, method.private, written, &method.signature)
-                })
+                library_method(name, 0)
+                    .and_then(|ready| self.wrong_ready(&ready, word, written, &method.signature))
             };
             if let Some(message) = problem {
                 self.error(at(method.from, written.span), message);
@@ -129,14 +129,14 @@ impl Context {
         &self,
         id: ClassId,
         items: Ty,
-        private: bool,
+        word: Option<&str>,
         method: &Method,
         signature: &Signature,
     ) -> Option<String> {
         let right = self.right_each(id);
-        if private {
+        if let Some(word) = word {
             return Some(format!(
-                "`Enumerable` needs `each`, it cannot be `private`: {right}"
+                "`Enumerable` needs `each`, it cannot be `{word}`: {right}"
             ));
         }
         let params = method.def.params.iter().filter(|param| !param.block);
@@ -176,14 +176,14 @@ impl Context {
     fn wrong_ready(
         &self,
         ready: &LibraryMethod,
-        private: bool,
+        word: Option<&str>,
         method: &Method,
         signature: &Signature,
     ) -> Option<String> {
         let name = &method.def.name;
-        if private {
+        if let Some(word) = word {
             return Some(format!(
-                "`{name}` is a method of mixin `Enumerable`, it cannot be `private`"
+                "`{name}` is a method of mixin `Enumerable`, it cannot be `{word}`"
             ));
         }
         let params = method.def.params.iter().filter(|param| !param.block);

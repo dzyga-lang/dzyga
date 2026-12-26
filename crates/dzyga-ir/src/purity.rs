@@ -315,6 +315,8 @@ impl<'a> Outside<'a> {
             | InstrKind::EnvVar(..)
             | InstrKind::Environment
             | InstrKind::Sequence(..)
+            | InstrKind::Marks { .. }
+            | InstrKind::OnlyMarks { .. }
             | InstrKind::ReadFile(..)
             | InstrKind::RunExample(..)
             | InstrKind::Stub { .. }
@@ -553,6 +555,8 @@ impl<'a> Purity<'a> {
             | InstrKind::EnvVar(..)
             | InstrKind::Environment
             | InstrKind::Sequence(..)
+            | InstrKind::Marks { .. }
+            | InstrKind::OnlyMarks { .. }
             | InstrKind::ReadFile(..)
             | InstrKind::RunExample(..)
             | InstrKind::Stub { .. }
@@ -734,6 +738,8 @@ impl<'a> Purity<'a> {
                 step.does = Some("takes the next number of `sequence`".into())
             }
             InstrKind::Rust { .. } => step.does = Some("calls Rust".into()),
+            InstrKind::Marks { .. } => step.does = Some("runs `mark` of decorators".into()),
+            InstrKind::OnlyMarks { .. } => {}
             // Fields get their values as in `new`.
             InstrKind::ParseJson { ty, .. } => {
                 let (classes, types) = (&self.program.classes, &self.program.types);

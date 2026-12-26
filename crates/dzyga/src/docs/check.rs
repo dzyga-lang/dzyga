@@ -8,7 +8,7 @@ use dzyga_ir::is_builtin;
 use dzyga_syntax::docs::{Comment, CommentPart, DeclaredKind};
 
 use super::{Docs, Entry, names_near};
-use crate::project::Project;
+use crate::project::{Project, read_each};
 use crate::{Show, finish, test, wrong_output};
 
 /// Everybody knows what these methods do.
@@ -21,9 +21,14 @@ pub fn check(path: &Path) -> Result<u8, ()> {
     check_project(project, Some(main))
 }
 
-/// The same for the whole project with this root.
+/// The same for the whole project with this root and for the members of its repository.
 pub fn check_all(root: &Path) -> Result<u8, ()> {
-    check_project(Project::read_all(root)?, None)
+    let mut code = 0;
+    let read = read_each(root, |_, project| {
+        code = code.max(check_project(project?, None)?);
+        Ok(())
+    });
+    read.map(|()| code)
 }
 
 /// `only` is the number of the file if only remarks about it are needed.

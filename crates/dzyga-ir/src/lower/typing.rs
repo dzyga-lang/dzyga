@@ -175,6 +175,10 @@ impl Context {
                 self.check_raises(scope, raises);
             }
             TypeKind::Named { path, args } => {
+                if let Some(message) = self.closed_path(scope, path) {
+                    self.error(ty.span, message);
+                    return;
+                }
                 let count = args.len();
                 if let Some(message) = self.wrong_type(scope, path, count) {
                     self.type_error(ty.span, message);
@@ -563,6 +567,7 @@ fn could_be_plain(types: &crate::Types, ty: Ty) -> bool {
             let parts = types.parts(id);
             parts.iter().all(|part| could_be_part(types, *part))
         }
+        Ty::Array(id) => could_be_part(types, types.item(id)),
         ty => types.is_plain(ty),
     }
 }
@@ -609,7 +614,6 @@ impl Builder<'_> {
             self.cx.check_raises(self.scope, &def.raises);
         }
         self.check_question(def);
-        let has_block = def.params.iter().any(|param| param.block);
         for param in &def.params {
             if param.block {
                 if param.ty.is_none() {
@@ -622,11 +626,12 @@ impl Builder<'_> {
                 continue;
             }
             if param.rest {
-                self.cannot_build(param.span, &format!("parameter `*{}`", param.name));
-                if param.ty.is_none() {
-                    self.no_param_type(param);
-                }
                 let known = self.cx.param_var_type(self.scope, param);
+                match &param.ty {
+                    None => self.no_param_type(param),
+                    Some(ty) if !self.is_compiled(known) => self.unknown_type(ty),
+                    Some(_) => {}
+                }
                 self.set_declared(&param.name, known);
                 continue;
             }
@@ -653,19 +658,13 @@ impl Builder<'_> {
                         self.cannot_build(ty.span, &what);
                     } else if !self.is_compiled(known) {
                         self.unknown_type(ty);
-                    } else if let Ty::Array(_) = known {
-                        self.check_array_param(param, ty, has_block);
                     }
                 }
             }
         }
         if let Some(ty) = &def.result {
             let known = self.cx.written(self.scope, ty);
-            let is_nil = known == Ty::Nil;
-            // The code of a function with a block stands in the place of the call, so the array
-            // does not leave the function there.
-            let is_lost = matches!(known, Ty::Array(_)) && !has_block;
-            if !is_nil && (!self.is_compiled(known) || is_lost) {
+            if known != Ty::Nil && !self.is_compiled(known) {
                 self.unknown_type(ty);
             }
         }
@@ -716,20 +715,6 @@ impl Builder<'_> {
             ty if ty.is_empty() => matches!(ty, Ty::Array(_)),
             Ty::Array(id) => simple(types.item(id)),
             ty => simple(ty),
-        }
-    }
-
-    /// An array belongs to one function, so for now it can only be borrowed. With a block the code
-    /// of the function stands in the place of the call, together with the array.
-    fn check_array_param(&mut self, param: &Param, ty: &Type, has_block: bool) {
-        if param.borrow.is_none() && !has_block {
-            let ty_text = types::text(ty);
-            let what =
-                format!("parameter of type `{ty_text}` without `borrow`, write `borrow {ty_text}`");
-            self.cannot_build(ty.span, &what);
-        }
-        if let Some(default) = &param.default {
-            self.cannot_build(default.span, "an array as a default value");
         }
     }
 
@@ -1083,6 +1068,7 @@ impl Builder<'_> {
         let chained = chained.filter(|object| self.after_safe_dot(*object));
         let results = &self.cx.results;
         let constants = &self.cx.constants;
+        let package = self.package();
         let known = Known {
             outer: &|OuterVar { level, var }| self.outer[self.outer.len() - level].vars[var].ty,
             maybe_nil: &self.f.maybe_nil,
@@ -1094,6 +1080,7 @@ impl Builder<'_> {
             empty: &empty,
             vars: &self.f.vars,
             from: self.text_class(),
+            package: &package,
             call: &|func| {
                 let known = self.f.gives.or_else(|| results.get(&func).copied());
                 match func {
@@ -1285,7 +1272,7 @@ impl Builder<'_> {
         let mut locals = code.locals.iter().rev();
         locals.find_map(|local| match &local.kind {
             LocalKind::Block { ty, .. } => ty.clone(),
-            LocalKind::Var { .. } | LocalKind::Call { .. } => None,
+            LocalKind::Var { .. } | LocalKind::Call { .. } | LocalKind::Method => None,
         })
     }
 

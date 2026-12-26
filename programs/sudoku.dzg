@@ -113,7 +113,7 @@ class Grid
       if digit == nil || digit == 0
         raise BadPuzzle.new(reason: "unknown symbol `#{symbols[cell]}`")
       end
-      try grid.put(cell, digit, :given)
+      grid.put(cell, digit, :given)
     end
     grid
   end
@@ -153,10 +153,10 @@ class Grid
       changed = false
       for cell in CELLS
         next if known.include?(cell) || bits(candidates[cell]) != 1
-        try put(cell, digits(candidates[cell])[0], :single)
+        put(cell, digits(candidates[cell])[0], :single)
         changed = true
       end
-      changed = (try hidden) || changed
+      changed = hidden || changed
     end
   end
 
@@ -198,7 +198,7 @@ class Grid
         places = unit.select { |cell| candidates[cell] & 1 << digit - 1 != 0 }
         raise Contradiction.new(cell: unit[0]) if places.empty?
         next if places.size > 1 || known.include?(places[0])
-        try put(places[0], digit, :hidden)
+        put(places[0], digit, :hidden)
         found = true
       end
     end
@@ -214,7 +214,7 @@ class Solver
   # Looks for up to `limit` solutions: a good puzzle has exactly one.
   def solve(grid : Grid)
     return if solutions.size >= limit
-    try grid.deduce
+    grid.deduce
     if grid.solved?
       solutions << grid
       return
@@ -230,7 +230,7 @@ class Solver
 
   # A separate method: a wrong digit must not stop the loop over the other digits.
   private def guess(grid : Grid, cell : Int, digit : Int)
-    try grid.put(cell, digit, :guess)
+    grid.put(cell, digit, :guess)
     solve(grid)
   rescue Contradiction
     nil
@@ -239,7 +239,7 @@ end
 
 def report(title : String, text : String)
   puts "== #{title} =="
-  grid = try Grid.parse(text)
+  grid = Grid.parse(text)
   puts grid
   solver = Solver.new
   solver.solve(grid)

@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use dzyga_fmt::{Formatted, format, format_spinfile};
 use dzyga_syntax::{Error, Sources, Style, macro_names, parse_spinfile};
 
+use crate::project::members::{all_projects, find_folders, find_top};
 use crate::project::spins::find_spins;
 use crate::project::{
     SPINFILE, cannot_read, current, current_folder, current_root, find_files, find_root, read_text,
-    show, shown_path,
+    show, show_once, shown_path,
 };
 use crate::wrong_output;
 
@@ -51,16 +52,34 @@ pub struct Around {
 }
 
 impl Around {
-    /// `read` gives the text of a file. The errors are in `Spinfile` of the project.
+    /// `read` gives the text of a file. The errors are in one `Spinfile`, `shown` gives a name to it.
     pub fn new(
         root: &Path,
+        shown: &dyn Fn(&Path) -> String,
         read: &mut dyn FnMut(&Path) -> io::Result<String>,
-    ) -> Result<Self, Vec<Error>> {
-        let spinfile = read(&root.join(SPINFILE)).unwrap_or_default();
-        let style = parse_spinfile(&spinfile)?.format;
+    ) -> Result<Self, Box<(Sources, Vec<Error>)>> {
+        let mut style = None;
+        // A member without its own style has the one of the repository.
+        let top = find_top(root, None, read);
+        for folder in [root].into_iter().chain(top.as_deref()) {
+            let path = folder.join(SPINFILE);
+            let text = read(&path).unwrap_or_default();
+            let fail = |text, errors| Box::new((Sources::one(shown(&path), text), errors));
+            let spinfile = match parse_spinfile(&text) {
+                Ok(spinfile) => spinfile,
+                Err(errors) => return Err(fail(text, errors)),
+            };
+            style = style.or(spinfile.format);
+            if let Some(members) = &spinfile.members {
+                let (_, errors) = find_folders(folder, members, read);
+                if !errors.is_empty() {
+                    return Err(fail(text, errors));
+                }
+            }
+        }
+        let style = style.unwrap_or_default();
         // Macros of spins can be called too. A spin that is not there does not matter for the style.
-        let shown = |path: &Path| path.display().to_string();
-        let mut folders = find_spins(root, &shown, read).folders;
+        let mut folders = find_spins(root, shown, read).folders;
         folders.push(root.to_path_buf());
         let files = folders.iter().flat_map(|folder| find_files(folder, None).0);
         // A file that cannot be read is reported when its turn comes, if it was asked for.
@@ -82,6 +101,8 @@ impl Around {
 
 /// Formats the files and returns the exit code. Reports a problem itself.
 pub fn run(request: &Request) -> Result<u8, ()> {
+    // Projects of one repository can have the same problem.
+    show_once();
     let (files, mut is_good) = find(&request.paths);
     let mut projects = HashMap::new();
     let mut has_changes = false;
@@ -139,24 +160,27 @@ fn find(paths: &[PathBuf]) -> (Vec<(String, PathBuf)>, bool) {
         }
         let current = current_folder(path);
         let shown = |path: &Path| shown_path(path, current.as_deref());
-        let spinfile = real.join(SPINFILE);
-        if spinfile.is_file() {
-            add(
-                shown(&spinfile),
-                fs::canonicalize(&spinfile).unwrap_or(spinfile),
-            );
-        }
-        let (files, problems) = find_files(&real, None);
-        for (path, error) in problems {
-            cannot_read(&shown(&path), &error);
-            is_good = false;
-        }
-        for file in files {
-            match fs::canonicalize(&file) {
-                Ok(real) => add(shown(&file), real),
-                Err(error) => {
-                    cannot_read(&shown(&file), &error);
-                    is_good = false;
+        // The root of a repository goes together with its members.
+        for folder in all_projects(&real) {
+            let spinfile = folder.join(SPINFILE);
+            if spinfile.is_file() {
+                add(
+                    shown(&spinfile),
+                    fs::canonicalize(&spinfile).unwrap_or(spinfile),
+                );
+            }
+            let (files, problems) = find_files(&folder, None);
+            for (path, error) in problems {
+                cannot_read(&shown(&path), &error);
+                is_good = false;
+            }
+            for file in files {
+                match fs::canonicalize(&file) {
+                    Ok(real) => add(shown(&file), real),
+                    Err(error) => {
+                        cannot_read(&shown(&file), &error);
+                        is_good = false;
+                    }
                 }
             }
         }
@@ -169,13 +193,12 @@ fn around(root: Option<&Path>) -> Option<Around> {
     let Some(root) = root else {
         return Some(Around::default());
     };
+    let current = current();
+    let shown = |path: &Path| shown_path(path, current.as_deref());
     let path = root.join(SPINFILE);
-    let name = shown_path(&path, current().as_deref());
-    let spinfile = read_text(&path, &name).ok()?;
-    let around = Around::new(root, &mut |path| fs::read_to_string(path));
-    around
-        .map_err(|errors| show(&Sources::one(name, spinfile), errors))
-        .ok()
+    read_text(&path, &shown(&path)).ok()?;
+    let around = Around::new(root, &shown, &mut |path| fs::read_to_string(path));
+    around.map_err(|wrong| show(&wrong.0, wrong.1)).ok()
 }
 
 /// Whether the file is changed, and with `is_check` whether it would be.

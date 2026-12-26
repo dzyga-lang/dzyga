@@ -818,7 +818,7 @@ end
 def read(n : Int) : Int raises InputError
   ensures result == n
 
-  try gets
+  gets
   n
 end
 
@@ -831,7 +831,7 @@ end
 def twice(n : Int, &block : Int -> Int) : Int raises Error
   ensures result == n
 
-  try block.call(n)
+  block.call(n)
 end
 ";
     let (code, report) = report("not_checked", source);

@@ -227,6 +227,7 @@ impl Names<'_> {
             | ExprKind::Enum(_)
             | ExprKind::Module(_)
             | ExprKind::Extend(_)
+            | ExprKind::Patch(_)
             | ExprKind::Use(_)
             | ExprKind::Decorator(_)
             | ExprKind::Macro(_)
@@ -269,7 +270,7 @@ impl Names<'_> {
                 self.args(args);
                 self.block(block.as_ref());
             }
-            ExprKind::Super { args, block } => {
+            ExprKind::Super { args, block, .. } => {
                 self.leaving.supers.push(expr.span);
                 self.add(SELF);
                 match args {
@@ -283,7 +284,6 @@ impl Names<'_> {
                 self.body(args);
             }
             ExprKind::Unary { value, .. }
-            | ExprKind::Try { value, .. }
             | ExprKind::Assert(value)
             | ExprKind::Splat(value)
             | ExprKind::Chain(value) => self.expr(value),

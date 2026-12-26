@@ -442,7 +442,7 @@ fn place_that_became_nil() {
     text = ""
     for i in 0...100
       text = "#{i}"
-      try block.call(i)
+      block.call(i)
     end
     "#{name} #{text}"
   end
@@ -493,7 +493,7 @@ fn strings_in_blocks() {
   def each_letter(&block : String -> Bool) : Int
     count = 0
     for letter in name.chars
-      count += 1 if try block.call("#{letter}#{count}")
+      count += 1 if block.call("#{letter}#{count}")
     end
     count
   end
@@ -512,7 +512,7 @@ def found(items : borrow Array(String), n : Int) : String
 end
 
 def with(n : Int, &block : String -> T) : T forall T
-  try block.call("n#{n}")
+  block.call("n#{n}")
 end
 
 def many(items : borrow Array(String)) : String?
@@ -710,6 +710,10 @@ fn memory_of_long_strings() {
 /// Strings in memory that programs without them do not pay for.
 #[test]
 fn program_without_strings_has_no_heap() {
+    // Then every array is in the heap.
+    if env::var_os("DZYGA_SHARED").is_some() {
+        return;
+    }
     let source = "struct P\n  x : Int\nend\ndef f(n : Int) : Int\n  puts \"n is #{n}, #{[n]}\"\n  \
                   n\nend\nputs \"a #{f(1)} #{P.new(x: 1)}\"\npanic \"b #{1.5}\"";
     for (name, code, expected) in [

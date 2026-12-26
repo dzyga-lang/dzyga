@@ -71,6 +71,18 @@ impl Range {
         Ok(count.map_or(i64::MAX, |count| i64::try_from(count).unwrap_or(i64::MAX)))
     }
 
+    /// How many elements `*` before the range gives.
+    pub fn spread(&self) -> Result<i64, String> {
+        let missing = match (self.start, self.end) {
+            (None, _) => "start",
+            (_, None) => "end",
+            _ => return self.passes(),
+        };
+        Err(format!(
+            "range `{self}` has no {missing}, it cannot be spread with `*`"
+        ))
+    }
+
     /// The first and the last number for the method `name`, which needs both bounds.
     pub fn both_edges(&self, name: &str) -> Result<Option<(i64, i64)>, String> {
         let Some(start) = self.start else {
@@ -196,6 +208,20 @@ pub fn check_count(name: &str, count: i64) -> Result<(), String> {
         return Err(format!("`{name}({count})`: {what}"));
     }
     Ok(())
+}
+
+/// How many arguments a call with `*` can have. Without a limit `f(*(1..n))` with a huge `n` would
+/// take all the memory.
+const MAX_ARGS: i64 = 10_000_000;
+
+/// Whether a call can have so many arguments.
+pub fn check_spread(count: i64) -> Result<(), String> {
+    if count <= MAX_ARGS {
+        return Ok(());
+    }
+    Err(format!(
+        "too many arguments: {count}, a call with `*` can have at most {MAX_ARGS}"
+    ))
 }
 
 /// How many numbers there are from the first one to the last one.

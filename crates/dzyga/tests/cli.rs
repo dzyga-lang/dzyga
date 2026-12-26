@@ -330,7 +330,7 @@ fn argument_that_is_not_utf8() {
 fn question_is_seen_before_the_answer() {
     let path = save(
         "question",
-        "puts \"Name?\"\nname = try gets\nputs \"Hello, #{name}\"",
+        "puts \"Name?\"\nname = gets\nputs \"Hello, #{name}\"",
     );
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
         .env_remove("DZYGA_ENV")
@@ -363,7 +363,7 @@ fn question_is_seen_before_the_answer() {
 #[cfg(unix)]
 #[test]
 fn folder_instead_of_input() {
-    let path = save("folder_input", "puts 1\nputs try gets");
+    let path = save("folder_input", "puts 1\nputs gets");
     let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
         .env_remove("DZYGA_ENV")
         .arg("run")
@@ -375,7 +375,7 @@ fn folder_instead_of_input() {
     assert_eq!(out.stdout, b"1\n");
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains(":2:10: InputError: could not read the input: it is a directory"),
+        stderr.contains(":2:6: InputError: could not read the input: it is a directory"),
         "{stderr}"
     );
 }
@@ -633,10 +633,10 @@ fn runs_a_range_outside_of_a_loop() {
 }
 
 #[test]
-fn runs_try_before_a_call() {
+fn runs_a_call_that_can_raise() {
     let source =
-        "x = try add(1, 2)\nputs x\ndef add(a : Int, b : Int) : Int raises Error\n  a + b\nend";
-    let (code, stdout, _) = run_source("try", source);
+        "x = add(1, 2)\nputs x\ndef add(a : Int, b : Int) : Int raises Error\n  a + b\nend";
+    let (code, stdout, _) = run_source("raises", source);
     assert_eq!((code, stdout.as_str()), (Some(0), "3\n"));
 }
 
@@ -654,9 +654,9 @@ end
 fn uncaught_error_keeps_output_and_shows_place() {
     let text = ":6:3: NotFound: no user 7\n  raise NotFound.new(id: id) if id > 2\n  ^^^";
     for (name, last) in [
-        ("uncaught", "puts try find(7)"),
-        ("uncaught_block", "try [7].each { |id| try find(id) }"),
-        ("uncaught_lambda", "f = ->() { try find(7) }\ntry f.call"),
+        ("uncaught", "puts find(7)"),
+        ("uncaught_block", "[7].each { |id| find(id) }"),
+        ("uncaught_lambda", "f = ->() { find(7) }\nf.call"),
     ] {
         let (code, stdout, stderr) = run_source(name, &format!("{FIND}puts \"a\"\n{last}"));
         assert_eq!(code, Some(1), "{name}");
@@ -679,7 +679,7 @@ fn many_errors_in_a_loop() {
         "{FIND}count = 0
 for i in 1..1_000_000
   begin
-    try find(i + 2)
+    find(i + 2)
   rescue NotFound
     count += 1
   end
@@ -732,7 +732,7 @@ for i in 1..1_000_000
   begin
     begin
       next if i % 3 == 0
-      try find(7) if i % 3 == 1
+      find(7) if i % 3 == 1
     finally
       count += 1
     end
@@ -1276,7 +1276,7 @@ fn uncaught_error_dbg_and_warning_name_their_file() {
     let files = [
         ("Spinfile", &b""[..]),
         ("lib/find.dzg", find.as_bytes()),
-        ("main.dzg", b"puts 1\ntry find(7)"),
+        ("main.dzg", b"puts 1\nfind(7)"),
     ];
     let folder = save_project("error_in_a_file", &files);
     let (code, stdout, stderr) = run_in(&folder, "", "main.dzg");
@@ -1293,7 +1293,7 @@ fn uncaught_error_dbg_and_warning_name_their_file() {
 #[test]
 fn error_from_a_constant_looks_uncaught() {
     let a = "error Lost\n  message : String = \"no\"\nend\ndef load : Int raises Lost\n  \
-             raise Lost\nend\nA = try load()";
+             raise Lost\nend\nA = load()";
     let files = [
         ("Spinfile", &b""[..]),
         ("lib/a.dzg", a.as_bytes()),
@@ -1490,7 +1490,7 @@ fn factories_in_a_project() {
 #[test]
 fn stub_in_a_project() {
     let http = "decorator logged\n  around do |call|\n    puts \"-> #{call.name}\"\n    \
-                try call.run\n  end\nend\nmodule Http\n  @logged\n  \
+                call.run\n  end\nend\nmodule Http\n  @logged\n  \
                 def get(url : String) : String\n    \"real\"\n  end\nend\n";
     let weather = "module Weather\n  def now(city : String) : String\n    \
                    Http.get(city)\n  end\nend\n";
@@ -1836,8 +1836,11 @@ fn long_output_is_cut() {
 }
 
 #[test]
-fn gets_in_a_test_needs_try() {
-    let path = save("test_gets", "test \"a\" do\n  puts gets\nend");
+fn error_of_gets_in_a_function_of_tests() {
+    let path = save(
+        "test_gets",
+        "def f\n  puts gets\nend\ntest \"a\" do\n  f\nend",
+    );
     let out = Command::new(env!("CARGO_BIN_EXE_dzyga"))
         .env_remove("DZYGA_ENV")
         .arg("test")
@@ -1848,7 +1851,7 @@ fn gets_in_a_test_needs_try() {
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains(":2:8: `gets` can raise `InputError`: write `try gets`"),
+        stderr.contains(":2:8: `gets` can raise `InputError`, but `f` does not say so"),
         "{stderr}"
     );
 }
@@ -1857,7 +1860,7 @@ fn gets_in_a_test_needs_try() {
 fn tests_do_not_read_the_input() {
     let path = save(
         "test_input",
-        "test \"a\" do\n  assert try gets == nil && ARGS.empty?\nend",
+        "test \"a\" do\n  assert gets == nil && ARGS.empty?\n  assert gets == nil\nend",
     );
     let child = Command::new(env!("CARGO_BIN_EXE_dzyga"))
         .env_remove("DZYGA_ENV")

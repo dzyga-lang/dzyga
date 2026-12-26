@@ -7,8 +7,8 @@ actor Account
   def withdraw(sum : Int) : Int raises NotEnoughMoney { requires ($sum > 0); ensures (balance == (old(balance) - $sum)); ensures ($result == balance); if ($sum > balance) { raise NotEnoughMoney.new(balance: balance) }; balance -= $sum }
 end
 account = Account.spawn(balance: 100)
-puts((try $account.withdraw(30)))
-begin { (try $account.withdraw(500)) } rescue $e : NotEnoughMoney { puts(<"only " #{$e.balance()} " left">) }
+puts($account.withdraw(30))
+begin { $account.withdraw(500) } rescue $e : NotEnoughMoney { puts(<"only " #{$e.balance()} " left">) }
 def half(n : Int) : Int { requires ($n > 0); requires (($n % 2) == 0); ($n / 2) }
 class Cart
   items : Array(Int) = []

@@ -211,6 +211,8 @@ fn instr(ids: &mut dyn Ids, kind: &mut InstrKind) {
         | InstrKind::Outer(_)
         | InstrKind::Member { .. }
         | InstrKind::Snapshot(_)
+        | InstrKind::Marks { .. }
+        | InstrKind::OnlyMarks { .. }
         | InstrKind::Message(_)
         | InstrKind::SetOuter(..)
         | InstrKind::NewCell(_)
@@ -325,6 +327,14 @@ pub fn class(ids: &mut dyn Ids, class: &mut Class) {
     }
     for func in &mut class.invariants {
         ids.func(func);
+    }
+    for mark in &mut class.marks {
+        ids.func(&mut mark.method);
+        ids.func(&mut mark.func);
+        ids.ty(&mut mark.ty);
+        for span in &mut mark.written {
+            ids.span(span);
+        }
     }
     for method in &mut class.class_methods {
         ids.class(&mut method.owner);

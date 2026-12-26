@@ -1,9 +1,10 @@
-//! What arrays add to the checks: who owns each array. What a function does with an array it only
-//! borrowed is checked for `run` too, in `dzyga_ir::borrow`.
+//! Where arrays lie. What a function does with an array it only borrowed is checked in
+//! `dzyga_ir::borrow`, for `run` too.
 //!
-//! An array has one owner, a variable of the program or an intermediate value. The other values of
-//! this type are views: they lead to the same array and are only read, changed in place or passed
-//! on. If we cannot find the owner, the program is not compiled.
+//! An array lies on the stack of the function that makes it if nobody else can own it: it has one
+//! variable of the program, and the other values of this type are views, which are only read,
+//! changed in place or lent to a parameter with `borrow`. All other arrays lie in the heap. If we
+//! do not understand something, the array goes to the heap too.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -11,13 +12,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use dzyga_ir::borrow::passed;
 use dzyga_ir::changes::{Place, ended_walks};
 use dzyga_ir::{
-    BinaryOp, BlockId, Borrow, End, FuncId, Function, Inline, Instr, InstrKind, Program, Ty, Use,
-    VarId, type_name,
+    BinaryOp, BlockId, End, FuncId, Function, Inline, Instr, InstrKind, Program, Ty, Use, VarId,
+    type_name,
 };
 use dzyga_syntax::{Error, Span};
 
 use crate::check::{is_item, unsupported};
-use crate::structs;
+use crate::{optional, structs};
 
 /// Where the arrays that can lie in a value come from.
 #[derive(Clone, Default)]
@@ -42,30 +43,85 @@ struct Arrays<'a> {
     known: RefCell<HashMap<VarId, Roots>>,
 }
 
-/// Everything that is wrong with arrays in this function. The second list is for the case when
-/// nothing else is wrong in the whole program: something unknown slipped through.
-pub fn check(
-    program: &Program,
-    id: FuncId,
-    type_errors: &[Error],
-    errors: &mut Vec<Error>,
-    rest: &mut Vec<Error>,
-) {
+/// Elements that an array cannot have yet.
+pub fn check(program: &Program, id: FuncId, errors: &mut Vec<Error>) {
+    let arrays = Arrays::new(program, &program.functions[id]);
+    for (_, instr) in instrs(arrays.function) {
+        arrays.check_elements(instr, errors);
+    }
+}
+
+/// The arrays of this function that lie on its stack, and all the ways to them: numbers of their
+/// variables. Parameters with `borrow` are not here, the caller knows where their arrays lie.
+pub fn on_stack(program: &Program, id: FuncId) -> HashSet<VarId> {
+    // For tests: every array lies in the heap.
+    if cfg!(debug_assertions) && std::env::var_os("DZYGA_SHARED").is_some() {
+        return HashSet::new();
+    }
     let function = &program.functions[id];
     let arrays = Arrays::new(program, function);
-    for (place, instr) in instrs(function) {
-        arrays.check_elements(instr, errors);
-        arrays.check_owner(place, instr, errors);
-        // `other = ready ? items : [1]` with a borrowed `items` and `x[0].grow(x)` are wrong
-        // already.
-        let mut found = Vec::new();
-        arrays.check_branch(instr, &mut found);
-        arrays.check_moving(instr, &mut found);
-        found.retain(|error| type_errors.iter().all(|told| told.span != error.span));
-        errors.append(&mut found);
-        arrays.check_known(instr, rest);
+    let mut groups = Groups::new(function.vars.len());
+    let mut shared = BTreeSet::new();
+    let stored = optional::stored(program, function);
+    for (var, ty) in stored.into_iter().enumerate() {
+        let is_param = var < function.params && !arrays.has_borrow(var);
+        if arrays.is_array(var) && (is_param || ty != arrays.ty(var)) {
+            shared.insert(var);
+        }
     }
-    arrays.check_assignments(errors);
+    for (place, instr) in instrs(function) {
+        arrays.join_groups(instr, &mut groups);
+        arrays.find_shared(place, instr, &mut shared);
+    }
+    for block in &function.blocks {
+        if let End::Return(value) = block.end {
+            shared.insert(value);
+        }
+    }
+    arrays.find_assigned(&mut shared);
+    let shared: HashSet<VarId> = shared.iter().map(|var| groups.of(*var)).collect();
+    let vars = 0..function.vars.len();
+    let own = vars.filter(|var| arrays.is_array(*var) && !arrays.has_borrow(*var));
+    own.filter(|var| !shared.contains(&groups.of(*var)))
+        .collect()
+}
+
+/// The variables that can hold an array of the caller: parameters with `borrow` and other ways to the
+/// same arrays.
+pub fn borrowed(program: &Program, id: FuncId) -> HashSet<VarId> {
+    let arrays = Arrays::new(program, &program.functions[id]);
+    let vars = 0..arrays.function.vars.len();
+    let mut groups = Groups::new(vars.len());
+    for (_, instr) in instrs(arrays.function) {
+        arrays.join_groups(instr, &mut groups);
+    }
+    let params = vars.clone().filter(|var| arrays.has_borrow(*var));
+    let given: HashSet<VarId> = params.map(|var| groups.of(var)).collect();
+    vars.filter(|var| given.contains(&groups.of(*var)))
+        .collect()
+}
+
+/// Variables that can hold the same array.
+struct Groups(Vec<VarId>);
+
+impl Groups {
+    fn new(count: usize) -> Self {
+        Self((0..count).collect())
+    }
+
+    /// One variable that stands for the whole group.
+    fn of(&mut self, mut var: VarId) -> VarId {
+        while self.0[var] != var {
+            self.0[var] = self.0[self.0[var]];
+            var = self.0[var];
+        }
+        var
+    }
+
+    fn join(&mut self, a: VarId, b: VarId) {
+        let (a, b) = (self.of(a), self.of(b));
+        self.0[a] = b;
+    }
 }
 
 fn instrs(function: &Function) -> impl Iterator<Item = (Place, &Instr)> {
@@ -108,10 +164,6 @@ impl<'a> Arrays<'a> {
 
     fn has_name(&self, id: VarId) -> bool {
         self.function.vars[id].name.is_some()
-    }
-
-    fn name(&self, id: VarId) -> &str {
-        self.function.vars[id].name.as_deref().unwrap_or("[ ]")
     }
 
     fn has_borrow(&self, id: VarId) -> bool {
@@ -241,15 +293,9 @@ impl<'a> Arrays<'a> {
         owners
     }
 
-    /// Whether one of the owners is a parameter with `borrow`: `dzyga_ir::borrow` has told about
-    /// everything that is wrong with it.
-    fn is_borrowed(&self, owners: &BTreeSet<VarId>) -> bool {
-        owners.iter().any(|owner| self.has_borrow(*owner))
-    }
-
     // Checks
 
-    /// `[a, b]`: another array cannot lie in an array yet.
+    /// `[a, b]`
     fn check_elements(&self, instr: &Instr, errors: &mut Vec<Error>) {
         let InstrKind::Array(items) = &instr.kind else {
             return;
@@ -263,8 +309,6 @@ impl<'a> Arrays<'a> {
             let error = match self.ty(*item) {
                 Ty::Nil if matches!(wanted, Ty::Optional(_)) => continue,
                 Ty::Nil => unsupported(self.span(*item, instr), "`nil` in an array"),
-                Ty::Array(_) if self.is_borrowed(&self.roots(*item).owners) => return,
-                Ty::Array(_) => unsupported(instr.span, "an array inside an array"),
                 _ => continue,
             };
             errors.push(error);
@@ -279,107 +323,105 @@ impl<'a> Arrays<'a> {
         }
     }
 
-    /// An array that is written to a variable must be a new one.
-    fn check_owner(&self, place: Place, instr: &Instr, errors: &mut Vec<Error>) {
-        let value = match &instr.kind {
-            InstrKind::Copy(from) | InstrKind::Move(from) if self.has_name(instr.target) => *from,
+    // Arrays with other owners
+
+    /// Joins the variables between which this instruction passes an array.
+    fn join_groups(&self, instr: &Instr, groups: &mut Groups) {
+        let from = match structs::inner(&instr.kind) {
+            InstrKind::Copy(from)
+            | InstrKind::Move(from)
+            | InstrKind::Bound(from)
+            | InstrKind::Old(from)
+            | InstrKind::Ready(from)
+            | InstrKind::NotNil { value: from, .. }
+            | InstrKind::Inline(Inline::Take(from))
+            | InstrKind::Binary {
+                op: BinaryOp::Push,
+                left: from,
+                ..
+            } => *from,
             _ => return,
         };
-        if !self.is_array(value) {
-            return;
-        }
-        if self.has_borrow(instr.target) {
-            return;
-        }
-        let made = self.made_from(value);
-        let first = self.named.get(&value).is_some_and(|(at, _)| *at == place);
-        if made.unknown || self.has_two_owners(value) || made.fresh && first {
-            return;
-        }
-        let owners = if first {
-            made.owners
-        } else {
-            self.roots(value).owners
-        };
-        let span = self.span(value, instr);
-        if !self.is_borrowed(&owners) {
-            errors.push(self.second_owner(&owners, span));
+        if self.is_array(from) && self.is_array(instr.target) {
+            groups.join(from, instr.target);
         }
     }
 
-    /// `x[0].grow(y)` with one array under both names: when it grows, the element moves to another
-    /// place, and the method would go on with the old one. `dzyga_ir::borrow` tells about one name.
-    fn check_moving(&self, instr: &Instr, errors: &mut Vec<Error>) {
-        let Some(passed) = passed(self.program, self.function, &instr.kind) else {
-            return;
-        };
-        let around = passed.object.map(|object| self.view_of(object));
-        let Some(around) = around.filter(|around| !around.is_empty()) else {
-            return;
-        };
-        let changed = passed.args.iter();
-        let changed =
-            changed.filter(|arg| arg.borrow == Some(Borrow::Mut) && self.is_array(arg.var));
-        for arg in changed {
-            let owners = self.roots(arg.var).owners;
-            if let Some(owner) = around.intersection(&owners).next() {
-                let what = format!(
-                    "a method of an element that gets its array `{}` as `borrow mut`",
-                    self.name(*owner)
-                );
-                errors.push(unsupported(instr.span, &what));
-                return;
+    /// Finds the arrays that this instruction gives to somebody else or takes from there.
+    fn find_shared(&self, place: Place, instr: &Instr, shared: &mut BTreeSet<VarId>) {
+        let kind = structs::inner(&instr.kind);
+        if self.is_array(instr.target) && !self.is_own(kind) {
+            shared.insert(instr.target);
+        }
+        let views = self.views(instr.target, kind);
+        for id in kind.uses() {
+            if self.is_array(id) && (!views.contains(&id) || self.roots(id).unknown) {
+                shared.insert(id);
             }
         }
-    }
-
-    /// `check_branch` has told about the branches this value comes from.
-    fn has_two_owners(&self, id: VarId) -> bool {
-        !self.has_name(id) && self.makers(id).count() > 1 && self.made_from(id).read
-    }
-
-    fn second_owner(&self, owners: &BTreeSet<VarId>, span: Span) -> Error {
-        let name = owners.first().map_or("[ ]", |owner| self.name(*owner));
-        let what = format!("a second owner of array `{name}`, only a new array can be here");
-        unsupported(span, &what)
-    }
-
-    /// `ready ? a : [3]`: the value must have the same owner in every branch.
-    fn check_branch(&self, instr: &Instr, errors: &mut Vec<Error>) {
+        // `items << items`
+        if let InstrKind::Binary { right, .. } = kind
+            && self.is_array(*right)
+            && self.is_push(kind)
+        {
+            shared.insert(*right);
+        }
+        if let InstrKind::SetIndex { args, .. } = kind {
+            shared.extend(args.last().filter(|value| self.is_array(**value)));
+        }
         let (InstrKind::Copy(value) | InstrKind::Move(value)) = instr.kind else {
             return;
         };
-        if !self.is_array(value)
-            || self.has_name(instr.target)
-            || self.makers(instr.target).count() < 2
+        if self.is_array(value)
+            && (self.has_second_owner(place, instr, value) || self.has_other_branch(instr, value))
         {
-            return;
-        }
-        let roots = self.roots(value);
-        if roots.read && !self.has_two_owners(value) {
-            errors.push(self.second_owner(&roots.owners, self.span(value, instr)));
+            shared.extend([value, instr.target]);
         }
     }
 
-    /// Uses of arrays that nobody has thought about.
-    fn check_known(&self, instr: &Instr, rest: &mut Vec<Error>) {
-        let kind = structs::inner(&instr.kind);
-        let mut used: Vec<VarId> = kind.uses();
-        used.retain(|id| self.is_array(*id));
-        let allowed = match kind {
-            InstrKind::Copy(_)
+    fn is_push(&self, kind: &InstrKind) -> bool {
+        matches!(kind, InstrKind::Binary { op: BinaryOp::Push, left, .. } if self.is_array(*left))
+    }
+
+    /// Whether the instruction makes a new array or passes the one that the function has.
+    fn is_own(&self, kind: &InstrKind) -> bool {
+        match kind {
+            InstrKind::Array(_)
+            | InstrKind::Copy(_)
             | InstrKind::Move(_)
-            | InstrKind::Text(_)
+            | InstrKind::Inline(Inline::Take(_)) => true,
+            // `text.split(",")`
+            InstrKind::Method { receiver, .. }
+            | InstrKind::Member {
+                object: receiver, ..
+            } => self.ty(*receiver) == Ty::Text,
+            kind => self.is_push(kind),
+        }
+    }
+
+    /// The operands of the instruction that it only looks at or changes in place.
+    fn views(&self, target: VarId, kind: &InstrKind) -> Vec<VarId> {
+        match kind {
+            InstrKind::Copy(from) | InstrKind::Move(from) if self.is_array(target) => vec![*from],
+            InstrKind::Text(_)
             | InstrKind::Inline(_)
-            // `items.find! { ... }`: only the error of a wrong call needs the array itself.
-            | InstrKind::NotNil { .. }
             | InstrKind::Walk { .. }
-            | InstrKind::Item { .. } => used.len(),
+            | InstrKind::Item { .. }
+            | InstrKind::Splat(_)
+            | InstrKind::Elements(_)
+            | InstrKind::Join(_)
+            | InstrKind::CheckParts { .. }
+            | InstrKind::Part { .. }
+            | InstrKind::Rest { .. } => kind.uses(),
+            // `items.find! { ... }`: only the error of a wrong call needs the array itself.
+            InstrKind::NotNil { receiver, .. } => receiver.iter().copied().collect(),
             InstrKind::Binary {
-                op: BinaryOp::Push,
-                left: object,
+                op: BinaryOp::Eq | BinaryOp::NotEq,
+                left,
+                right,
                 ..
-            }
+            } => vec![*left, *right],
+            InstrKind::Binary { left: object, .. }
             | InstrKind::Index { target: object, .. }
             | InstrKind::SetIndex { target: object, .. }
             | InstrKind::Method {
@@ -388,26 +430,39 @@ impl<'a> Arrays<'a> {
             | InstrKind::Member { object, .. }
                 if self.is_array(*object) =>
             {
-                1
+                vec![*object]
             }
             _ => {
                 let args = passed(self.program, self.function, kind).map(|passed| passed.args);
                 let args = args.unwrap_or_default().into_iter();
-                args.filter(|arg| arg.borrow.is_some() && self.is_array(arg.var))
-                    .count()
+                let lent = args.filter(|arg| arg.borrow.is_some());
+                lent.map(|arg| arg.var).collect()
             }
-        };
-        let unknown = used.iter().any(|id| self.roots(*id).unknown);
-        if used.len() > allowed || unknown {
-            rest.push(unsupported(instr.span, "an array here"));
         }
+    }
+
+    /// Whether a variable of the program takes an array that is not new.
+    fn has_second_owner(&self, place: Place, instr: &Instr, value: VarId) -> bool {
+        if !self.has_name(instr.target) || self.has_borrow(instr.target) {
+            return false;
+        }
+        let made = self.made_from(value);
+        let first = self.named.get(&value).is_some_and(|(at, _)| *at == place);
+        made.unknown || !(made.fresh && first)
+    }
+
+    /// `ready ? a : [3]`: the value must have the same owner in every branch.
+    fn has_other_branch(&self, instr: &Instr, value: VarId) -> bool {
+        !self.has_name(instr.target)
+            && self.makers(instr.target).count() > 1
+            && self.roots(value).read
     }
 
     // New values of variables
 
-    /// A variable cannot get another array while the old one is still needed: `run` goes on with
-    /// the old one, and here it would be already gone.
-    fn check_assignments(&self, errors: &mut Vec<Error>) {
+    /// Finds variables that get another array while the old one is still needed. On the stack the old
+    /// one would be already gone.
+    fn find_assigned(&self, shared: &mut BTreeSet<VarId>) {
         let mut assigned = HashSet::new();
         for (_, instr) in instrs(self.function) {
             if self.is_assignment(instr) {
@@ -450,15 +505,13 @@ impl<'a> Arrays<'a> {
                 }
             }
         }
-        for (block, instr) in wrong {
-            let instr = &self.function.blocks[block].instrs[instr];
-            let name = self.name(instr.target);
-            let what = format!("a new array for `{name}` while the old one is still needed");
-            errors.push(unsupported(instr.span, &what));
-        }
+        let instrs = wrong
+            .into_iter()
+            .map(|(block, i)| &self.function.blocks[block].instrs[i]);
+        shared.extend(instrs.map(|instr| instr.target));
     }
 
-    /// A new array for a variable of the program. The error about a parameter is another one.
+    /// A new array for a variable of the program.
     fn is_assignment(&self, instr: &Instr) -> bool {
         matches!(instr.kind, InstrKind::Copy(_) | InstrKind::Move(_))
             && self.has_name(instr.target)

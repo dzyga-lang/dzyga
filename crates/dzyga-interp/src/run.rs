@@ -14,7 +14,7 @@ use dzyga_ir::{
 };
 use dzyga_runtime::error_kind::ErrorKind;
 use dzyga_runtime::{MAX_CALLS, TOO_DEEP};
-use dzyga_syntax::{Error, MARK, Sources, Span};
+use dzyga_syntax::{Error, MARK, Sources, Span, plain_names};
 
 use crate::actors::{self, Closed, Serving, State};
 use crate::assert::{Failed, Sides, wrong_result};
@@ -36,6 +36,7 @@ use crate::keys;
 use crate::lazy::{self, Pending};
 use crate::lent;
 use crate::making::Maker;
+use crate::marks;
 use crate::memo;
 use crate::ops;
 use crate::output::Output;
@@ -1734,6 +1735,14 @@ fn go_on(
                 let ty = tags::resolve(program, *ty, frame.env.as_deref());
                 Ok(Value::Type(ty))
             }
+            InstrKind::Marks { object, ty } => {
+                marks::lambdas(program, &vars[*object], marks::wanted(&vars[*ty]))
+            }
+            InstrKind::OnlyMarks { marks, ty } => Ok(marks::only(
+                program,
+                &vars[*marks],
+                marks::wanted(&vars[*ty]),
+            )),
             InstrKind::ToJson(value) => json::write(program, &vars[*value]),
             InstrKind::Rust { .. } => match call_rust(program, frames, input, output, instr)? {
                 FromRust::Value(value) => Ok(value),
@@ -3248,8 +3257,7 @@ fn call(
             set_index(program, target, values, written)
         }
         InstrKind::Member { object, name, path } => {
-            let file = program.functions[frame.func].file;
-            let from = (class, file, frame.is_dynamic);
+            let from = (&program.functions[frame.func], frame.is_dynamic);
             member(program, &frame.vars[*object], name, path, from)
         }
         InstrKind::SetName {
@@ -3266,7 +3274,8 @@ fn call(
                 None
             };
             let value = lent.as_ref().unwrap_or(&frame.vars[*value]);
-            let from = (class, frame.is_dynamic);
+            let package = &program.functions[frame.func].package;
+            let from = (class, package, frame.is_dynamic);
             set_name(program, object, name, value, *literal, from)
         }
         InstrKind::Method {
@@ -3295,6 +3304,7 @@ fn call(
                 block: block.transpose()?,
                 class,
                 file: program.functions[frame.func].file,
+                package: &program.functions[frame.func].package,
             };
             method.call(program)
         }
@@ -3443,6 +3453,7 @@ fn spread_call(program: &Program, frames: &[Frame], spread: &Spread) -> Result<C
                 block,
                 class: program.functions[frame.func].class,
                 file: program.functions[frame.func].file,
+                package: &program.functions[frame.func].package,
             };
             method.call(program)
         }
@@ -3470,6 +3481,8 @@ pub struct MethodCall<'a> {
     pub class: Option<ClassId>,
     /// The file with the call, see `Function::file`.
     pub file: usize,
+    /// Whose code the call is.
+    pub package: &'a dzyga_ir::Package,
 }
 
 /// An instruction either gives a result at once or needs to run program code.
@@ -3641,8 +3654,8 @@ impl MethodCall<'_> {
     }
 
     /// Where the call is written: this tells which extensions it sees.
-    pub fn place(&self) -> (Option<ClassId>, usize) {
-        (self.class, self.file)
+    pub fn place(&self) -> (Option<ClassId>, usize, &dzyga_ir::Package) {
+        (self.class, self.file, self.package)
     }
 
     /// `bang` is what `!` can do for the method or field that was found.
@@ -3725,7 +3738,7 @@ fn keeps_nil(program: &Program, frame: &Frame, receiver: &Value, written: &str) 
             Some(class) => class.field(name).is_some(),
             None => is_builtin(receiver.inner(), name),
         };
-        let place = (function.class, function.file);
+        let place = (function.class, function.file, &function.package);
         extensions::find(program, receiver, name, place).filter(|_| !is_own)
     });
     method.is_some_and(|method| {
@@ -3812,7 +3825,7 @@ pub fn accept(
     if let (Some(block), Some(need)) = (&block, function.block_params) {
         let given = program.functions[block.func()].params;
         if need != given {
-            let (what, name) = (block.what(), &function.name);
+            let (what, name) = (block.what(), plain_names(&function.name));
             let need = match need {
                 0 => "must have no parameters".into(),
                 1 => "must have one parameter".into(),

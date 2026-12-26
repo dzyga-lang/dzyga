@@ -113,8 +113,7 @@ fn operator_cannot_change_its_struct() {
 fn structs_that_are_not_supported() {
     for (i, (ty, value)) in [
         ("Hash(Int, Int)", "{1 => 2}"),
-        ("Array(Int)?", "nil"),
-        ("Array(Int)", "[1]"),
+        ("Array(Hash(Int, Int))", "[]"),
         ("nil", "nil"),
     ]
     .into_iter()
@@ -874,4 +873,15 @@ fn depth_of_struct_calls() {
             });
         }
     });
+}
+
+/// The field is an ordinary one. The built-in `hash` is not compiled yet.
+#[test]
+fn field_with_the_name_hash() {
+    let page = "struct Page\n  hash : String\nend\n";
+    let own = format!("{page}puts Page.new(hash: \"x\").hash\n");
+    assert_eq!(same_done("field_hash", &own), "x\n");
+    let any = "def any(x : T) : Int forall T\n  x.hash\nend\nputs any(Page.new(hash: \"x\"))\n";
+    let text = "not supported yet: method `hash`";
+    check_errors("field_hash_any", &format!("{page}{any}"), &[("5:3", text)]);
 }

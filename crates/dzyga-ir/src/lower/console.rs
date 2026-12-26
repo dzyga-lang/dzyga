@@ -4,13 +4,13 @@
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{ClassKind, Expr, ExprKind};
-use dzyga_syntax::{Error, Sources, Span, Tree};
+use dzyga_syntax::{Error, ModuleMacro, Sources, Span, Tree};
 
 use super::classes::no_text;
 use super::debugger::{Point, Stopped};
 use super::library::TextId;
 use super::{
-    Builder, Context, Item, LocalKind, Owner, Place, bodies, extensions, is_declaration,
+    Builder, Context, Item, LocalKind, Owner, Place, bodies, extensions, internals, is_declaration,
     lower_items, with_library,
 };
 use crate::{ConstId, End, FuncId, InstrKind, PointId, Program, Ty};
@@ -58,6 +58,7 @@ impl Console {
     pub fn open(trees: &[Tree], sources: &Sources) -> Opened {
         let new = || Context {
             in_console: true,
+            internals: internals(trees),
             ..Context::new(Rc::default())
         };
         let project = Some((sources, None));
@@ -94,6 +95,11 @@ impl Console {
     /// Appends an input. If it has errors, everything stays as it was.
     pub fn add(&mut self, tree: &Tree) -> Added {
         self.add_at(tree, None, None)
+    }
+
+    /// The console has new macros in modules: errors advise them.
+    pub fn know_macros(&mut self, macros: &[ModuleMacro]) {
+        self.cx.macros = macros.to_vec();
     }
 
     /// Shows what the program would be with this input, if the input has no errors. Everything
@@ -146,6 +152,7 @@ impl Console {
         look: Option<Look>,
     ) -> Result<Added, Vec<TextId>> {
         let mut cx = self.cx.for_input(tree.start);
+        cx.internals.extend(&tree.internals);
         if let Some(stopped) = &stopped {
             // The input is a part of the file that has the `debugger`.
             cx.same_files
@@ -164,6 +171,7 @@ impl Console {
             start: tree.start,
             end: tree.start,
         };
+        cx.check_exposed(&items);
         let own_check = self.own_check || cx.has_own_check(span);
         if own_check && stopped.is_none() {
             let file = cx.file(span);
@@ -190,6 +198,7 @@ impl Console {
         let functions = &mut Rc::make_mut(&mut self.program).functions;
         functions.push(input);
         lower_items(&mut cx, items, functions, &mut Vec::new());
+        cx.check_exposed_constants();
         let mut checked = cx.check();
         let warnings = std::mem::take(&mut cx.warnings);
 
@@ -313,6 +322,7 @@ impl Context {
             extends_at: self.extends_at.clone(),
             uses: self.uses.clone(),
             outside_text: self.outside_text.clone(),
+            originals: self.originals.clone(),
             first_input: self.first_input.or(Some(start)),
             points: self.points.clone(),
             same_files: self.same_files.clone(),
@@ -321,7 +331,9 @@ impl Context {
             file_spins: self.file_spins.clone(),
             spins: self.spins.clone(),
             spin_uses: self.spin_uses.clone(),
+            macros: self.macros.clone(),
             spin_scopes: self.spin_scopes.clone(),
+            closed: self.closed.clone(),
             ..Self::new(types)
         }
     }

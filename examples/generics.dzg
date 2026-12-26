@@ -51,7 +51,7 @@ puts second(["a"]) ?? "nothing"
 # U is known from the block.
 def convert(items : Array(T), &block : T -> U) : Array(U) forall T, U
   result : Array(U) = []
-  try items.each { |item| result << (try block.call(item)) }
+  items.each { |item| result << block.call(item) }
   result
 end
 

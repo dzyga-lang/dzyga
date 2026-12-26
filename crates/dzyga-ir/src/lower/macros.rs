@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{Arg, BlockArg, Def, Expr, ExprKind, Macro, Param, Quote, Type, TypeKind};
+use dzyga_syntax::names::is_root;
 use dzyga_syntax::{Error, MARK, Span};
 
 use super::library::TextId;
@@ -132,7 +133,11 @@ pub(super) const NO_FILE: &str =
 
 /// `File` in the code of a macro.
 pub(super) fn is_file(receiver: &Expr) -> bool {
-    path_names(receiver).is_some_and(|path| matches!(path[..], ["File"] | ["", "File"]))
+    path_names(receiver).is_some_and(|path| match path[..] {
+        [name] => name == "File",
+        [root, name] => is_root(root) && name == "File",
+        _ => false,
+    })
 }
 
 impl Builder<'_> {

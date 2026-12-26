@@ -239,7 +239,7 @@ impl Builder<'_> {
                 ..
             } => return self.left_hint(left),
             // `self?.speed` is the same as `self.speed`.
-            ExprKind::Chain(inner) | ExprKind::Try { value: inner, .. } => {
+            ExprKind::Chain(inner) => {
                 return self.left_hint(inner);
             }
             ExprKind::Rescue { value, .. } => return self.left_hint(value),
@@ -324,9 +324,7 @@ impl Builder<'_> {
         self.end(End::Jump(inside));
         self.f.current = inside;
         let thrown = self.thrown_now();
-        self.f.tries += 1;
         let result = code(self);
-        self.f.tries -= 1;
         self.thrown_since(thrown);
         self.f.region = outer;
         let after = self.block();
@@ -348,6 +346,7 @@ impl Builder<'_> {
             LocalKind::Var { .. } => name.to_string(),
             LocalKind::Block { .. } => format!("{name}.call(...)"),
             LocalKind::Call { .. } => format!("{name}.run"),
+            LocalKind::Method => format!("{name}.call(...)"),
         };
         Some(format!(
             "`!` is only allowed in a call, write `{value} ?? panic(\"...\")`"

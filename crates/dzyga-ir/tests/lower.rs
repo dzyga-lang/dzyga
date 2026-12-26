@@ -513,7 +513,7 @@ fn return_without_value_in_a_function_with_result() {
 
 #[test]
 fn function_with_a_builtin_name() {
-    for name in ["puts", "panic", "exit", "gets", "loop", "dbg"] {
+    for name in ["puts", "panic", "exit", "gets", "loop", "dbg", "marks"] {
         let def = format!("def {name}(x : Int)\nend");
         let message = format!("`{name}` is a built-in function, choose another name for yours");
         // The call does not give a second error.
@@ -608,7 +608,7 @@ fn gets_takes_nothing() {
 #[test]
 fn gets_in_ir() {
     check(
-        "try gets\ngets!",
+        "gets\ngets!",
         r#"
 fn <main>()
 r0 = bang
@@ -839,7 +839,7 @@ fn integer_becomes_float_inside_an_array() {
 
 #[test]
 fn integer_becomes_float_in_a_typed_block() {
-    let f = "def f(&block : Float -> Float)\n  try block.call(1)\nend\n";
+    let f = "def f(&block : Float -> Float)\n  block.call(1)\nend\n";
     check_line(&format!("{f}f {{ |x| x }}"), "%0 = 1.0");
     check_line(&format!("{f}f {{ |x| 7 }}"), "%1 = 7.0");
     check_line(&format!("{f}f {{ |x| next 7 }}"), "%1 = 7.0");
@@ -878,8 +878,8 @@ b0:
 fn leaving_nested_blocks() {
     check(
         "def f(&block : Int -> nil) : Int
-  try loop do
-    try loop { return try block.call(1) }
+  loop do
+    loop { return block.call(1) }
     break 2
   end
 end",
@@ -950,7 +950,7 @@ b4:
 }
 
 const REPEAT: &str = "def repeat(times : Int, start : Int, &block : Int -> Int) : Int
-  try block.call(start)
+  block.call(start)
 end
 ";
 
@@ -1009,41 +1009,34 @@ fn check_in_block_function(line: &str, place: &str, message: &str) {
 #[test]
 fn arguments_of_block_call() {
     check_in_block_function(
-        "try block.call(1, 2)",
+        "block.call(1, 2)",
         "block.call(1, 2)",
         "block `block` expects arguments: 1, got: 2",
     );
     check_in_block_function(
-        "try block.call",
+        "block.call",
         "block.call",
         "block `block` expects arguments: 1, got: 0",
     );
     check_in_block_function(
-        "try block.call(x: 1)",
+        "block.call(x: 1)",
         "1",
         "`block.call` has no named arguments",
     );
     check_in_block_function(
-        "try block.call(1) { 2 }",
+        "block.call(1) { 2 }",
         "{ 2 }",
         "`block.call` does not take a block",
     );
 }
 
 #[test]
-fn block_call_needs_try() {
-    let message = "`try` is needed before `block.call`: `try block.call(...)`";
-    check_in_block_function("value = block.call(1)", "block.call(1)", message);
-    // A `try` outside a nested block shows something else: that `each` is interrupted.
-    check_in_block_function(
-        "try [1].each { |n| block.call(n) }",
-        "block.call(n)",
-        message,
-    );
+fn block_call_in_different_places() {
     for line in [
-        "try [1].each { |n| try block.call(n) }",
-        "x = try block.call(1) + block.call(2)",
-        "x = 1 + (try block.call(1))",
+        "value = block.call(1)",
+        "[1].each { |n| block.call(n) }",
+        "x = block.call(1) + block.call(2)",
+        "x = 1 + block.call(1)",
     ] {
         ir(&format!("def f(&block : Int -> Int)\n  {line}\nend"));
     }
@@ -1051,7 +1044,7 @@ fn block_call_needs_try() {
 
 #[test]
 fn block_is_not_a_value() {
-    let message = "a block cannot be saved, it can only be called, `try block.call(...)`, or \
+    let message = "a block cannot be saved, it can only be called, `block.call(...)`, or \
                    passed on, `&block`";
     for line in [
         "saved = block",
@@ -1211,7 +1204,7 @@ fn no_cells_without_lambdas() {
     let text = ir("def f(n : Int, &block : Int -> Int)
   total = n
   for i in 1..n
-    total += try block.call(i)
+    total += block.call(i)
   end
   [1].each { |x| total += x }
   [1].map(&block)
@@ -1292,10 +1285,10 @@ fn lambda_does_not_see_the_variable_it_is_assigned_to() {
 #[test]
 fn block_inside_a_lambda() {
     let call = "`block.call` is not allowed inside a lambda: the lambda may outlive the block";
-    check_in_block_function("->(x : Int) { try block.call(x) }", "block.call(x)", call);
+    check_in_block_function("->(x : Int) { block.call(x) }", "block.call(x)", call);
     check_in_block_function("->(x : Int) { block.call(x) }", "block.call(x)", call);
     check_in_block_function(
-        "->() { try [1].each { |n| try block.call(n) } }",
+        "->() { [1].each { |n| block.call(n) } }",
         "block.call(n)",
         call,
     );
@@ -1344,25 +1337,6 @@ fn own_block_with_other_parameters() {
 }
 
 #[test]
-fn try_adds_nothing() {
-    for code in ["x = 1", "[1].each { |n| n }"] {
-        let with_try = code
-            .replacen("[1]", "try [1]", 1)
-            .replacen("= 1", "= try 1", 1);
-        assert_eq!(ir(&with_try), ir(code));
-    }
-}
-
-#[test]
-fn try_before_a_lambda() {
-    let source = |code: &str| format!("double = ->(x : Int) {{ x }}\n{code}");
-    assert_eq!(
-        ir(&source("try double.call(5)")),
-        ir(&source("double.call(5)"))
-    );
-}
-
-#[test]
 fn for_variable_with_a_name_taken_outside_the_lambda() {
     let source = "n = 1\nf = ->() {\n  for n in [1]\n  end\n}";
     let warnings = lower(&parse(source).unwrap()).warnings;
@@ -1379,7 +1353,7 @@ fn method_name_is_a_block_with_one_parameter() {
 
 #[test]
 fn wrong_method_name_instead_of_a_block() {
-    let f = "def f(&block : (Int, Int) -> Int) : Int\n  try block.call(1, 2)\nend\n";
+    let f = "def f(&block : (Int, Int) -> Int) : Int\n  block.call(1, 2)\nend\n";
     check_error(
         &format!("{f}f(&:abs)"),
         "&:abs",

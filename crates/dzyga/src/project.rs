@@ -1,5 +1,6 @@
 //! The file given to the command and the project it belongs to.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -7,17 +8,22 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 
 use dzyga_macro::{Expander, Files};
-use dzyga_syntax::{Error, SourceFile, Sources, Tree};
+use dzyga_syntax::{Error, SourceFile, Sources, Span, Tree};
 
 use crate::rust::CrateFolder;
-use spins::find_spins;
+use members::{Together, all_projects};
+use spins::{Found, find_spins};
 
+pub mod members;
+pub mod patches;
 pub mod spins;
 #[cfg(test)]
 pub mod tests;
 
 /// The file in the project root.
 pub const SPINFILE: &str = "Spinfile";
+/// Exact versions of the spins from git, near it.
+pub const LOCK: &str = "Spinfile.lock";
 
 /// The texts the command works with.
 pub struct Project {
@@ -35,6 +41,8 @@ pub struct Project {
     pub spins: Vec<PathBuf>,
     /// The crates in Rust that `Spinfile`s name.
     pub crates: Vec<CrateFolder>,
+    /// Names after `except:` that only another project of the repository can have.
+    pub unknown: Vec<(String, Span)>,
 }
 
 /// The number of the file whose tests and commands are needed, and more often the texts of files
@@ -83,6 +91,7 @@ impl Project {
             folder: folder.map(PathBuf::from),
             spins: Vec::new(),
             crates: Vec::new(),
+            unknown: Vec::new(),
         };
         Ok((project, 0))
     }
@@ -101,15 +110,8 @@ impl Project {
         mut given: Option<Given>,
     ) -> Result<(Self, usize), ()> {
         let shown = |path: &Path| shown_path(path, current);
-        let found = find_spins(root, &shown, &mut |path| fs::read_to_string(path));
-        let mut sources = found.sources;
-        for (path, error) in &found.unread {
-            cannot_read(&shown(path), error);
-        }
-        show(&sources, found.errors.clone());
-        if !found.unread.is_empty() || !found.errors.is_empty() {
-            return Err(());
-        }
+        let found = find_good_spins(root, &shown, &mut |path| fs::read_to_string(path))?;
+        let mut sources = found.sources.clone();
         let main = given.as_ref().map(|given| given.real);
         let mut all_read = true;
         let mut files: Vec<(Option<usize>, PathBuf)> = Vec::new();
@@ -136,6 +138,12 @@ impl Project {
                 Err(()) => all_read = false,
             }
         }
+        let place = found.place(root, code);
+        let read = &mut |path: &Path| fs::read_to_string(path);
+        for (path, error) in patches::prepare(&mut sources, &place, &shown, read) {
+            cannot_read(&shown(&path), &error);
+            all_read = false;
+        }
         if !all_read {
             return Err(());
         }
@@ -146,6 +154,7 @@ impl Project {
             folder: Some(root.to_path_buf()),
             spins: found.folders,
             crates: found.crates,
+            unknown: found.unknown,
         };
         Ok((project, main))
     }
@@ -167,6 +176,7 @@ impl Project {
                 folder: path.parent().map(PathBuf::from),
                 spins: Vec::new(),
                 crates: Vec::new(),
+                unknown: Vec::new(),
             };
             return (project, wrong);
         };
@@ -180,9 +190,14 @@ impl Project {
         };
         let full = |path: &Path| path.display().to_string();
         let found = find_spins(root, &full, &mut |path| read(path));
-        sources = found.sources;
+        sources = found.sources.clone();
         let unread = |(path, error): (PathBuf, io::Error)| Wrong::File(path, reason(&error));
-        wrong.extend(found.unread.into_iter().map(unread));
+        wrong.extend(
+            found
+                .unread
+                .iter()
+                .map(|(path, error)| Wrong::File(path.clone(), reason(error))),
+        );
         let code = sources.files().len();
         for (spin, folder) in all_folders(&found.folders, root) {
             let (mut files, problems) = find_files(folder, None);
@@ -206,6 +221,9 @@ impl Project {
                 sources.add_of(spin, full(&path), text);
             }
         }
+        let place = found.place(root, code);
+        let problems = patches::prepare(&mut sources, &place, &full, &mut |path| read(path));
+        wrong.extend(problems.into_iter().map(unread));
         if !found.errors.is_empty() {
             wrong.push(Wrong::Spinfile(found.errors));
         }
@@ -216,6 +234,7 @@ impl Project {
             folder: Some(root.to_path_buf()),
             spins: found.folders,
             crates: found.crates,
+            unknown: found.unknown,
         };
         (project, wrong)
     }
@@ -270,9 +289,87 @@ impl Project {
     }
 }
 
+/// Reads the project with this root and all members of its repository, and gives them to `work`
+/// together with their folders. Goes on after a failure. Reports what is wrong with all of them
+/// together.
+pub fn read_each(
+    root: &Path,
+    mut work: impl FnMut(&Path, Result<Project, ()>) -> Result<(), ()>,
+) -> Result<(), ()> {
+    let projects = all_projects(root);
+    if let [root] = &projects[..] {
+        return work(root, Project::read_all(root));
+    }
+    show_once();
+    let current = current();
+    let shown = |path: &Path| shown_path(path, current.as_deref());
+    let mut together = Together::default();
+    let mut result = Ok(());
+    let mut first = None;
+    let mut is_whole = true;
+    for folder in &projects {
+        let mut project = Project::read_all(folder);
+        if let Ok(read) = &project {
+            let errors = together.add(&read.sources, &read.spins, &read.unknown, &shown);
+            together.add_patches(&read.sources, read.code);
+            first.get_or_insert_with(|| read.sources.clone());
+            if !errors.is_empty() {
+                show(&read.sources, errors);
+                project = Err(());
+            }
+        }
+        is_whole &= project.is_ok();
+        result = work(folder, project).and(result);
+    }
+    let errors = together.end();
+    if let Some(sources) = first.filter(|_| is_whole && !errors.is_empty()) {
+        show(&sources, errors);
+        return Err(());
+    }
+    result
+}
+
+/// The same as `find_spins`, but reports problems itself.
+pub fn find_good_spins(
+    root: &Path,
+    shown: &dyn Fn(&Path) -> String,
+    read: &mut dyn FnMut(&Path) -> io::Result<String>,
+) -> Result<Found, ()> {
+    let found = find_spins(root, shown, read);
+    for (path, error) in &found.unread {
+        cannot_read(&shown(path), error);
+    }
+    show(&found.sources, found.errors.clone());
+    if !found.unread.is_empty() || !found.errors.is_empty() {
+        return Err(());
+    }
+    Ok(found)
+}
+
 pub fn show(sources: &Sources, errors: Vec<Error>) {
     for error in errors {
-        eprintln!("{}", error.render(sources));
+        tell(&error.render(sources));
+    }
+}
+
+thread_local! {
+    /// What `tell` has shown, if it must not repeat anything.
+    static SHOWN: RefCell<Option<HashSet<String>>> = const { RefCell::new(None) };
+}
+
+/// From now on this command shows the same problem once, though several projects have it.
+pub fn show_once() {
+    SHOWN.set(Some(HashSet::new()));
+}
+
+/// Shows a problem.
+fn tell(text: &str) {
+    let is_new = SHOWN.with_borrow_mut(|shown| {
+        let shown = shown.as_mut();
+        shown.is_none_or(|shown| shown.insert(text.to_string()))
+    });
+    if is_new {
+        eprintln!("{text}");
     }
 }
 
@@ -314,7 +411,10 @@ pub fn check_can_reread(path: &Path) -> Result<(), ()> {
 }
 
 pub fn cannot_read(name: &str, error: &io::Error) {
-    eprintln!("dzyga: could not read `{name}`: {}", reason(error));
+    tell(&format!(
+        "dzyga: could not read `{name}`: {}",
+        reason(error)
+    ));
 }
 
 fn reason(error: &io::Error) -> String {
@@ -359,7 +459,7 @@ fn is_root(folder: &Path) -> bool {
 /// Project files in order and what could not be read. The root and `main` are real paths. `main`
 /// is always included.
 pub fn find_files(root: &Path, main: Option<&Path>) -> (Vec<PathBuf>, Vec<(PathBuf, io::Error)>) {
-    let mut found = Found::default();
+    let mut found = Walked::default();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
         if let Err(error) = found.look(&folder, &mut folders) {
@@ -393,14 +493,14 @@ pub fn find_files(root: &Path, main: Option<&Path>) -> (Vec<PathBuf>, Vec<(PathB
 }
 
 #[derive(Default)]
-struct Found {
+struct Walked {
     files: Vec<PathBuf>,
     /// Links to files.
     links: Vec<PathBuf>,
     problems: Vec<(PathBuf, io::Error)>,
 }
 
-impl Found {
+impl Walked {
     /// Looks through one directory. Nested ones that are also in the project go to `folders`.
     fn look(&mut self, folder: &Path, folders: &mut Vec<PathBuf>) -> io::Result<()> {
         for entry in fs::read_dir(folder)? {

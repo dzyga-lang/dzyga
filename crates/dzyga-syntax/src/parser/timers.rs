@@ -1,5 +1,7 @@
 //! `every`, `after` and `on` in an actor. They are ordinary names in all other places.
 
+use std::borrow::Cow;
+
 use super::{Around, Error, Keyword, Op, Parsed, Parser, TokenKind, fail};
 use crate::Span;
 use crate::ast::{
@@ -21,8 +23,37 @@ pub fn is_hidden(name: &str) -> bool {
     name.contains('#')
 }
 
+/// What is between the name of a patched method and its type.
+const ORIGINAL: &str = "#original#";
+
+/// The name of the method that a `patch` of this type stands instead of.
+pub fn original_name(name: &str, ty: &str) -> String {
+    format!("{name}{ORIGINAL}{ty}")
+}
+
+/// The name that a method had before the `patch`, other names stay as they are.
+pub fn plain_name(name: &str) -> &str {
+    name.split_once(ORIGINAL).map_or(name, |(name, _)| name)
+}
+
+/// A message with the names that patched methods have in their spins.
+pub fn plain_names(message: &str) -> Cow<'_, str> {
+    if !message.contains(ORIGINAL) {
+        return message.into();
+    }
+    let mut parts = message.split(ORIGINAL);
+    let mut text = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        // Here is the type: `Http::Client`.
+        let is_name = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
+        text += part.trim_start_matches(is_name);
+    }
+    text.into()
+}
+
 /// `every`, `after` or `on RateChanged` for a hidden method, other names stay as they are.
 pub fn shown_method(name: &str) -> String {
+    let name = plain_name(name);
     match name.split_once('#') {
         Some((word, path)) if word.ends_with(ON) => format!("{word} {path}"),
         Some((word, _)) => word.into(),

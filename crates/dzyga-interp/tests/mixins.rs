@@ -229,8 +229,8 @@ fn abstract_method_with_a_block_and_errors() {
          abstract def find(n : Int, step : Int = 1) : Int raises Bad\n  \
          def sum : Int\n    total = 0\n    each { |n| total += n }\n    total\n  end\n  \
          def found : Int\n    find!(1)\n  end\nend\n\
-         class Pair\n  include List\n  def each(&block : Int -> nil)\n    try block.call(1)\n    \
-         try block.call(2)\n  end\n  \
+         class Pair\n  include List\n  def each(&block : Int -> nil)\n    block.call(1)\n    \
+         block.call(2)\n  end\n  \
          def find(n : Int, step : Int = 5) : Int\n    n + step\n  end\nend\n\
          puts Pair.new.sum, Pair.new.found, Pair.new.find!(2)",
         "3\n6\n7\n",

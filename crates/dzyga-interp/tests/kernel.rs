@@ -107,13 +107,14 @@ fn dbg_does_not_hide_its_value() {
 }
 
 #[test]
-fn input_and_try() {
-    let words = ["InputError", "`try Kernel.gets`"];
-    wrong("line = Kernel.gets", "Kernel.gets", &words);
-    // The advice does not touch a call without `Kernel.` inside.
-    wrong("Kernel.puts gets", "gets", &["`try gets`"]);
+fn input() {
+    let words = ["`raises InputError`"];
+    let code = "def f\n  line = Kernel.gets\nend";
+    wrong(code, "Kernel.gets", &words);
+    wrong("def f\n  Kernel.puts gets\nend", "gets", &words);
     for source in [
-        "puts [try Kernel.gets]",
+        "puts [Kernel.gets]",
+        "puts [Kernel.gets]",
         "puts [(Kernel.gets rescue nil)]",
         "puts [Kernel.gets!]",
     ] {
@@ -165,7 +166,7 @@ fn typo() {
 
 #[test]
 fn no_such_function() {
-    let all = ["`puts`", "`gets`", "`exit`", "`loop`", "`dbg`"];
+    let all = ["`puts`", "`gets`", "`exit`", "`loop`", "`dbg`", "`marks`"];
     wrong("Kernel.sleep 1", "Kernel.sleep 1", &all);
     // Errors in the arguments are shown too.
     assert_eq!(errors("Kernel.sleep(oops)").len(), 2);
@@ -305,7 +306,7 @@ fn method_and_result() {
     wrong(source, "exit", &["calls itself", "`Kernel.exit`"]);
     let source = "class A\n  def gets : String\n    line = gets\n    line\n  end\nend";
     wrong(source, "gets", &["calls itself", "`Kernel.gets`"]);
-    let source = "module A\n  def gets : String? raises InputError\n    try gets\n  end\nend";
+    let source = "module A\n  def gets : String? raises InputError\n    gets\n  end\nend";
     wrong(source, "gets", &["calls itself", "`Kernel.gets`"]);
 }
 

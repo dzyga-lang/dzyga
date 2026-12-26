@@ -184,10 +184,6 @@ pub fn shown(program: &Program, function: &Function, kind: &InstrKind) -> Option
 
 /// Every own `to_s` that making the text of such a value can call.
 pub fn texts(program: &Program, ty: Ty) -> Vec<FuncId> {
-    let ty = match ty {
-        Ty::Array(id) => program.types.item(id),
-        ty => ty,
-    };
     own_methods(program, ty, "to_s")
 }
 
@@ -234,9 +230,18 @@ pub fn parts(program: &Program, ty: Ty) -> Vec<Ty> {
 /// How many types `visit` can meet before it stops looking at types with parentheses.
 pub const MAX_SEEN: usize = 1000;
 
-/// Goes over this type and the types of everything that lies in such a value, each one once and
+/// Goes over this type and the types of everything that such a value leads to, each one once and
 /// without `?`. `see` tells whether to look inside.
-pub fn visit(program: &Program, ty: Ty, mut see: impl FnMut(Ty) -> bool) {
+pub fn visit(program: &Program, ty: Ty, see: impl FnMut(Ty) -> bool) {
+    go_over(program, ty, true, see);
+}
+
+/// The same only for what lies right in the value: elements of an array lie in another place.
+pub fn visit_value(program: &Program, ty: Ty, see: impl FnMut(Ty) -> bool) {
+    go_over(program, ty, false, see);
+}
+
+fn go_over(program: &Program, ty: Ty, has_items: bool, mut see: impl FnMut(Ty) -> bool) {
     let ty = program.types.without_nil(ty);
     let mut seen = HashSet::from([ty]);
     let mut queue = vec![ty];
@@ -244,7 +249,11 @@ pub fn visit(program: &Program, ty: Ty, mut see: impl FnMut(Ty) -> bool) {
         if !see(ty) {
             continue;
         }
-        for part in parts(program, ty) {
+        let inside = match ty {
+            Ty::Array(id) if has_items => vec![program.types.item(id)],
+            ty => parts(program, ty),
+        };
+        for part in inside {
             let part = program.types.without_nil(part);
             // `enum Tree(T)` with data of type `Tree(Array(T))` has no end.
             let has_end = seen.len() < MAX_SEEN || program.types.args(part).is_none();

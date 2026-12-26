@@ -1,5 +1,6 @@
+use crate::parser::timers::plain_names;
 use crate::sources::without_marks;
-use crate::{Sources, Span};
+use crate::{Sources, Span, hide_tokens};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
@@ -24,7 +25,14 @@ impl Error {
             .collect();
         let mark = "^".repeat(width.clamp(1, left));
         let name = &file.name;
+        // Other files can have such texts too, but there they are not addresses for `git`.
+        let text = if name.rsplit(['/', '\\']).next() == Some("Spinfile") {
+            hide_tokens(text)
+        } else {
+            text.to_string()
+        };
         let message = without_marks(&self.message);
+        let message = plain_names(&message);
         format!("{name}:{line}:{col}: {message}\n{text}\n{pad}{mark}")
     }
 }

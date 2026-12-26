@@ -72,6 +72,11 @@ impl<'a> Docs<'a> {
 
     /// Not from an extension: it belongs to another place.
     fn is_inside(&self, entry: &Entry, parts: &[&Entry]) -> bool {
+        // A macro is not in the text after macros, but the module is.
+        let file_of = |at: usize| {
+            let place = self.sources.place(Span { start: at, end: at });
+            self.sources.file(place.0.start).start
+        };
         let inside = |part: &&Entry| {
             let span = match part.declared.kind {
                 DeclaredKind::Class(class) => class.name_span,
@@ -79,8 +84,7 @@ impl<'a> Docs<'a> {
                 DeclaredKind::Module(module) => module.name_span,
                 _ => return false,
             };
-            let same_file =
-                self.sources.file(span.start).start == self.sources.file(entry.declared.at).start;
+            let same_file = file_of(span.start) == file_of(entry.declared.at);
             same_file && part.declared.top == entry.declared.top
         };
         parts.iter().any(inside)

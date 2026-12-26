@@ -86,7 +86,7 @@ error SoldOut
 end
 
 def take(name : String) : Int raises SoldOut
-  try Shop::Stock.update(name) do |old|
+  Shop::Stock.update(name) do |old|
     left = old ?? 0
     raise SoldOut if left == 0
     left - 1

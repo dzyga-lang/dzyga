@@ -7,17 +7,19 @@ use std::rc::Rc;
 use dzyga_syntax::ast::{
     Arg, BlockArg, ClassKind, Decorated, Decorator, Def, Expr, ExprKind, Label, Param,
 };
-use dzyga_syntax::{Error, Span};
+use dzyga_syntax::{Error, Span, plain_name};
 
 use super::classes::{Before, ClassInfo, is_operator};
 use super::contracts::wrappers;
-use super::scopes::Scope;
+use super::scopes::{Scope, ScopeId};
 use super::{
     Builder, Context, Local, LocalKind, Owner, ParamInfo, Place, Signature, sign, split_bang,
 };
 use crate::names::SELF;
 use crate::types::told;
-use crate::{Bang, End, FuncId, Function, InstrKind, Params, Recall, SlotId, Ty, VarId};
+use crate::{Bang, End, FuncId, Function, InstrKind, Package, Params, Recall, SlotId, Ty, VarId};
+
+mod find;
 
 /// Names that a program cannot write: `around` does not see the parameters of the method.
 pub const PARAM: &str = "call.";
@@ -25,11 +27,15 @@ pub const BLOCK: &str = "call.&";
 pub const CALL: &str = "call.";
 
 pub struct DecoratorInfo {
-    text: Decorator,
+    pub text: Decorator,
+    /// The file or the module: its names are looked up there.
+    pub scope: ScopeId,
+    /// The only package that sees it.
+    internal: Option<Package>,
     /// Together with `end`.
-    place: Span,
+    pub place: Span,
     /// Whether its own text has errors: then there is no need to repeat them for each method.
-    is_wrong: bool,
+    pub is_wrong: bool,
     is_checked: bool,
 }
 
@@ -53,9 +59,7 @@ pub fn only_calls(name: &str, of_test: bool) -> String {
     if of_test {
         return format!("`{name}` is not a value, there is only `{name}.run`");
     }
-    format!(
-        "`{name}` is not a value, there are only `try {name}.run`, `{name}.name` and `{name}.args`"
-    )
+    format!("`{name}` is not a value, there are only `{name}.run`, `{name}.name` and `{name}.args`")
 }
 
 /// `number` of `def.decorators`, and `first` is the number of the outer wrapper.
@@ -71,17 +75,17 @@ pub fn lower_wrapper(
     let decorated = &def.decorators[number];
     let own = usize::from(owner.object);
     let params: Vec<&Param> = def.params.iter().filter(|param| !param.block).collect();
-    // Decorators are only in the project itself, and a spin does not see its names.
-    let is_visible = cx.spin_at(decorated.name_span).is_none();
-    let found = cx.decorators.get(&decorated.name).filter(|_| is_visible);
-    let found = found.cloned();
-    let is_memoized = decorated.name == MEMOIZED;
-    let is_fine = !is_memoized || cx.check_memoized(def, decorated, owner);
-    if !is_fine || found.is_none() && !is_memoized {
-        if is_fine {
-            let message = format!("there is no decorator `{}`", decorated.name);
-            cx.error(decorated.name_span, message);
+    let is_memoized = decorated.path.is_empty() && decorated.name == MEMOIZED;
+    let found = (!is_memoized).then(|| cx.find_decorator(owner.scope, decorated));
+    let (found, is_fine) = match found {
+        None => (None, cx.check_memoized(def, decorated, owner)),
+        Some(Ok(found)) => (Some(found), true),
+        Some(Err(error)) => {
+            cx.error(error.span, error.message);
+            (None, false)
         }
+    };
+    if !is_fine {
         // It only holds its place.
         let function = Builder::new(cx, Place::Value, owner, functions.len(), &[]);
         functions.push(empty(function, full_name, decorated.span));
@@ -94,7 +98,8 @@ pub fn lower_wrapper(
     }
     let id = functions.len();
     let body = text.map_or(&[][..], |text| &text.body);
-    let mut function = Builder::new(cx, Place::Around(Some(def)), Owner::FILE, id, body);
+    let home = info.map_or(Owner::FILE, |info| Owner::scope(cx, info.scope));
+    let mut function = Builder::new(cx, Place::Around(Some(def)), home, id, body);
     let written = text.map_or(def.name_span, |text| text.name_span);
     function.is_dynamic = function.cx.is_dynamic(written);
     function.file = function.cx.unit(written);
@@ -130,7 +135,7 @@ pub fn lower_wrapper(
 
     function.scope = owner.scope;
     let values = info.map(|info| function.decorator_args(info, decorated));
-    function.scope = Scope::FILE;
+    function.scope = home.scope;
 
     let before = function.cx.before();
     // The names of types in the text of the decorator are not the ones the method sees.
@@ -141,7 +146,7 @@ pub fn lower_wrapper(
         ..signature
     };
     let wrapped = Wrapped {
-        name: def.name.as_str().into(),
+        name: plain_name(&def.name).into(),
         signature: Rc::new(next),
         owner,
         params: names
@@ -186,14 +191,15 @@ fn empty(mut function: Builder, name: &str, span: Span) -> Function {
 }
 
 impl Context {
-    pub fn collect_decorator(&mut self, decorator: &Decorator, place: Span) {
+    pub fn collect_decorator(&mut self, scope: ScopeId, decorator: &Decorator, place: Span) {
         if decorator.name == MEMOIZED {
             let message =
                 format!("`@{MEMOIZED}` already exists in the language, choose another name");
             self.error(decorator.name_span, message);
             return;
         }
-        let known = self.decorators.get(&decorator.name);
+        let key = (scope, decorator.name.clone());
+        let known = self.decorators.get(&key);
         let known = known
             .map(|known| known.place)
             .filter(|known| !self.is_old(*known));
@@ -204,12 +210,13 @@ impl Context {
         }
         let info = DecoratorInfo {
             text: decorator.clone(),
+            scope,
+            internal: self.internal_at(place),
             place,
             is_wrong: false,
             is_checked: false,
         };
-        self.decorators
-            .insert(decorator.name.clone(), Rc::new(info));
+        self.decorators.insert(key, Rc::new(info));
     }
 
     /// The functions around the method and the method itself raise and give the same.
@@ -250,22 +257,25 @@ impl Context {
         new.sort_by_key(|info| info.place.start);
         for info in new {
             let before = self.before();
-            self.check_decorator(&info.text);
+            self.check_decorator(&info);
             let info = DecoratorInfo {
                 text: info.text.clone(),
+                scope: info.scope,
+                internal: info.internal.clone(),
                 place: info.place,
                 is_wrong: self.has_errors_since(before),
                 is_checked: true,
             };
-            let name = info.text.name.clone();
-            self.decorators.insert(name, Rc::new(info));
+            let key = (info.scope, info.text.name.clone());
+            self.decorators.insert(key, Rc::new(info));
         }
     }
 
-    fn check_decorator(&mut self, text: &Decorator) {
+    fn check_decorator(&mut self, info: &DecoratorInfo) {
+        let (text, scope) = (&info.text, info.scope);
         let types = text.params.iter().filter_map(|param| param.ty.as_ref());
         for ty in types.chain(text.fields.iter().map(|field| &field.ty)) {
-            self.check_type(Scope::FILE, ty);
+            self.check_type(scope, ty);
         }
         let blocks = self.blocks.len();
         let unsupported = self.unsupported.len();
@@ -273,7 +283,13 @@ impl Context {
         let notes = self.notes.clone();
         // Nobody will call this function.
         let id = FuncId::MAX;
-        let mut function = Builder::new(self, Place::Around(None), Owner::FILE, id, &text.body);
+        let home = Owner::scope(self, scope);
+        let place = if text.is_mark {
+            Place::Mark
+        } else {
+            Place::Around(None)
+        };
+        let mut function = Builder::new(self, place, home, id, &text.body);
         function.is_dynamic = function.cx.is_dynamic(text.name_span);
         function.file = function.cx.unit(text.name_span);
         let typed = function.typed(text.params.iter());
@@ -283,7 +299,7 @@ impl Context {
         let mut values = Vec::new();
         for (param, name) in text.params.iter().zip(&names) {
             if let Some(default) = &param.default {
-                let ty = function.cx.param_type(Scope::FILE, param);
+                let ty = function.cx.param_type(scope, param);
                 let value = function.value_as(default, ty);
                 function.expect(ty, value, default.span);
             }
@@ -291,7 +307,11 @@ impl Context {
             values.push(value);
         }
         function.check_no_errors("but no error can leave the default value of a parameter");
-        function.around(text, &values, None, None);
+        if text.is_mark {
+            function.mark(text, &values);
+        } else {
+            function.around(text, &values, None, None);
+        }
         function.finish(text.name.clone(), 0);
         self.blocks.truncate(blocks);
         self.unsupported.truncate(unsupported);
@@ -302,7 +322,7 @@ impl Context {
     /// Fields of a decorator live in an object of a class.
     fn check_owner(&mut self, text: &Decorator, decorated: &Decorated, owner: Owner) {
         if !text.fields.is_empty() {
-            let why = format!("`@{}` has fields, and they live", decorated.name);
+            let why = format!("`@{}` has fields, and they live", decorated.written());
             self.check_object(&why, decorated, owner);
         }
     }
@@ -372,7 +392,7 @@ impl Context {
 
     /// The text of the decorator is right by itself, so its errors are about the method. The first
     /// one is enough.
-    fn blame_decorator(&mut self, before: Before, is_wrong: bool, decorated: &Decorated) {
+    pub fn blame_decorator(&mut self, before: Before, is_wrong: bool, decorated: &Decorated) {
         self.warnings.truncate(before.warnings);
         for (errors, first) in [
             (&mut self.errors, before.errors),
@@ -385,16 +405,21 @@ impl Context {
                 message: if error.span == decorated.span {
                     error.message
                 } else {
-                    format!("`@{}` cannot be here: {}", decorated.name, error.message)
+                    format!(
+                        "`@{}` cannot be here: {}",
+                        decorated.written(),
+                        error.message
+                    )
                 },
             }));
         }
     }
 
-    fn decorator_signature(&self, text: &Decorator) -> Signature {
+    fn decorator_signature(&self, info: &DecoratorInfo) -> Signature {
+        let text = &info.text;
         let params = text.params.iter().map(|param| ParamInfo {
             name: param.name.clone(),
-            ty: self.param_type(Scope::FILE, param),
+            ty: self.param_type(info.scope, param),
             // The value is computed in the wrapper itself.
             default: param.default.as_ref().map(|_| 0),
             borrow: None,
@@ -412,6 +437,7 @@ impl Context {
             block_name: None,
             is_dynamic: self.is_dynamic(text.name_span),
             is_loose: false,
+            internal: None,
         }
     }
 }
@@ -423,7 +449,7 @@ impl Builder<'_> {
     }
 
     /// `code` sees the object and the class of the method.
-    fn as_method<T>(&mut self, owner: Owner, code: impl FnOnce(&mut Self) -> T) -> T {
+    pub fn as_method<T>(&mut self, owner: Owner, code: impl FnOnce(&mut Self) -> T) -> T {
         self.class = owner.class;
         self.object = owner.object;
         let result = code(self);
@@ -433,17 +459,18 @@ impl Builder<'_> {
     }
 
     /// The arguments after `@name` in the order of parameters, `None` for the ones with defaults.
-    fn decorator_args(
+    pub fn decorator_args(
         &mut self,
         info: &DecoratorInfo,
         decorated: &Decorated,
     ) -> Vec<Option<VarId>> {
         let visible = std::mem::take(&mut self.cx.visible);
-        let signature = Rc::new(self.cx.decorator_signature(&info.text));
+        let signature = Rc::new(self.cx.decorator_signature(info));
         self.cx.visible = visible;
-        let signature = self.seen(&decorated.name, &signature);
+        let name = decorated.written();
+        let signature = self.seen(&name, &signature);
         let given = self.arguments(
-            &decorated.name,
+            &name,
             &signature,
             &decorated.args,
             None,
@@ -453,17 +480,14 @@ impl Builder<'_> {
         given.params
     }
 
-    /// The code of `around` up to the end of the function. `object` is the variable with `self`,
-    /// it holds the fields.
-    fn around(
+    /// The parameters of the decorator as variables.
+    pub fn decorator_params(
         &mut self,
         text: &Decorator,
         values: &[impl Copy + Into<Option<VarId>>],
-        object: Option<VarId>,
-        def: Option<&Def>,
     ) {
         for (param, value) in text.params.iter().zip(values) {
-            let ty = self.cx.param_type(Scope::FILE, param);
+            let ty = self.cx.param_type(self.scope, param);
             let value = match ((*value).into(), &param.default) {
                 (Some(value), _) => value,
                 (None, Some(default)) => {
@@ -477,9 +501,21 @@ impl Builder<'_> {
             self.declare(&param.name, ty, InstrKind::Copy(value), param.span);
             self.set_declared(&param.name, ty);
         }
+    }
+
+    /// The code of `around` up to the end of the function. `object` is the variable with `self`,
+    /// it holds the fields.
+    fn around(
+        &mut self,
+        text: &Decorator,
+        values: &[impl Copy + Into<Option<VarId>>],
+        object: Option<VarId>,
+        def: Option<&Def>,
+    ) {
+        self.decorator_params(text, values);
         for (index, field) in text.fields.iter().enumerate() {
             let default = field.default.as_ref().expect("the parser asks for a value");
-            let ty = self.cx.written(Scope::FILE, &field.ty);
+            let ty = self.cx.written(self.scope, &field.ty);
             let id = self.var(Some(field.name.clone()));
             let after = object.map(|object| {
                 let slot = SlotId {
@@ -554,7 +590,7 @@ impl Builder<'_> {
             object,
             slot,
             args: args.clone(),
-            method: def.name.as_str().into(),
+            method: plain_name(&def.name).into(),
             params: def
                 .params
                 .iter()
@@ -616,7 +652,7 @@ impl Builder<'_> {
         matches!(self.local(name), Some((_, LocalKind::Call { .. })))
     }
 
-    fn read_local(&mut self, name: &str, span: Span) -> VarId {
+    pub fn read_local(&mut self, name: &str, span: Span) -> VarId {
         let kind = ExprKind::Local(name.to_string());
         self.value(&Expr { kind, span })
     }
@@ -698,11 +734,6 @@ impl Builder<'_> {
     }
 
     fn run_wrapped(&mut self, call: &str, wrapped: Option<&Wrapped>, span: Span) -> VarId {
-        self.runs += 1;
-        if self.f.tries == 0 {
-            let message = format!("`try` is needed before `{call}.run`: `try {call}.run`");
-            self.cx.error(span, message);
-        }
         let Some(wrapped) = wrapped else {
             self.note_any_fault(&format!("{call}.run"), span);
             let value = self.emit(InstrKind::Nil, span);

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 pub use dzyga_ir::changes::{
     Origins, calls, changing, class, equalities, has_self, inner, method, parts, shown, texts,
-    visit,
+    visit, visit_value,
 };
 use dzyga_ir::{Program, Ty};
 
@@ -89,13 +89,23 @@ fn known_size(program: &Program, ty: Ty, sizes: &Sizes) -> Size {
     size
 }
 
+/// Whether such a value leads to more and more new types: `node(kids : Array(Tree(Pair(T))))`.
+pub fn is_endless(program: &Program, ty: Ty) -> bool {
+    let mut count = 0;
+    visit(program, ty, |inner| {
+        count += usize::from(program.types.args(inner).is_some());
+        true
+    });
+    count + 1 >= dzyga_ir::changes::MAX_SEEN
+}
+
 /// Whether a value of type `ty` can lie inside a value of type `part`, so that there is no end to
 /// it.
 pub fn holds_itself(program: &Program, ty: Ty, part: Ty) -> bool {
     let types = &program.types;
     let mut found = false;
     let mut seen = HashSet::new();
-    visit(program, part, |inner| {
+    visit_value(program, part, |inner| {
         found |= inner == ty;
         if types.args(inner).is_some() {
             seen.insert(inner);

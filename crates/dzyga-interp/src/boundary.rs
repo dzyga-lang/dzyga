@@ -3,6 +3,7 @@
 
 use dzyga_ir::{ClassId, EnumId, FieldId, FuncId, Known, Program, Ty, accepts, type_name};
 use dzyga_runtime::error_kind::ErrorKind;
+use dzyga_syntax::plain_names;
 
 use crate::extensions;
 use crate::fault::Fault;
@@ -213,7 +214,7 @@ pub fn check_write(
     }
 }
 
-fn fits(program: &Program, want: Ty, value: &Value) -> bool {
+pub fn fits(program: &Program, want: Ty, value: &Value) -> bool {
     let types = &program.types;
     match (want, value.inner()) {
         // What stands for `T` is not known here.
@@ -350,7 +351,7 @@ pub fn title(program: &Program, func: FuncId) -> String {
     } else if function.name.starts_with("<lambda") {
         "the lambda".into()
     } else {
-        format!("`{}`", function.name)
+        format!("`{}`", plain_names(&function.name))
     }
 }
 

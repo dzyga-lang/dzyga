@@ -37,7 +37,7 @@ use crate::structs::closed_field;
 use crate::types::{self, is_by_name, only_dynamic, told};
 use crate::{
     Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
-    InstrKind, Keyed, Library, Literal, Params, Ty, Types, VarId, Written,
+    InstrKind, Keyed, Library, Literal, Package, Params, Ty, Types, VarId, Written,
 };
 pub use constructors::AddedFields;
 pub use groups::{Hidden, LetNeed, SetupInfo, list_tests, lower_group, lower_setup, lower_test};
@@ -71,10 +71,14 @@ pub struct ClassInfo {
     code: FuncId,
     /// Whether it is written in a dynamic file.
     is_dynamic: bool,
+    /// Whose text it is. For a copy of a mixin it is the package of the mixin.
+    package: Package,
     /// Full name: `Shop::Item`.
     pub name: Rc<str>,
     /// The body of this class.
     pub scope: ScopeId,
+    /// See `Class::marks`.
+    pub marks: Vec<crate::Mark>,
     pub parent: Option<ClassId>,
     /// `T` in `class Stack(T)`.
     pub params: Params,
@@ -215,6 +219,10 @@ impl ClassInfo {
         )
     }
 
+    pub fn is_config(&self) -> bool {
+        self.is_config
+    }
+
     /// The class whose text has the code: for a copy of a mixin it is the mixin itself.
     pub fn home(&self) -> ClassId {
         self.link.as_ref().map_or(self.id, |link| link.mixin)
@@ -280,10 +288,14 @@ impl ClassInfo {
     }
 
     /// Methods with their places that are written here and are visible from outside.
-    pub fn open_methods(&self) -> Vec<(Rc<str>, Span)> {
+    /// With the package for an `internal` one.
+    pub fn open_methods(&self) -> Vec<(Rc<str>, Span, Option<Package>)> {
         let methods = self.written_methods().filter(|method| !method.private);
         methods
-            .map(|method| (method.name.clone(), method.place))
+            .map(|method| {
+                let package = method.signature.internal.clone();
+                (method.name.clone(), method.place, package)
+            })
             .collect()
     }
 
@@ -394,7 +406,13 @@ impl ClassInfo {
     }
 
     fn sees_method(&self, method: &MethodInfo) -> bool {
-        !method.private || method.owner == self.home()
+        (!method.private || method.owner == self.home()) && !self.is_closed(method)
+    }
+
+    /// Whether `internal` hides this method from the text of the class.
+    fn is_closed(&self, method: &MethodInfo) -> bool {
+        let owner = method.signature.internal.as_ref();
+        owner.is_some_and(|owner| *owner != self.package)
     }
 
     /// Whether a subclass can override this name: a method, a getter or a setter.
@@ -405,6 +423,16 @@ impl ClassInfo {
         let field = name.strip_suffix('=').unwrap_or(name);
         let field = self.field(field);
         field.is_some_and(|field| self.fields[field].access != Access::Private)
+    }
+
+    /// The signature of a method of the object or, without one, of the type itself.
+    pub fn signature_of(&self, name: &str, of_object: bool) -> Option<Rc<Signature>> {
+        let method = if of_object {
+            self.method(name)
+        } else {
+            self.class_method(name)
+        };
+        method.map(|method| Rc::clone(&method.signature))
     }
 
     /// `def self.` of this class or an ancestor, even if it is `private` in the ancestor.
@@ -556,6 +584,17 @@ impl ClassInfo {
     }
 
     /// What is needed at run time.
+    /// Whether the method that is called by this number is `private`.
+    pub fn is_private(&self, method: FuncId) -> bool {
+        let mut methods = self.methods.iter();
+        methods.any(|one| one.signature.id == method && one.private)
+    }
+
+    /// Whether it is the class of a test group.
+    pub fn is_hidden(&self) -> bool {
+        self.hidden != Hidden::No
+    }
+
     pub fn describe(&self, types: &Types) -> crate::Class {
         let fields = self.fields.iter().map(|field| Field {
             name: field.name.clone(),
@@ -576,6 +615,7 @@ impl ClassInfo {
         let methods = self.methods.iter().map(|method| crate::Method {
             name: method.name.clone(),
             private: method.private,
+            internal: method.signature.internal.clone(),
             owner: method.owner,
             func: method.signature.id,
             params: method.signature.describe_params(types),
@@ -587,6 +627,7 @@ impl ClassInfo {
         let class_methods = self.class_methods.iter().map(|method| ClassMethod {
             name: method.name.clone(),
             private: method.private,
+            internal: method.signature.internal.clone(),
             owner: method.owner,
         });
         crate::Class {
@@ -609,6 +650,7 @@ impl ClassInfo {
             methods: methods.collect(),
             class_methods: class_methods.collect(),
             invariants: self.invariants.clone(),
+            marks: self.marks.clone(),
         }
     }
 }
@@ -636,8 +678,10 @@ impl Generic for Rc<ClassInfo> {
             is_config: self.is_config,
             code: self.code,
             is_dynamic: self.is_dynamic,
+            package: self.package.clone(),
             name: self.name.clone(),
             scope: self.scope,
+            marks: self.marks.clone(),
             parent: self.parent,
             params: self.params.clone(),
             kin: self
@@ -829,7 +873,7 @@ impl Context {
         for field in &class.fields {
             // `x.to_s` is always a string, even if only the parent of `x` is known.
             if field.name == "to_s" && !is_named(&field.ty, "String") {
-                let message = "`to_s` returns a string, write `to_s : String`";
+                let message = "`to_s` returns a string, write `: String`";
                 self.error(field.ty.span, message);
             }
             let is_message = class.kind == ClassKind::Error && field.name == MESSAGE;
@@ -850,6 +894,7 @@ impl Context {
         let own = self.own_parts(class, class.kind, id, next_id);
         let params = self.declare_params(Ty::of_class(class.kind, id), &class.params);
         let is_dynamic = self.is_dynamic(class.name_span);
+        let package = self.package_at(class.name_span);
         self.classes.own_mut().push(Rc::new(ClassInfo {
             id,
             kind: class.kind,
@@ -859,8 +904,10 @@ impl Context {
             is_config: false,
             code: own.code,
             is_dynamic,
+            package,
             name,
             scope,
+            marks: Vec::new(),
             parent: None,
             params,
             kin: None,
@@ -987,7 +1034,7 @@ impl Context {
             methods.push(MethodInfo {
                 name: name.as_str().into(),
                 private: method.private.is_some(),
-                signature: Rc::new(self.signature(&method.def, next_id)),
+                signature: Rc::new(self.signature(&method.def, method.span, next_id)),
                 is_abstract: method.is_abstract,
                 owner: id,
                 from: id,
@@ -1173,8 +1220,8 @@ impl Context {
             && !method.on_class
         {
             let message = format!(
-                "`{}` cannot have `raises`: `try` has no place where it is called. Catch the \
-                 error inside",
+                "`{}` cannot have `raises`: nobody expects an error where it is called. \
+                 Catch the error inside",
                 def.name
             );
             self.type_error(raised.span, message);
@@ -1301,8 +1348,8 @@ impl Context {
     fn check_operator(&mut self, method: &Method) {
         let def = &method.def;
         let name = def.name.as_str();
-        if method.private.is_some() {
-            let message = format!("operator `{name}` cannot be `private`");
+        if let Some(word) = self.hiding_word(method) {
+            let message = format!("operator `{name}` cannot be `{word}`");
             self.error(method.span, message);
         }
         for param in &def.params {
@@ -1353,11 +1400,9 @@ impl Context {
 
     fn check_to_s(&mut self, method: &Method) {
         let def = &method.def;
-        if method.private.is_some() {
-            self.error(
-                method.span,
-                "`to_s` is needed for output, it cannot be `private`",
-            );
+        if let Some(word) = self.hiding_word(method) {
+            let message = format!("`to_s` is needed for output, it cannot be `{word}`");
+            self.error(method.span, message);
         }
         if !def.params.is_empty() {
             self.error(method.span, "`to_s` has no parameters");
@@ -1374,8 +1419,8 @@ impl Context {
 
     fn check_hash(&mut self, method: &Method) {
         let def = &method.def;
-        if method.private.is_some() {
-            let message = "keys are looked up by `hash`, it cannot be `private`";
+        if let Some(word) = self.hiding_word(method) {
+            let message = format!("keys are looked up by `hash`, it cannot be `{word}`");
             self.error(method.span, message);
         }
         if !def.params.is_empty() {
@@ -1594,6 +1639,14 @@ impl Builder<'_> {
             && class.is_open(name)
     }
 
+    /// The error if this code does not see the method: it is `internal` in another package.
+    fn closed_method(&self, method: &MethodInfo) -> Option<String> {
+        let owner = method.signature.internal.as_ref();
+        let owner = owner.filter(|owner| **owner != self.package())?;
+        let class = self.cx.classes[method.owner].title();
+        Some(crate::internal_method(&method.name, &class, owner))
+    }
+
     /// The error about a `private` method of an ancestor.
     pub fn hidden_method(&self, name: &str) -> Option<String> {
         let info = &self.cx.classes[self.class?];
@@ -1604,6 +1657,9 @@ impl Builder<'_> {
         };
         let method = method.filter(|m| info.knows(name) && !info.sees_method(m))?;
         let owner = self.cx.classes[method.owner].title();
+        if info.is_closed(method) {
+            return self.closed_method(method);
+        }
         Some(format!(
             "`{name}` is a `private` method of {owner}, it is not visible to a subclass"
         ))
@@ -1874,7 +1930,7 @@ impl Builder<'_> {
             written: Written::default(),
             block: None,
         };
-        let old = self.emit_compound(read, place);
+        let old = self.emit(read, place);
         if op == Op::CoalesceAssign {
             return self.or_else(old, place, None, |b| {
                 let new = b.value_as(value, hint);
@@ -1917,10 +1973,7 @@ impl Builder<'_> {
             let value = self.lent_value(value, hint, lent);
             return self.write_self(name, setter.as_deref(), field.as_ref(), value, place);
         }
-        let why = self.f.compound.clone();
-        let around = std::mem::replace(&mut self.f.no_try, why);
         let old = self.self_call(name, &[], None, place);
-        self.f.no_try = around;
         if op == Op::CoalesceAssign {
             return self.or_else(old, place, None, |b| {
                 let value = b.value_as(value, hint);
@@ -2275,7 +2328,9 @@ impl Builder<'_> {
             return self.call_own_new(id, &class, written, args, block, span);
         }
         if name != class.maker() {
-            let message = match class.class_method(name) {
+            let method = class.class_method(name);
+            let message = match method {
+                Some(method) if let Some(message) = self.closed_method(method) => message,
                 Some(method) if !method.private || self.text_class() == Some(method.owner) => {
                     let name = format!("{}.{written}", class.name);
                     let signature = &self.seen(&method.name, &method.signature);

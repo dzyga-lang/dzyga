@@ -32,7 +32,7 @@ fn interpolation_in_a_part_of_a_condition() {
 #[test]
 fn contract_after_an_error() {
     let add = "def add(n : Int) : Int\n  requires n > 0\n  n\nend\n";
-    let logged = "decorator logged\n  around do |call|\n    try call.run\n  end\nend\n";
+    let logged = "decorator logged\n  around do |call|\n    call.run\n  end\nend\n";
     let twice = format!("{logged}@logged\ndef f\nend\n@logged\ndef f\nend\n");
     let version = "struct V\n  include Comparable\n  n : Int\n  def <=>(other : V) : Int\n    1\n  end\nend\n";
     for (source, wrong) in [

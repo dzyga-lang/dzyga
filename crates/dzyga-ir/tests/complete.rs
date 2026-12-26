@@ -39,7 +39,7 @@ const VALUES: [&str; 18] = [
 #[test]
 fn all_methods_and_only_them() {
     let code = "enum E\n  one\nend\nstruct S\n  x : Int\nend\n\
-                class C\n  include Enumerable(Int)\n  def each(&block : Int -> nil)\n    try block.call(1)\n  end\n  private def own : Int\n    1\n  end\nend\n\
+                class C\n  include Enumerable(Int)\n  def each(&block : Int -> nil)\n    block.call(1)\n  end\n  private def own : Int\n    1\n  end\nend\n\
                 error L\n  y : Int = 1\nend\n\
                 single actor Metrics\n  def add : Int\n    1\n  end\nend\nextend Int\n  def twice : Int\n    self * 2\n  end\nend\n";
     let mut console = Console::open(&[], &Sources::default()).console.unwrap();
@@ -92,4 +92,12 @@ fn no_spin_has_a_name_of_the_language() {
         let message = format!("already has `{name}`");
         assert!(errors[0].message.contains(&message), "{name}: {errors:?}");
     }
+}
+
+#[test]
+fn try_is_not_offered() {
+    let console = Console::open(&[], &Sources::default()).console.unwrap();
+    let names = console.names(None);
+    assert!(names.contains(&"rescue".to_string()), "{names:?}");
+    assert!(!names.contains(&"try".to_string()), "{names:?}");
 }

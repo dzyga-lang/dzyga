@@ -627,24 +627,12 @@ fn types_of_array_operations() {
 #[test]
 fn arrays_in_a_signature() {
     let source = "def f(items : Array(Int)) : Array(Float)\n  [1]\nend\nf([1])";
-    let expected = [
-        (
-            "Array(Int)",
-            "not supported yet: parameter of type `Array(Int)` without `borrow`, write `borrow \
-             Array(Int)`"
-                .to_string(),
-        ),
-        (
-            "Array(Float)",
-            "not supported yet: type `Array(Float)`".to_string(),
-        ),
-    ];
-    assert_eq!(unsupported(source), expected);
-    let source = "def f(items : borrow Array(String))\nend\nf([])";
     assert_eq!(unsupported(source), []);
-    let source = "def f(items : borrow Array(Array(Int)))\nend\nf([])";
-    let message = "not supported yet: type `Array(Array(Int))`";
-    let expected = [("Array(Array(Int))", message.to_string())];
+    let source = "def f(items : borrow Array(Array(String)))\nend\nf([])";
+    assert_eq!(unsupported(source), []);
+    let source = "def f(items : borrow Array(Hash(Int, Int)))\nend\nf([])";
+    let message = "not supported yet: type `Array(Hash(Int, Int))`";
+    let expected = [("Array(Hash(Int, Int))", message.to_string())];
     assert_eq!(unsupported(source), expected);
 }
 
@@ -973,11 +961,11 @@ fn value_that_can_be_nil() {
 #[test]
 fn input_can_be_nil() {
     shop_error(
-        "line = try gets\nputs line.size",
+        "line = gets\nputs line.size",
         "line",
         &["`String?`", "`if line`"],
     );
-    shop_ok("line = try gets\nwhile line\n  puts line.size\n  line = try gets\nend");
+    shop_ok("line = gets\nwhile line\n  puts line.size\n  line = gets\nend");
     shop_error("puts \"5\".to_i + 1", "\"5\".to_i", &["`Int?`"]);
     shop_ok("puts gets!.size + \"5\".to_i!");
 }
@@ -1157,7 +1145,7 @@ class Calc
     x / 2
   end
   def each_one(&block : Int -> nil)
-    try block.call(1)
+    block.call(1)
   end
 end
 struct Spot

@@ -2,6 +2,7 @@
 //! `Kernel.`, but own functions are not looked at. Nothing in a program can be called `Kernel`.
 
 use dzyga_syntax::ast::{Arg, BlockArg, Def, Expr, ExprKind, StrPiece};
+use dzyga_syntax::names::is_root;
 use dzyga_syntax::{Keyword, Op, Span};
 
 use super::scopes::path_names;
@@ -15,14 +16,18 @@ pub const NOT_A_VALUE: &str = "`Kernel` is not a value, it only has the full nam
                                functions: `Kernel.puts \"text\"`";
 
 /// The functions that have a full name. The other built-in names are words of the language.
-pub const FUNCTIONS: &[&str] = &["puts", "gets", "exit", "loop", "dbg"];
+pub const FUNCTIONS: &[&str] = &["puts", "gets", "exit", "loop", "dbg", "marks"];
 
 /// A macro runs before the program, so it has nobody to talk to.
 const NOT_IN_MACRO: &[&str] = &["puts", "gets", "exit"];
 
 /// Whether this is `Kernel`.
 pub fn is_kernel(expr: &Expr) -> bool {
-    matches!(path_names(expr).as_deref(), Some([KERNEL] | ["", KERNEL]))
+    match path_names(expr).as_deref() {
+        Some([name]) => *name == KERNEL,
+        Some([root, name]) => is_root(root) && *name == KERNEL,
+        _ => false,
+    }
 }
 
 fn is_word(name: &str) -> bool {
@@ -36,7 +41,7 @@ fn first_call(def: &Def) -> Option<Span> {
     let mut first = def.body.first()?;
     loop {
         first = match &first.kind {
-            ExprKind::Try { value, .. } | ExprKind::Return(Some(value)) => value,
+            ExprKind::Return(Some(value)) => value,
             ExprKind::Assign {
                 op: Op::Assign,
                 value,
@@ -120,8 +125,8 @@ impl Builder<'_> {
                 format!("`Kernel` has no function `{name}`, maybe you meant `Kernel.{known}`")
             } else {
                 format!(
-                    "`Kernel` has no function `{name}`, there are `puts`, `gets`, `exit`, `loop` \
-                     and `dbg`"
+                    "`Kernel` has no function `{name}`, there are `puts`, `gets`, `exit`, `loop`, \
+                     `dbg` and `marks`"
                 )
             })
         } else if self.cx.in_macro && NOT_IN_MACRO.contains(&name) {
@@ -136,11 +141,7 @@ impl Builder<'_> {
             self.check_rest(name, args, block);
             return self.emit(InstrKind::Nil, span);
         }
-        // The arguments of the others may have a call without `Kernel.`.
-        let around = std::mem::replace(&mut self.f.by_full_name, name == "gets");
-        let value = self.builtin_call(written, args, block, span);
-        self.f.by_full_name = around;
-        value
+        self.builtin_call(written, args, block, span)
     }
 
     /// An own `puts` that calls `puts` before anything else never ends.

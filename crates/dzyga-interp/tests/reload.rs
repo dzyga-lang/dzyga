@@ -256,7 +256,7 @@ fn check_answer(old: Files, new: Files, answer: &str) {
 #[track_caller]
 fn check_edit(lib: &str, from: &str, to: &str, answer: &str) {
     assert!(lib.contains(from), "{from}");
-    let main = ("main.dzg", "x = try gets\n");
+    let main = ("main.dzg", "x = gets\n");
     let new = lib.replacen(from, to, 1);
     check_answer(
         &[main, ("lib.dzg", lib)],
@@ -266,8 +266,8 @@ fn check_edit(lib: &str, from: &str, to: &str, answer: &str) {
 }
 
 const READ: &str = "items : Array(String) = []
-try loop do
-  line = try gets
+loop do
+  line = gets
   break if !line
   items << line
   puts text(items)
@@ -301,7 +301,7 @@ end
         )
     };
     check(
-        "c = Counter.new\nwhile try gets\n  puts c.add\nend\n",
+        "c = Counter.new\nwhile gets\n  puts c.add\nend\n",
         &[&lib("old"), &lib("new")],
         "old 1\nnew 2\n",
     );
@@ -351,7 +351,7 @@ end
     let new = new.replace("b : Int = 1", "b : Int = 9");
     let main = "use_lib = Point.new(x: 0)
 shop = Shop.new
-while try gets
+while gets
   shop.width = 1
   puts \"#{use_lib.shown} #{Shop.title} #{shop.size} #{shop} #{Tools.name} #{1.twice}\"
 end
@@ -368,7 +368,7 @@ end
 
 #[test]
 fn place_of_an_error() {
-    let main = ("main.dzg", "while try gets\n  puts half(0)\nend\n");
+    let main = ("main.dzg", "while gets\n  puts half(0)\nend\n");
     let old = [main, ("lib.dzg", "def half(n : Int) : Int\n  n\nend\n")];
     let new = [
         main,
@@ -402,7 +402,7 @@ fn place_of_an_error() {
 
 #[test]
 fn new_class_in_a_new_file() {
-    let main = ("main.dzg", "while try gets\n  puts text\nend\n");
+    let main = ("main.dzg", "while gets\n  puts text\nend\n");
     let old = [main, ("lib.dzg", "def text : String\n  \"old\"\nend\n")];
     let new = [
         main,
@@ -466,7 +466,7 @@ end
         "class Dog < Animal\n  def name : String\n    \"dog\"\n  end\n",
     );
     check(
-        "d = Dog.new\nwhile try gets\n  puts d.name\nend\n",
+        "d = Dog.new\nwhile gets\n  puts d.name\nend\n",
         &[old, &new],
         "animal\ndog\n",
     );
@@ -510,7 +510,7 @@ end
         )
     };
     check(
-        "f = make(1)\nwhile try gets\n  puts f.call\n  puts make(2).call\nend\n",
+        "f = make(1)\nwhile gets\n  puts f.call\n  puts make(2).call\nend\n",
         &[&lib("old"), &lib("new")],
         "old 1 old\nold 2 old\nold 1 new\nnew 2 new\n",
     );
@@ -531,7 +531,7 @@ fn endless_loop() {
 
 #[test]
 fn right_after_the_input() {
-    let main = ("main.dzg", "name = try gets ?? \"\"\nputs greeting(name)\n");
+    let main = ("main.dzg", "name = gets ?? \"\"\nputs greeting(name)\n");
     let old = [
         main,
         (
@@ -572,7 +572,7 @@ end
 fn lazy_is_computed_again() {
     let new = CART.replace("10", "20");
     check(
-        "c = Cart.new\nwhile try gets\n  puts c.total\n  puts c.total\nend\n",
+        "c = Cart.new\nwhile gets\n  puts c.total\n  puts c.total\nend\n",
         &[CART, &new],
         "price\n20\n20\nprice\n40\n40\n",
     );
@@ -590,7 +590,7 @@ class Cart < Base
 end
 ";
     check(
-        "c = Cart.new\nwhile try gets\n  puts c.total\nend\n",
+        "c = Cart.new\nwhile gets\n  puts c.total\nend\n",
         &[old, &old.replace("    1\n", "    5\n")],
         "2\n10\n",
     );
@@ -600,7 +600,7 @@ end
 fn written_lazy_stays() {
     let new = CART.replace("10", "20");
     check(
-        "c = Cart.new\nc.put(5)\nwhile try gets\n  puts c.total\nend\n",
+        "c = Cart.new\nc.put(5)\nwhile gets\n  puts c.total\nend\n",
         &[CART, &new],
         "5\n5\n",
     );
@@ -620,7 +620,7 @@ fn memoized_is_computed_again() {
 end
 ";
     check(
-        "c = Cart.new\nwhile try gets\n  puts c.total(5)\n  puts c.total(5)\nend\n",
+        "c = Cart.new\nwhile gets\n  puts c.total(5)\n  puts c.total(5)\nend\n",
         &[old, &old.replace("    2\n", "    3\n")],
         "run\n10\n10\nrun\n15\n15\n",
     );
@@ -629,7 +629,7 @@ end
 #[test]
 fn other_class_is_not_touched() {
     check(
-        "c = Cart.new\no = Other.new\nwhile try gets\n  puts c.total\n  puts o.name\nend\n",
+        "c = Cart.new\no = Other.new\nwhile gets\n  puts c.total\n  puts o.name\nend\n",
         &[CART, &CART.replace("old", "new")],
         "price\n20\nold\n20\nnew\n",
     );
@@ -673,7 +673,7 @@ end
 fn actor_keeps_its_fields() {
     let new = ACTORS.replacen("+= 1", "+= 10", 1);
     check(
-        "a = Account.spawn\na.add\nwhile try gets\n  puts a.add\nend\n",
+        "a = Account.spawn\na.add\nwhile gets\n  puts a.add\nend\n",
         &[ACTORS, &new],
         "start nobody\n2\n12\n",
     );
@@ -714,7 +714,7 @@ fn single_actor() {
     let place = ACTORS.find("single").unwrap();
     let new = ACTORS[..place].to_string() + &ACTORS[place..].replace("+= 1", "+= 10");
     check(
-        "while try gets\n  puts Metrics.add\nend\n",
+        "while gets\n  puts Metrics.add\nend\n",
         &[ACTORS, &new],
         "1\n11\n",
     );
@@ -728,7 +728,7 @@ fn new_field_of_an_actor() {
         "a = Account.spawn(owner: \"Anya\")
 o = Other.spawn
 a.add
-while try gets
+while gets
   o.add
   puts \"#{a.about} #{o.add}\"
   a.add
@@ -744,7 +744,7 @@ fn new_value_of_a_single_actor() {
     let place = ACTORS.find("single").unwrap();
     let new = ACTORS[..place].to_string() + &ACTORS[place..].replace("Int = 0", "Int = 100");
     check(
-        "while try gets\n  puts Metrics.add\nend\n",
+        "while gets\n  puts Metrics.add\nend\n",
         &[ACTORS, &new],
         "1\n101\n",
     );
@@ -800,7 +800,7 @@ end
 ";
     let new = lib.replace("size : Int = 1", "size : Int = 2");
     check(
-        "b = Boss.spawn\nchild = b.give\nwhile try gets\n  puts ask(child)\n  puts ask(b.give)\nend\n",
+        "b = Boss.spawn\nchild = b.give\nwhile gets\n  puts ask(child)\n  puts ask(b.give)\nend\n",
         &[lib, &new],
         "child\nchild\nChild has stopped\nchild\n",
     );
@@ -811,7 +811,7 @@ fn field_without_a_value() {
     let old = "actor Account\n  count : Int = 0\nend\ndef make : Account\n  Account.spawn\nend\n";
     let new = old.replace("  count", "  owner : String\n  count");
     let new = new.replace("Account.spawn", "Account.spawn(owner: \"Anya\")");
-    let main = ("main.dzg", "a = make\ntry gets\n");
+    let main = ("main.dzg", "a = make\ngets\n");
     check_answer(
         &[main, ("lib.dzg", old)],
         &[main, ("lib.dzg", &new)],
@@ -832,14 +832,14 @@ fn commands_and_constants() {
     }
     let lib = ("lib.dzg", old);
     check_answer(
-        &[("main.dzg", "puts 1\ntry gets\n"), lib],
-        &[("main.dzg", "puts 2\ntry gets\n"), lib],
+        &[("main.dzg", "puts 1\ngets\n"), lib],
+        &[("main.dzg", "puts 2\ngets\n"), lib],
         "again",
     );
     // Only the lines have moved.
     check_answer(
-        &[("main.dzg", "puts 1\ntry gets\n"), lib],
-        &[("main.dzg", "# Text.\nputs 1\n\ntry gets\n"), lib],
+        &[("main.dzg", "puts 1\ngets\n"), lib],
+        &[("main.dzg", "# Text.\nputs 1\n\ngets\n"), lib],
         "done",
     );
 }
@@ -963,11 +963,11 @@ fn new_error_of_an_old_group() {
         )
     };
     let main = "items : Array(String) = []
-try loop do
-  line = try gets
+loop do
+  line = gets
   break if !line
   items << line
-  puts try text(items)
+  puts text(items)
 rescue e : Failed
   puts \"#{e} #{e.id}\"
 end
@@ -1037,7 +1037,7 @@ end
     let changed = both.replace("1 == 1", "2 == 2").replace("x = 1", "x = 2");
     let versions = [code, &both, &changed, code, &code.replace("old", "new")];
     check(
-        "u = User.new\nn = 0\nwhile try gets\n  n += 1\n  puts \"#{n} #{u.name} #{text}\"\nend\n",
+        "u = User.new\nn = 0\nwhile gets\n  n += 1\n  puts \"#{n} #{u.name} #{text}\"\nend\n",
         &versions,
         "1 old old\n2 old old\n3 old old\n4 old old\n5 new new\n",
     );
@@ -1048,7 +1048,7 @@ end
 fn wrong_line_after_an_edit() {
     let main = (
         "main.dzg",
-        "loop do\n  line = try gets\n  break if !line\n  puts text(line)\nrescue InputError\n  \
+        "loop do\n  line = gets\n  break if !line\n  puts text(line)\nrescue InputError\n  \
          puts \"bad\"\nend\n",
     );
     let old = "def text(line : String) : String\n  \"old #{line}\"\nend\n";
@@ -1073,7 +1073,7 @@ fn many_versions() {
 
 #[test]
 fn two_edits_before_one_line() {
-    let main = ("main.dzg", "n = 1\ntry gets\nn += 1\nputs text(n)\n");
+    let main = ("main.dzg", "n = 1\ngets\nn += 1\nputs text(n)\n");
     let lib = |word: &str| format!("def text(n : Int) : String\n  \"{word} #{{n}}\"\nend\n");
     let texts = [lib("one"), lib("two"), lib("three")];
     let files = texts
@@ -1088,7 +1088,7 @@ fn two_edits_before_one_line() {
 #[test]
 fn same_program_gives_no_changes() {
     for lib in [ACTORS, CART, TYPES, CALLS] {
-        let files = [("main.dzg", "try gets\n"), ("lib.dzg", lib)];
+        let files = [("main.dzg", "gets\n"), ("lib.dzg", lib)];
         let reload = compile(&files).reload(&compile(&files));
         let reload = reload.expect("nothing has changed");
         assert!(reload.moved.is_empty() && reload.actors.is_empty());
@@ -1166,7 +1166,7 @@ end
     check(
         "b = Boss.spawn
 child = b.give
-while try gets
+while gets
   puts ask(child)
   puts ask(b.give)
 end
@@ -1238,7 +1238,7 @@ end
 ";
     let main = "a = Slow.spawn
 puts (a.within(1.seconds).work rescue \"late\")
-try gets
+gets
 puts a.within(100.seconds).work
 ";
     let new = lib.replace("old", "new");
@@ -1275,7 +1275,7 @@ end
 
 #[test]
 fn supervisor() {
-    let main = "try gets\nwhile try gets\n  puts \"#{Metrics.add} #{Mailer.add}\"\nend\n";
+    let main = "gets\nwhile gets\n  puts \"#{Metrics.add} #{Mailer.add}\"\nend\n";
     let faster = TEAM.replace("+= 1", "+= 10");
     let place = faster.rfind("Int = 0").unwrap();
     let other = faster[..place].to_string() + "Int = 100" + &faster[place + 7..];
@@ -1310,7 +1310,7 @@ fn on_stop_of_a_running_actor() {
         )
     };
     let on_stop = |word: &str| format!("  def on_stop\n    puts \"{word} #{{n}}\"\n  end\n");
-    let main = "c = Counter.spawn\nwhile try gets\n  puts c.add\nend\n";
+    let main = "c = Counter.spawn\nwhile gets\n  puts c.add\nend\n";
     let (none, old, new) = (lib(""), lib(&on_stop("old")), lib(&on_stop("new")));
     check(main, &[&none, &new], "1\n2\nnew 2\n");
     check(main, &[&old, &new], "1\n2\nnew 2\n");
@@ -1331,7 +1331,7 @@ fn actors_with_a_key() {
              on_start\n    puts \"start\"\n  end\nend\n"
         )
     };
-    let main = "while try gets\n  puts Wallet.at(5).add\nend\n";
+    let main = "while gets\n  puts Wallet.at(5).add\nend\n";
     // The same actor goes on with the new method.
     let (old, new) = (lib("self.n += 1", ""), lib("self.n += 10", ""));
     check(main, &[&old, &new], "start\n1\n11\n");
@@ -1425,7 +1425,7 @@ fn code_of_after() {
 }
 
 const PUBLISH: &str = "t = Ticker.spawn
-while try gets
+while gets
   Events.publish(Changed.new)
   Events.publish(Closed.new)
 end
@@ -1473,7 +1473,7 @@ end
     let main = "note = Note.new
 note.size
 other = Desk.spawn.back(note)
-while try gets
+while gets
   puts [note.size, other.size]
 end
 ";
@@ -1485,14 +1485,24 @@ end
 #[test]
 fn type_as_an_argument() {
     let main = "def all(type : Type(T)) raises InputError, JsonError forall T
-  while try gets
-    puts try load(\"[1]\", Array(T))
+  while gets
+    puts load(\"[1]\", Array(T))
   end
 end
-try all(Float)
+all(Float)
 ";
-    let load = "def load(text : String, type : Type(T)) : T raises JsonError forall T\n  try JSON.parse(text, type)\nend\n";
+    let load = "def load(text : String, type : Type(T)) : T raises JsonError forall T\n  JSON.parse(text, type)\nend\n";
     let more = "class New(T)\n  a : Hash(String, T)\nend\ndef more : New(Set(Int))\n  New(Set(Int)).new(a: {})\nend\n";
-    let twice = "def load(text : String, type : Type(T)) : T raises JsonError forall T\n  more\n  try JSON.parse(\"[2]\", type)\nend\n";
+    let twice = "def load(text : String, type : Type(T)) : T raises JsonError forall T\n  more\n  JSON.parse(\"[2]\", type)\nend\n";
     check(main, &[load, &format!("{more}{twice}")], "[1.0]\n[2.0]\n");
+}
+
+/// A list from `marks` cannot learn that an heir has its own method now.
+#[test]
+fn override_of_a_marked_method() {
+    let lib = "decorator m\n  mark do |method|\n    method.name\n  end\nend\nclass Page\n  @m\n  def a \
+               : Int\n    1\n  end\n  def b : Int\n    1\n  end\nend\nclass Site < Page\n  \
+               # methods\nend\n";
+    check_edit(lib, "# methods", "def b : Int\n    2\n  end", "done");
+    check_edit(lib, "# methods", "def a : Int\n    2\n  end", "again");
 }

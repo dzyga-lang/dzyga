@@ -107,7 +107,7 @@ fn opens_body(tokens: &[Token], at: usize) -> bool {
             let next = tokens.get(at + 1).map(|token| &token.kind);
             starts && matches!(next, Some(TokenKind::Name(_) | TokenKind::Const(_)))
         }
-        TokenKind::Name(word) if word == "config" => {
+        TokenKind::Name(word) if word == "config" || word == "patch" => {
             let next = tokens.get(at + 1).map(|token| &token.kind);
             is_first && matches!(next, Some(TokenKind::Const(_)))
         }

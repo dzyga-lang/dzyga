@@ -249,7 +249,7 @@ fn many_calls() {
 #[test]
 fn wrong_value_from_a_dynamic_file() {
     let files = [
-        ("a.dzg", "puts try call_it\n"),
+        ("a.dzg", "puts call_it\n"),
         ("b.dzg", "# dynamic\ndef call_it\n  Calc.texts([1])\nend\n"),
     ];
     let folder = app("dynamic", &files);
@@ -268,13 +268,13 @@ fn check_refused_at_run(folder: &Path, place: &str) {
 #[test]
 fn error() {
     let code = "begin
-  puts try Calc.check(\"12\")
-  puts try Calc.check(\"x\")
+  puts Calc.check(\"12\")
+  puts Calc.check(\"x\")
 rescue error : RustError
   puts error.message
 end
 begin
-  try Calc.nothing
+  Calc.nothing
 rescue error : RustError
   puts 1
 end
@@ -284,9 +284,9 @@ end
 
 #[test]
 fn nobody_caught_the_error() {
-    let code = "puts 1\nputs try Calc.check(\"x\")\n";
+    let code = "puts 1\nputs Calc.check(\"x\")\n";
     let words = ["RustError", "bad pattern"];
-    check_stops("nobody_caught", code, "1\n", "a.dzg:2:10: ", &words);
+    check_stops("nobody_caught", code, "1\n", "a.dzg:2:6: ", &words);
 }
 
 #[test]
@@ -750,4 +750,30 @@ puts Lazy.new.value
     let code = "macro m\n  Calc.add(1)\n  quote\n    puts 1\n  end\nend\nm\n";
     let folder = app("macro", &[("a.dzg", code)]);
     check_refused(&folder, &["run", "a.dzg"], "a.dzg:2:3: ", &["macro"]);
+}
+
+#[test]
+fn patch() {
+    let patch =
+        "patch Calc\n  def add(a : Int, b : Int = 1) : Int\n    original * 10\n  end\nend\n";
+    let folder = app(
+        "patch",
+        &[("patches/a.dzg", patch), ("a.dzg", "puts Calc.add(2)\n")],
+    );
+    let done = |args: &[&str]| {
+        let out = command(&folder, args).output().unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (text(out.stdout), text(out.stderr), out.status.code())
+    };
+    assert_eq!(done(&["install"]).2, Some(0));
+    let (out, errors, code) = done(&["run", "a.dzg"]);
+    assert_eq!((&*out, code), ("30\n", Some(0)), "{errors}");
+    // A draft calls the function in Rust, its code cannot be copied.
+    fs::remove_file(folder.join("patches/a.dzg")).unwrap();
+    assert_eq!(done(&["patch", "calc", "Calc.add"]).0, "patches/calc.dzg\n");
+    let draft = "patch Calc\n  # Adds two numbers.\n  def add(a : Int, b : Int = 1) : Int\n    original\n  end\nend\n";
+    let text = fs::read_to_string(folder.join("patches/calc.dzg")).unwrap();
+    assert_eq!(text, draft);
+    let (out, errors, code) = done(&["run", "a.dzg"]);
+    assert_eq!((&*out, code), ("3\n", Some(0)), "{errors}");
 }

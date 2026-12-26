@@ -9,11 +9,11 @@ numbers.sort.each do |n|
 end
 
 # A function of our own with a block. Int -> Int is the type of the block.
-# try is always needed: the block may raise an error.
+# An error of the block goes through repeat to whoever called it.
 def repeat(times : Int, start : Int, &block : Int -> Int) : Int
   value = start
   for _ in 1..times
-    value = try block.call(value)
+    value = block.call(value)
   end
   value
 end

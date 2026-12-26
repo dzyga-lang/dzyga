@@ -101,7 +101,7 @@ A block takes the types of its parameters from the function or the method it is 
 def repeat(times : Int, start : Int, &block : Int -> Int) : Int
   x = start
   for _ in 1..times
-    x = try block.call(x)
+    x = block.call(x)
   end
   x
 end
@@ -137,7 +137,7 @@ def text(payment : Payment) : String
 ^^^
 ```
 
-A function names in `raises` the errors that can leave it. A call that can raise needs `try` before it, which lets the error go further, or `rescue` after it, which catches the error. A `try` with nothing to do is an error too, and so is a `rescue` of an error that the code cannot raise.
+A function names in `raises` the errors that can leave it. An error of a call goes further by itself, so inside a function it is either caught with `rescue` or named in `raises`. Directly in a file neither is needed. A `rescue` of an error that the code cannot raise is an error too.
 
 ```ruby
 error NotFound
@@ -149,13 +149,15 @@ def find(id : Int) : String raises NotFound
   "user#{id}"
 end
 
-puts find(1)
+def title(id : Int) : String
+  "Name: #{find(id)}"
+end
 ```
 
 ```
-a.dzg:10:6: `find` can raise `NotFound`: write `try` before the call or `rescue` after it
-puts find(1)
-     ^^^^^^^
+a.dzg:11:12: `find` can raise `NotFound`, but `title` does not say so. Catch the error with `rescue` or add it to the first line: `raises NotFound`
+  "Name: #{find(id)}"
+           ^^^^^^^^
 ```
 
 Errors in the code itself have names too: `ZeroDivisionError`, `IndexError`, `TypeError`, `PanicError` for `panic "text"`. Their parent is `CodeError`. Nobody has to write them in `raises`, and `rescue` catches them, see `examples/code_errors.dzg`:
@@ -258,10 +260,10 @@ def add(a, b) : Dynamic
 end
 ```
 
-Everything that comes from there has the type `Dynamic`, and a call needs `try`: nobody knows which errors it can raise. `Dynamic` can be printed, compared with `nil` and passed further. For anything else say its type with `.as`:
+Everything that comes from there has the type `Dynamic`, and a call can raise any error, so a function that makes it needs `rescue` or `raises Error`. `Dynamic` can be printed, compared with `nil` and passed further. For anything else say its type with `.as`:
 
 ```ruby
-sum = (try add(1, 2)).as(Int)
+sum = add(1, 2).as(Int)
 puts sum + 1    # 4
 ```
 
@@ -277,7 +279,7 @@ end
 ```
 
 ```ruby
-numbers = (try load).to(Array(Int))
+numbers = load.to(Array(Int))
 puts numbers.sum    # 6
 ```
 
@@ -370,14 +372,30 @@ The project root is the directory with a `Spinfile`, with the language version, 
 
 Commands are executed only from the file you run, the others can contain declarations, constants and tests. Without a `Spinfile` a file works on its own.
 
-A spin is a library: a directory with its own `Spinfile` and all its code in one module. `Spinfile` names the directory, for now only a local one:
+A spin is a library: a directory with its own `Spinfile` and all its code in one module. `Spinfile` names the directory or a git repository:
 
 ```ruby
 spin "http", path: "../http"
 spin "json_api", path: "libs/json_api"
+spin "money", "~> 1.2", git: "https://example.com/money"
 ```
 
 The program sees `Http` and `JsonApi`, and a spin sees only what its own `Spinfile` names. See [programs/shop](programs/shop), a project with two spins.
+
+`dzyga install` downloads spins from git with the installed `git` and writes their exact versions to `Spinfile.lock`, keep this file in git. The other commands do not use the network. A version is a tag like `v1.2.0`, and the project has one version of every spin. `dzyga install --update` takes new versions, `dzyga add money --git https://example.com/money` adds a spin. Downloaded spins are in `~/.cache/dzyga`, the variable `DZYGA_CACHE` changes the place.
+
+To fix a method of a spin without a fork, run `dzyga patch http Http::Client#read_body`: it writes the method to `patches/http_client.dzg`, the program and the spin itself use this version, and `original` calls the former one. If a new version of the spin changes the method, the program does not start until you check the patch.
+
+A spin with `# dynamic` files is marked in `Spinfile.lock`. `allow_dynamic false` in the `Spinfile` of the project forbids such spins, `allow_dynamic false, except: ["mocks"]` allows only the named ones.
+
+Several projects of one repository share versions of spins if the `Spinfile` of its root names them:
+
+```
+dzyga "0.1"
+members "apps/*"
+```
+
+Every directory in `apps` with a `Spinfile` is a program or a spin of its own, there is one `Spinfile.lock` in the root. `dzyga install` works for all of them from any directory, and `dzyga test`, `dzyga check` and `dzyga fmt` in the root go through all of them. `environments`, `allow_dynamic` and `force: true` can only be in the root.
 
 ## Settings
 
@@ -469,6 +487,7 @@ These are the usual values, write only what differs.
 - `crates/dzyga-fmt`: the formatter
 - `crates/dzyga-macro`: runs macros and puts the code they give into the program
 - `crates/dzyga-interp`: the interpreter, runs the IR
+- `crates/dzyga-spins`: versions of spins, downloads and `Spinfile.lock`
 - `crates/dzyga-native`: compiles IR through LLVM and `clang`
 - `crates/dzyga-runtime`: what the interpreter and compiled programs share
 - `bench`: speed of compiled programs next to Rust
