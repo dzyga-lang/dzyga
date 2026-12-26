@@ -54,7 +54,10 @@ use dzyga_syntax::ast::{
     Arg, BlockArg, Body, Borrow, Class, ClassKind, Def, Enum, Expr, ExprKind, Group, GroupItemKind,
     Matcher, Param, SharedTable, Slot, StrPiece, Supervisor, Test, TestSetup, Type, TypeKind,
 };
-use dzyga_syntax::{Error, Op, Sources, Span, Spin, Spinfile, Tree, is_hidden, ruby_hint};
+use dzyga_syntax::names::macro_advice;
+use dzyga_syntax::{
+    Error, ModuleMacro, Op, Sources, Span, Spin, Spinfile, Tree, is_hidden, ruby_hint,
+};
 
 use crate::borrow;
 use crate::builtins::{self, builtins};
@@ -281,6 +284,7 @@ fn with_library(
             cx.file_spins = sources.files().iter().map(|file| file.spin).collect();
             cx.spins.clone_from(&sources.spins);
             cx.spin_uses.clone_from(&sources.uses);
+            cx.macros.clone_from(&sources.macros);
             cx.note_expanded(sources);
         }
         cx.note_shared(&shared);
@@ -815,6 +819,8 @@ struct Context {
     spins: Vec<Spin>,
     /// Numbers of the spins that the project itself names in its `Spinfile`.
     spin_uses: Vec<usize>,
+    /// The macros of modules, for advice: calls of them are already expanded.
+    macros: Vec<ModuleMacro>,
     /// Bodies with the names that code of each spin sees: its own module and the modules of the
     /// spins it needs. They stand where a file of the project has `Scope::FILE`.
     spin_scopes: Vec<ScopeId>,
@@ -1117,6 +1123,18 @@ impl Context {
         errors.sort_by_key(|error| (error.span.start, error.span.end));
         errors.dedup();
         errors
+    }
+
+    /// The advice about a macro of some module with this name.
+    fn macro_advice(&self, name: &str, span: Span) -> String {
+        let spin = self.spin_at(span);
+        let top = &self.scopes[self.top_at(span)];
+        let mut known = self.macros.iter();
+        let found = known.find(|known| {
+            let is_seen = top.own(&known.module[0]).is_some();
+            known.name == name && is_seen && (!known.is_internal || known.spin == spin)
+        });
+        found.map_or(String::new(), |found| macro_advice(&found.module, name))
     }
 
     /// The text after macros is the same file, and so is an example from its comment.
@@ -3721,7 +3739,8 @@ impl<'a> Builder<'a> {
         } else if let Some(hint) = ruby_hint(name) {
             hint
         } else {
-            let hint = self.no_abstract(name).unwrap_or_default();
+            let hint = self.no_abstract(name);
+            let hint = hint.unwrap_or_else(|| self.cx.macro_advice(name, span));
             format!("unknown name `{name}`: there is no variable or function called that{hint}")
         };
         self.cx.error(span, message);
@@ -3823,7 +3842,10 @@ impl<'a> Builder<'a> {
                 None if name == "env" => "`env` is only for fields of `config`. Everywhere else \
                                           read a variable like this: `ENV[\"HOME\"]`"
                     .into(),
-                None => format!("there is no function `{name}`"),
+                None => format!(
+                    "there is no function `{name}`{}",
+                    self.cx.macro_advice(name, span)
+                ),
             };
             self.cx.error(span, message);
         }

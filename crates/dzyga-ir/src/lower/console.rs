@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{ClassKind, Expr, ExprKind};
-use dzyga_syntax::{Error, Sources, Span, Tree};
+use dzyga_syntax::{Error, ModuleMacro, Sources, Span, Tree};
 
 use super::classes::no_text;
 use super::debugger::{Point, Stopped};
@@ -95,6 +95,11 @@ impl Console {
     /// Appends an input. If it has errors, everything stays as it was.
     pub fn add(&mut self, tree: &Tree) -> Added {
         self.add_at(tree, None, None)
+    }
+
+    /// The console has new macros in modules: errors advise them.
+    pub fn know_macros(&mut self, macros: &[ModuleMacro]) {
+        self.cx.macros = macros.to_vec();
     }
 
     /// Shows what the program would be with this input, if the input has no errors. Everything
@@ -325,6 +330,7 @@ impl Context {
             file_spins: self.file_spins.clone(),
             spins: self.spins.clone(),
             spin_uses: self.spin_uses.clone(),
+            macros: self.macros.clone(),
             spin_scopes: self.spin_scopes.clone(),
             closed: self.closed.clone(),
             ..Self::new(types)

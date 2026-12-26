@@ -160,13 +160,19 @@ impl Parser<'_> {
         if let Some(id) = self.visible_macro(name) {
             return Some(Meaning::Macro(id));
         }
-        self.used_macro(name).filter(is_macro)
+        self.used_macro(name, at).filter(is_macro)
     }
 
     /// The macro from `use` if nothing else here is called so.
-    fn used_macro(&self, name: &str) -> Option<Meaning> {
+    fn used_macro(&self, name: &str, at: usize) -> Option<Meaning> {
         let names = self.names()?;
         let found = names.from_use(self.macros.file, name)?;
+        // `context = 5` makes a variable.
+        let next = self.tokens.partition_point(|token| token.span.start <= at);
+        let next = self.tokens.get(next).map(|token| &token.kind);
+        if matches!(next, Some(TokenKind::Op(op)) if is_assign(*op)) {
+            return None;
+        }
         if self.locals.iter().any(|known| known == name) || self.is_field(name) || self.is_let(name)
         {
             return None;
@@ -200,17 +206,11 @@ impl Parser<'_> {
     }
 
     /// The error about a word of tests that is not in its place: a macro can have this name.
-    pub(super) fn with_macros(&self, mut message: String, name: &str) -> String {
-        let Some(names) = self.names() else {
-            return message;
-        };
-        if let Some(module) = names.full_names(self.macros.spin, name).first() {
-            message += &format!(
-                ". There is also macro `{module}.{name}`: write its full name or `use {module}` in \
-                 the file"
-            );
-        }
-        message
+    pub(super) fn with_macros(&self, message: String, name: &str) -> String {
+        let found = self
+            .names()
+            .and_then(|names| names.advice(self.macros.spin, name));
+        message + &found.unwrap_or_default()
     }
 
     // Full names
@@ -417,12 +417,25 @@ impl Parser<'_> {
             }
             return Ok(Some(*id));
         }
-        // The code of the block may be written for the macro, its errors would only confuse.
-        let has_block = self
-            .rest_of_command()
-            .iter()
-            .any(|token| token.kind == TokenKind::Keyword(Keyword::Do));
         let plain = name.strip_suffix('!').unwrap_or(name);
+        if !body.functions.contains_key(plain)
+            && let Macros::Known(known) = self.macros.known
+        {
+            let mut mixins = known.types.iter();
+            let mixin = mixins.find(|(path, macros)| {
+                path.starts_with(&module) && macros.contains_key(name) && !path.is_empty()
+            });
+            if let Some((path, _)) = mixin {
+                let mixin = path.join("::");
+                let message = format!(
+                    "macro `{name}` is from a mixin, it has no full name: a type with \
+                     `include {mixin}` calls it `{name}`"
+                );
+                return fail(span, message);
+            }
+        }
+        // The code of the block may be written for the macro, its errors would only confuse.
+        let has_block = self.has_do_block();
         if body.is_module
             && has_block
             && !body.macros.is_empty()
@@ -441,6 +454,19 @@ impl Parser<'_> {
             return fail(span, message);
         }
         Ok(None)
+    }
+
+    /// Whether the statement from here on has `do`.
+    fn has_do_block(&self) -> bool {
+        let mut is_after_comma = false;
+        for token in &self.tokens[self.pos..] {
+            match token.kind {
+                TokenKind::Keyword(Keyword::Do) => return true,
+                TokenKind::Newline if !is_after_comma => return false,
+                _ => is_after_comma = token.kind == TokenKind::Op(Op::Comma),
+            }
+        }
+        false
     }
 
     /// The error about a module of a spin that is not in the `Spinfile` of this code.

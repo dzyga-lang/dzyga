@@ -376,21 +376,24 @@ impl Names {
         })
     }
 
-    /// The full names of the macros with this name that code of this package can call.
-    pub fn full_names(&self, spin: Option<usize>, name: &str) -> Vec<String> {
-        let mut found: Vec<String> = Vec::new();
-        for (path, body) in &self.bodies {
-            let Some(id) = body.macros.get(name).filter(|_| !path.is_empty()) else {
-                continue;
-            };
+    /// The advice about a macro of some module that code of this package can call.
+    pub fn advice(&self, spin: Option<usize>, name: &str) -> Option<String> {
+        let modules = self.bodies.iter().filter(|(path, _)| !path.is_empty());
+        let found = modules.filter_map(|(path, body)| {
+            let id = *body.macros.get(name)?;
             let is_seen = matches!(self.at_top(spin, &path[0]), Found::Here(_));
-            if is_seen && !self.is_closed(*id, spin) {
-                found.push(path.join("::"));
-            }
-        }
-        found.sort_unstable();
-        found
+            (is_seen && !self.is_closed(id, spin)).then_some(path)
+        });
+        Some(macro_advice(found.min()?, name))
     }
+}
+
+/// The end of an error about a bare name: some module has a macro called so.
+pub fn macro_advice(module: &[String], name: &str) -> String {
+    let module = module.join("::");
+    format!(
+        ". There is also macro `{module}.{name}`: write its full name or `use {module}` in the file"
+    )
 }
 
 fn with(path: &[String], name: &str) -> Vec<String> {

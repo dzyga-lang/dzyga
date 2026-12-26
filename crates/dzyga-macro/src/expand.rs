@@ -441,7 +441,7 @@ impl Expander {
                     .map(|error| explained(&now, error))
                     .collect::<Vec<_>>()
             })?;
-            let declared = self.declarations(step, start, text.len());
+            let declared = self.declarations(step, start, &text);
             if read.calls.is_empty() && declared.is_empty() {
                 return Ok((text, expansion, read.tree));
             }
@@ -515,16 +515,28 @@ impl Expander {
     }
 
     /// Where macros are declared in the file. They are not needed after the first step.
-    fn declarations(&self, step: usize, start: usize, len: usize) -> Vec<Span> {
+    fn declarations(&self, step: usize, start: usize, text: &str) -> Vec<Span> {
         if step > 0 {
             return Vec::new();
         }
         let all = self.known.declared.iter();
-        let own = all.filter(|(at, _)| (start..=start + len).contains(*at));
+        let own = all.filter(|(at, _)| (start..=start + text.len()).contains(*at));
         let mut own: Vec<Span> = own
-            .map(|(start, end)| Span {
-                start: *start,
-                end: *end,
+            .map(|(at, end)| {
+                // `internal` before it goes away too.
+                let before = &text[..at - start];
+                let word = before
+                    .trim_end_matches([' ', '\t'])
+                    .strip_suffix("internal");
+                let is_internal = word.is_some_and(|before| {
+                    self.declared.is_internal(*at) && !before.ends_with(char::is_alphanumeric)
+                });
+                Span {
+                    start: word
+                        .filter(|_| is_internal)
+                        .map_or(*at, |before| start + before.len()),
+                    end: *end,
+                }
             })
             .collect();
         own.sort_by_key(|span| span.start);

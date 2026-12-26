@@ -1,0 +1,856 @@
+//! Macros in modules, `use` with a module and names from `quote`. The `module-macros` spec and
+//! what it changes in `macros`, `spins` and `extensions`.
+
+mod common;
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use common::save_project;
+
+/// The spin with tests in the style of RSpec.
+const SPEC: &str = "\
+module Spec
+  macro describe(name, &body)
+    quote
+      $body
+    end
+  end
+
+  # Makes one test.
+  macro it(name, &body)
+    quote
+      test \"#{$name}\" do
+        $body
+      end
+    end
+  end
+
+  macro twice(x)
+    quote
+      $x * 2
+    end
+  end
+
+  def format(x : Int) : String
+    \"spec #{x}\"
+  end
+end
+";
+const USES_SPEC: (&str, &str) = ("app/Spinfile", "spin \"spec\", path: \"../spec\"\n");
+const EMPTY: (&str, &str) = ("spec/Spinfile", "");
+const USES_BOTH: (&str, &str) = (
+    "app/Spinfile",
+    "spin \"spec\", path: \"../spec\"\nspin \"bdd\", path: \"../bdd\"\n",
+);
+const EMPTY_BDD: (&str, &str) = ("bdd/Spinfile", "");
+
+/// The folder of the program `app`. It has the spin `spec` if there is no other `Spinfile` among
+/// the files.
+fn save(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let ready = [USES_SPEC, EMPTY, ("spec/spec.dzg", SPEC)];
+    let old = ready
+        .iter()
+        .filter(|(name, _)| files.iter().all(|(new, _)| new != name));
+    let files = old.chain(files);
+    let files = files.map(|(name, text)| (*name, text.as_bytes()));
+    let folder = save_project(&format!("module_{name}"), &files.collect::<Vec<_>>());
+    fs::canonicalize(folder).unwrap().join("app")
+}
+
+/// A program without spins.
+fn save_own(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let files = files.iter().map(|(name, text)| (*name, text.as_bytes()));
+    let files = files.chain([("Spinfile", &b""[..])]);
+    let folder = save_project(&format!("module_{name}"), &files.collect::<Vec<_>>());
+    fs::canonicalize(folder).unwrap()
+}
+
+/// `SPEC` with more code in the module.
+fn spec_with(code: &str) -> String {
+    let start = SPEC.strip_suffix("end\n").unwrap();
+    format!("{start}\n{code}end\n")
+}
+
+fn run_with(folder: &Path, args: &[&str], input: &str) -> (String, String, i32) {
+    let mut process = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .env_remove("DZYGA_ENV")
+        .args(args)
+        .current_dir(folder)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = process.stdin.take().unwrap().write_all(input.as_bytes());
+    let out = process.wait_with_output().unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (
+        text(out.stdout),
+        text(out.stderr),
+        out.status.code().unwrap(),
+    )
+}
+
+/// No errors, code 0.
+#[track_caller]
+fn check(folder: &Path, args: &[&str], expected: &str) {
+    let done = run_with(folder, args, "");
+    assert_eq!(done, (expected.into(), String::new(), 0), "{args:?}");
+}
+
+/// The program prints this.
+#[track_caller]
+fn check_run(name: &str, files: &[(&str, &str)], expected: &str) {
+    check(&save(name, files), &["run", "main.dzg"], expected);
+}
+
+/// All these tests of the program pass, and there are no others.
+#[track_caller]
+fn check_tests(folder: &Path, file: &str, names: &[&str]) {
+    let (out, errors, code) = run_with(folder, &["test", file], "");
+    assert_eq!((errors.as_str(), code), ("", 0), "{out}");
+    let passed = out
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("✓ "));
+    assert_eq!(passed.collect::<Vec<_>>(), names, "{out}");
+}
+
+/// First lines of the errors: the place and the text. Nothing was run.
+#[track_caller]
+fn errors(folder: &Path, args: &[&str]) -> Vec<String> {
+    let (out, errors, code) = run_with(folder, args, "");
+    assert_eq!((out.as_str(), code), ("", 1), "{errors}");
+    let is_first = |line: &&str| line.contains(".dzg:") || line.contains("Spinfile:");
+    errors.lines().filter(is_first).map(String::from).collect()
+}
+
+/// The only error starts with the place and has these words.
+#[track_caller]
+fn check_error(folder: &Path, args: &[&str], place: &str, words: &[&str]) {
+    let errors = errors(folder, args);
+    let [error] = &errors[..] else {
+        panic!("{errors:#?}");
+    };
+    assert!(error.starts_with(&format!("{place}: ")), "{error}");
+    for word in words {
+        assert!(error.contains(word), "no {word:?} in {error}");
+    }
+}
+
+/// The program `main.dzg` has the only error.
+#[track_caller]
+fn check_wrong(name: &str, files: &[(&str, &str)], place: &str, words: &[&str]) {
+    check_error(&save(name, files), &["check", "main.dzg"], place, words);
+}
+
+const SHOP: &str = "\
+module Shop
+  macro twice(x)
+    quote
+      $x * 2
+    end
+  end
+  def one : Int
+    twice(4)
+  end
+  struct Item
+    def two : Int
+      twice(5)
+    end
+  end
+  module Deep
+    def three : Int
+      twice(6)
+    end
+  end
+end
+";
+
+// A macro in a module
+
+#[test]
+fn inside_the_module() {
+    let main = "puts Shop.one, Shop::Item.new.two, Shop::Deep.three, Shop.four\n";
+    let part = "module Shop\n  def four : Int\n    twice(7)\n  end\nend\n";
+    let files = [
+        ("main.dzg", main),
+        ("shop.dzg", SHOP),
+        ("lib/part.dzg", part),
+    ];
+    check(
+        &save_own("inside", &files),
+        &["run", "main.dzg"],
+        "8\n10\n12\n14\n",
+    );
+}
+
+#[test]
+fn module_and_file() {
+    let main = format!(
+        "macro twice(x)\n  quote\n    $x * 100\n  end\nend\n{SHOP}\
+         puts Shop.one, twice(1)\n"
+    );
+    let folder = save_own("and_file", &[("main.dzg", &main)]);
+    check(&folder, &["run", "main.dzg"], "8\n100\n");
+}
+
+#[test]
+fn closest_module() {
+    let main = "\
+module A
+  macro name
+    quote
+      \"far\"
+    end
+  end
+  module B
+    macro name
+      quote
+        \"near\"
+      end
+    end
+    def show : String
+      name()
+    end
+  end
+  mixin Named
+    macro name
+      quote
+        \"mixin\"
+      end
+    end
+  end
+  class C
+    include Named
+    def show : String
+      name()
+    end
+  end
+  def show : String
+    name()
+  end
+end
+puts A.show, A::B.show, A::C.new.show
+";
+    let folder = save_own("closest", &[("main.dzg", main)]);
+    check(&folder, &["run", "main.dzg"], "far\nnear\nmixin\n");
+}
+
+#[test]
+fn name_is_taken_in_the_module() {
+    let other = "module Shop\n  macro twice(x)\n  end\nend\n";
+    let files = [("main.dzg", "puts 1\n"), ("a.dzg", SHOP), ("b.dzg", other)];
+    let folder = save_own("taken", &files);
+    check_error(&folder, &["check", "main.dzg"], "b.dzg:2:9", &["`twice`"]);
+    let other = "module Shop\n  def twice(x : Int) : Int\n    x\n  end\nend\n";
+    let files = [("main.dzg", "puts 1\n"), ("a.dzg", SHOP), ("b.dzg", other)];
+    let folder = save_own("taken_def", &files);
+    check_error(&folder, &["check", "main.dzg"], "a.dzg:2:9", &["`twice`"]);
+}
+
+#[test]
+fn outside_without_a_name() {
+    let files = [("main.dzg", "puts twice(4)\n"), ("shop.dzg", SHOP)];
+    let folder = save_own("outside", &files);
+    let words = &["`twice`", "`use Shop`", "`Shop.twice`"];
+    check_error(&folder, &["check", "main.dzg"], "main.dzg:1:6", words);
+}
+
+// Words of tests
+
+#[test]
+fn words_of_the_language() {
+    for (word, params) in [
+        ("test", "name, &body"),
+        ("assert", "x"),
+        ("stub", "x"),
+        ("test_setup", "&body"),
+        ("puts", "x"),
+    ] {
+        let main = format!("module Spec\n  macro {word}({params})\n  end\nend\n");
+        let folder = save_own("words", &[("main.dzg", &main)]);
+        let name = format!("`{word}`");
+        check_error(&folder, &["check", "main.dzg"], "main.dzg:2:9", &[&name]);
+    }
+}
+
+#[test]
+fn every_word_that_a_macro_can_be_called() {
+    for word in [
+        "describe",
+        "context",
+        "it",
+        "let",
+        "before",
+        "after",
+        "around",
+        "shared_examples",
+        "it_behaves_like",
+        "should",
+        "matcher",
+        "factory",
+    ] {
+        let main = format!(
+            "use Words\nmodule Words\n  macro {word}(x)\n    quote\n      \"{word} #{{$x}}\"\n    \
+             end\n  end\n  def inside : String\n    {word}(1)\n  end\nend\n\
+             puts {word}(2), Words.{word}(3), Words.inside\n"
+        );
+        let folder = save_own("each_word", &[("main.dzg", &main)]);
+        let expected = format!("{word} 2\n{word} 3\n{word} 1\n");
+        check(&folder, &["run", "main.dzg"], &expected);
+    }
+}
+
+#[test]
+fn word_outside_a_module() {
+    let main = "macro describe(name, &body)\nend\n";
+    let folder = save_own("word_file", &[("main.dzg", main)]);
+    check_error(
+        &folder,
+        &["check", "main.dzg"],
+        "main.dzg:1:7",
+        &["`describe`", "module"],
+    );
+    let main = "mixin Dsl\n  macro describe(name, &body)\n  end\nend\n";
+    let folder = save_own("word_mixin", &[("main.dzg", main)]);
+    check_error(
+        &folder,
+        &["check", "main.dzg"],
+        "main.dzg:2:9",
+        &["`describe`", "module"],
+    );
+}
+
+#[test]
+fn file_with_use_and_without() {
+    let text = "class Account\nend\n";
+    let tests = "describe Account do\n  it \"works\" do\n    assert true\n  end\nend\n";
+    let with_use = format!("use Spec\n{tests}");
+    let files = [
+        ("app/account.dzg", text),
+        ("app/a.dzg", &with_use),
+        ("app/b.dzg", tests),
+    ];
+    let folder = save("words_in_files", &files);
+    let (out, errors, code) = run_with(&folder, &["test"], "");
+    assert_eq!((errors.as_str(), code), ("", 0), "{out}");
+    let expected = "a.dzg\n  ✓ works\nb.dzg\n  Account\n    ✓ works\n\nTests: 2, all passed\n";
+    assert_eq!(out, expected);
+}
+
+// Full names
+
+const ACCOUNT: (&str, &str) = ("app/account.dzg", "class Account\nend\n");
+
+#[test]
+fn full_name_with_a_block() {
+    let tests = "Spec.describe Account do\n  Spec.it \"works\" do\n    assert true\n  end\nend\n";
+    let folder = save("full_block", &[ACCOUNT, ("app/a.dzg", tests)]);
+    check_tests(&folder, "a.dzg", &["works"]);
+}
+
+#[test]
+fn full_name_everywhere() {
+    let main = "\
+module Shop
+  def a : Int
+    ::Spec.twice(1)
+  end
+end
+def b(x : Int = Spec.twice(2)) : Int
+  x
+end
+c = Spec.twice 3
+if Spec.twice(4) == 8
+  puts Shop.a, b, c, \"in #{Spec.twice(5)}\", [Spec.twice(6)], Spec.twice(7) + 1
+end
+puts [1, 2].map { |x| Spec.twice(x) }
+";
+    let expected = "2\n4\n6\nin 10\n[12]\n15\n[2, 4]\n";
+    check_run("full_everywhere", &[("app/main.dzg", main)], expected);
+}
+
+#[test]
+fn full_name_with_a_string() {
+    let spec = spec_with(
+        "  macro sql(text)\n    line = \"#{text.values.size} #{text.parts.join(\"?\")}\"\n    \
+         quote\n      $line\n    end\n  end\n",
+    );
+    let main = "id = 5\nputs Spec.sql\"id = #{id}\"\n";
+    let files = [("spec/spec.dzg", &*spec), ("app/main.dzg", main)];
+    check_run("full_string", &files, "1 id = ?\n");
+}
+
+#[test]
+fn full_name_in_a_class() {
+    let main = "\
+module Web
+  macro route(path)
+    quote
+      def handle : String
+        $path
+      end
+    end
+  end
+end
+class App
+  Web.route \"/hi\"
+end
+puts App.new.handle
+";
+    let folder = save_own("full_class", &[("main.dzg", main)]);
+    check(&folder, &["run", "main.dzg"], "/hi\n");
+    let main = "module Web\nend\nclass App\n  Web.route \"/hi\"\nend\n";
+    let folder = save_own("full_class_no", &[("main.dzg", main)]);
+    let errors = errors(&folder, &["check", "main.dzg"]);
+    assert!(errors[0].starts_with("main.dzg:4:3: "), "{errors:?}");
+}
+
+#[test]
+fn word_in_a_block_of_a_full_name() {
+    let tests = "Spec.describe Account do\n  it \"works\" do\n    assert true\n  end\nend\n";
+    let folder = save("word_in_block", &[ACCOUNT, ("app/a.dzg", tests)]);
+    check_error(
+        &folder,
+        &["test", "a.dzg"],
+        "a.dzg:2:3",
+        &["`it`", "`Spec.it`", "`use Spec`"],
+    );
+}
+
+#[test]
+fn no_macro_with_this_name() {
+    let tests = "Spec.descrbe Account do\n  Spec.it \"works\" do\n    assert true\n  end\nend\n";
+    let folder = save("typo", &[ACCOUNT, ("app/a.dzg", tests)]);
+    check_error(
+        &folder,
+        &["test", "a.dzg"],
+        "a.dzg:1:6",
+        &["`descrbe`", "`Spec.describe`"],
+    );
+}
+
+#[test]
+fn macro_of_a_mixin_has_no_full_name() {
+    let spec = "module Spec\n  mixin Dsl\n    macro checks(name)\n      quote\n        1\n      \
+                end\n    end\n  end\nend\n";
+    for (call, place) in [
+        ("Spec.checks \"a\"", "main.dzg:1:6"),
+        ("Spec::Dsl.checks \"a\"", "main.dzg:1:11"),
+    ] {
+        let files = [("spec/spec.dzg", spec), ("app/main.dzg", call)];
+        let words = &["`checks`", "`include Spec::Dsl`"];
+        check_wrong("mixin_full", &files, place, words);
+    }
+}
+
+#[test]
+fn own_module_with_the_same_name() {
+    let main = "\
+module Shop
+  module Spec
+    def twice(x : Int) : Int
+      0
+    end
+  end
+  def a : Int
+    ::Spec.twice(4)
+  end
+  def b : Int
+    Spec.twice(4)
+  end
+end
+puts Shop.a, Shop.b
+";
+    check_run("own_module", &[("app/main.dzg", main)], "8\n0\n");
+}
+
+// `use`
+
+#[test]
+fn only_macros() {
+    let main = "use Spec\nputs twice(2)\nputs format(1)\n";
+    check_wrong(
+        "only_macros",
+        &[("app/main.dzg", main)],
+        "main.dzg:3:6",
+        &["`format`"],
+    );
+}
+
+#[test]
+fn use_is_anywhere_in_its_file() {
+    let main = "puts twice(2)\nuse ::Spec\n";
+    check_run("use_below", &[("app/main.dzg", main)], "4\n");
+}
+
+#[test]
+fn another_file() {
+    let test = "it \"works\" do\n  assert true\nend\n";
+    let with_use = format!("use Spec\n{test}");
+    let files = [("app/tests/a.dzg", &*with_use), ("app/tests/b.dzg", test)];
+    let folder = save("another_file", &files);
+    check_error(&folder, &["test"], "tests/b.dzg:1:1", &["`it`"]);
+}
+
+#[test]
+fn own_module() {
+    let test = "use Spec\nit \"works\" do\n  assert twice(2) == 4\nend\n";
+    let folder = save("own", &[("spec/tests/a.dzg", test)]);
+    let spec = folder.parent().unwrap().join("spec");
+    check_tests(&spec, "tests/a.dzg", &["works"]);
+}
+
+#[test]
+fn nested_module() {
+    let spec = "module Spec\n  macro it(name)\n  end\n  module Matchers\n    macro have(x)\n      \
+                quote\n        $x + 1\n      end\n    end\n  end\nend\n";
+    let main =
+        "use Spec::Matchers\nputs have(1), Spec::Matchers.have(2), ::Spec::Matchers.have(3)\n";
+    let files = [("spec/spec.dzg", spec), ("app/main.dzg", main)];
+    check_run("nested", &files, "2\n3\n4\n");
+    let main = "use Spec\nputs have(1)\n";
+    let files = [("spec/spec.dzg", spec), ("app/main.dzg", main)];
+    check_wrong("nested_no", &files, "main.dzg:2:6", &["`have`"]);
+}
+
+#[test]
+fn use_without_macros() {
+    let closed = "module Http\n  internal macro a(x)\n  end\nend\n";
+    for http in ["module Http\nend\n", closed] {
+        let files = [
+            ("app/Spinfile", "spin \"http\", path: \"../http\"\n"),
+            ("http/Spinfile", ""),
+            ("http/http.dzg", http),
+            ("app/main.dzg", "use Http\nputs 1\n"),
+        ];
+        check_wrong("no_macros", &files, "main.dzg:1:5", &["`Http`", "macros"]);
+    }
+}
+
+#[test]
+fn use_of_something_else() {
+    let main = "use Shop\nclass Shop\nend\n";
+    let folder = save_own("use_class", &[("main.dzg", main)]);
+    check_error(
+        &folder,
+        &["check", "main.dzg"],
+        "main.dzg:1:5",
+        &["a class"],
+    );
+    for path in ["Shp", "Shop::Web", "Web::Shop"] {
+        let main = format!("use {path}\n{SHOP}");
+        let folder = save_own("use_unknown", &[("main.dzg", &main)]);
+        check_error(&folder, &["check", "main.dzg"], "main.dzg:1:5", &["no "]);
+    }
+}
+
+const BILLING: [(&str, &str); 3] = [
+    ("app/Spinfile", "spin \"billing\", path: \"../billing\"\n"),
+    ("billing/Spinfile", "spin \"spec\", path: \"../spec\"\n"),
+    (
+        "billing/billing.dzg",
+        "module Billing\n  macro checks\n    quote\n      Spec.it \"works\" do\n        \
+         assert ::Spec.format(1) == Spec.format(1)\n      end\n    end\n  end\nend\n",
+    ),
+];
+
+#[test]
+fn spin_that_is_not_in_the_spinfile() {
+    for main in [
+        "use Spec\n",
+        "use Spec::Deep\n",
+        "Spec.it \"works\" do\nend\n",
+    ] {
+        let mut files = BILLING.to_vec();
+        files.push(("app/main.dzg", main));
+        let folder = save("hidden", &files);
+        let errors = errors(&folder, &["check", "main.dzg"]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("`spin \"spec\"`"), "{errors:?}");
+    }
+}
+
+#[test]
+fn use_twice() {
+    for second in ["Spec", "::Spec"] {
+        let main = format!("use Spec\nuse {second}\nputs 1\n");
+        let files = [("app/main.dzg", &*main)];
+        check_wrong("use_twice", &files, "main.dzg:2:5", &["already"]);
+    }
+}
+
+#[test]
+fn extra_use() {
+    check_run(
+        "extra_use",
+        &[("app/main.dzg", "use Spec\nputs 1\n")],
+        "1\n",
+    );
+}
+
+#[test]
+fn use_in_a_wrong_place() {
+    for around in [
+        "module A",
+        "class A",
+        "def f",
+        "test \"a\" do",
+        "describe Account do",
+        "test_setup do",
+        "if true",
+        "[1].each do |x|",
+    ] {
+        let main = format!("{around}\n  use Spec\nend\n");
+        let files = [ACCOUNT, ("app/main.dzg", &*main)];
+        check_error(
+            &save("use_place", &files),
+            &["check", "main.dzg"],
+            "main.dzg:2:3",
+            &[],
+        );
+    }
+}
+
+#[test]
+fn use_in_a_spinfile() {
+    let spinfile = "spin \"spec\", path: \"../spec\"\nuse Spec\n";
+    let files = [("app/Spinfile", spinfile), ("app/main.dzg", "puts 1\n")];
+    check_wrong("use_spinfile", &files, "Spinfile:2:1", &["`spin`"]);
+}
+
+#[test]
+fn file_with_test_setup() {
+    let setup = "use Spec\ntest_setup do\n  before do\n    puts twice(4)\n  end\nend\n";
+    let test = "test \"a\" do\n  assert true\nend\n";
+    let files = [("app/tests/setup.dzg", setup), ("app/tests/a.dzg", test)];
+    let (out, errors, code) = run_with(&save("setup", &files), &["test"], "");
+    assert_eq!((errors.as_str(), code), ("", 0), "{out}");
+    assert!(out.contains("8\n"), "{out}");
+    let test = "test \"a\" do\n  assert twice(4) == 8\nend\n";
+    let files = [("app/tests/setup.dzg", setup), ("app/tests/a.dzg", test)];
+    let folder = save("setup_no", &files);
+    check_error(&folder, &["test"], "tests/a.dzg:2:10", &["`twice`"]);
+}
+
+#[test]
+fn use_from_a_macro() {
+    let main = "macro setup\n  quote\n    use Spec\n  end\nend\nputs 1\n";
+    let files = [("app/main.dzg", main)];
+    check_wrong("use_quote", &files, "main.dzg:3:5", &["`use`"]);
+}
+
+// Whose name is more important
+
+#[test]
+fn own_macro_and_function() {
+    let spec = spec_with(
+        "  macro shout(x)\n    quote\n      \"spec #{$x}\"\n    end\n  end\n  \
+         macro context(x)\n    quote\n      0\n    end\n  end\n",
+    );
+    let own = "macro shout(x)\n  quote\n    \"own #{$x}\"\n  end\nend\n\
+               def context(x : Int) : Int\n  x + 1\nend\n";
+    let main = "use Spec\nputs shout(1), context(1), Spec.shout(1)\n";
+    let files = [
+        ("spec/spec.dzg", &*spec),
+        ("app/own.dzg", own),
+        ("app/main.dzg", main),
+    ];
+    check_run("own_first", &files, "own 1\n2\nspec 1\n");
+}
+
+#[test]
+fn own_names_next_to_use() {
+    let spec = spec_with(
+        "  macro context(x)\n    quote\n      0\n    end\n  end\n  macro before(x)\n    quote\n      \
+         0\n    end\n  end\n  macro build(x)\n    quote\n      \"built #{$x}\"\n    end\n  end\n",
+    );
+    let main = "\
+use Spec
+context = 5
+puts context
+def f(context : Int) : Int
+  context + 1
+end
+puts f(1)
+class Child < Parent
+  size : Int = 3
+  def after : Int
+    before + 1
+  end
+  def last : Int
+    it (2)
+  end
+  def it(x : Int) : Int
+    x
+  end
+end
+puts Child.new.after, Child.new.last
+puts build(1)
+module Shop
+  def twice(x : Int) : Int
+    -x
+  end
+  def a : Int
+    twice(1)
+  end
+end
+puts Shop.a, twice(1)
+";
+    let parent = "class Parent\n  def before : Int\n    10\n  end\nend\n";
+    let files = [
+        ("spec/spec.dzg", &*spec),
+        ("app/parent.dzg", parent),
+        ("app/main.dzg", main),
+    ];
+    check_run("own_names", &files, "5\n2\n11\n2\nbuilt 1\n-1\n2\n");
+}
+
+#[test]
+fn name_from_a_macro_is_not_own() {
+    let main = "\
+use Spec
+macro make
+  quote
+    def twice(x : Int) : Int
+      0
+    end
+  end
+end
+class A
+  make()
+  def show : Int
+    twice(4)
+  end
+end
+puts A.new.show
+";
+    check_run("made_name", &[("app/main.dzg", main)], "8\n");
+}
+
+const BDD: &str = "\
+module Bdd
+  macro it(name, &body)
+    quote
+      test \"bdd #{$name}\" do
+        $body
+      end
+    end
+  end
+  macro named_test(name, &body)
+    quote
+      test \"bdd #{$name}\" do
+        $body
+      end
+    end
+  end
+end
+";
+
+#[test]
+fn one_name_from_two() {
+    let test = "use Spec\nuse Bdd\nit \"works\" do\n  assert true\nend\n";
+    let files = [
+        USES_BOTH,
+        EMPTY_BDD,
+        ("bdd/bdd.dzg", BDD),
+        ("app/a.dzg", test),
+    ];
+    check_error(
+        &save("two", &files),
+        &["test", "a.dzg"],
+        "a.dzg:3:1",
+        &["`it`", "`Spec.it`", "`Bdd.it`"],
+    );
+    let test =
+        "use Spec\nuse Bdd\ndescribe 1 do\n  Bdd.it \"works\" do\n    assert true\n  end\nend\n";
+    let files = [
+        USES_BOTH,
+        EMPTY_BDD,
+        ("bdd/bdd.dzg", BDD),
+        ("app/a.dzg", test),
+    ];
+    check_tests(&save("two_full", &files), "a.dzg", &["bdd works"]);
+}
+
+// `internal macro`
+
+const CLOSED: &str = "\
+module Spec
+  macro it(name, &body)
+    quote
+      named_test $name do
+        $body
+      end
+    end
+  end
+  internal macro named_test(name, &body)
+    quote
+      test \"named #{$name}\" do
+        $body
+      end
+    end
+  end
+  internal module Deep
+    macro deep(x)
+      quote
+        $x
+      end
+    end
+  end
+end
+";
+
+#[test]
+fn internal_from_a_quote() {
+    for test in [
+        "Spec.it \"works\" do\n  assert true\nend\n",
+        "use Spec\nit \"works\" do\n  assert true\nend\n",
+    ] {
+        let files = [("spec/spec.dzg", CLOSED), ("app/a.dzg", test)];
+        check_tests(&save("closed", &files), "a.dzg", &["named works"]);
+    }
+}
+
+#[test]
+fn internal_from_outside() {
+    let test = "Spec.named_test \"works\" do\n  assert true\nend\n";
+    let files = [("spec/spec.dzg", CLOSED), ("app/main.dzg", test)];
+    let words = &["`named_test`", "`Spec.named_test`", "`internal`", "`spec`"];
+    check_wrong("closed_full", &files, "main.dzg:1:6", &words[1..]);
+    let files = [
+        ("spec/spec.dzg", CLOSED),
+        ("app/main.dzg", "puts Spec::Deep.deep(1)\n"),
+    ];
+    check_wrong(
+        "closed_deep",
+        &files,
+        "main.dzg:1:17",
+        &["`Spec::Deep.deep`", "`internal`", "`spec`"],
+    );
+}
+
+#[test]
+fn internal_does_not_take_the_name() {
+    let test = "use Spec\nuse Bdd\nnamed_test \"a\" do\n  assert true\nend\n";
+    let files = [
+        USES_BOTH,
+        EMPTY_BDD,
+        ("spec/spec.dzg", CLOSED),
+        ("bdd/bdd.dzg", BDD),
+        ("app/a.dzg", test),
+    ];
+    check_tests(&save("closed_name", &files), "a.dzg", &["bdd a"]);
+}
+
+#[test]
+fn internal_in_tests_of_the_spin() {
+    let test = "use Spec\nnamed_test \"a\" do\n  assert Spec::Deep.deep(1) == 1\nend\n";
+    let files = [("spec/spec.dzg", CLOSED), ("spec/tests/a.dzg", test)];
+    let folder = save("closed_own", &files);
+    let spec = folder.parent().unwrap().join("spec");
+    check_tests(&spec, "tests/a.dzg", &["named a"]);
+}

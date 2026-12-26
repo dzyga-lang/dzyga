@@ -561,6 +561,12 @@ impl Declared {
         matches!(&path.path[..], [name] if self.extensions.contains(name))
     }
 
+    /// Whether only its own package sees the macro that is declared at this place.
+    pub fn is_internal(&self, start: usize) -> bool {
+        let mut all = self.macros.iter().zip(&self.names.homes);
+        all.any(|(declared, home)| declared.span.start == start && home.is_internal)
+    }
+
     /// The macros of modules.
     pub fn of_modules(&self) -> Vec<ModuleMacro> {
         let all = self.macros.iter().zip(&self.names.homes);
