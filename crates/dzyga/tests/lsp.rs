@@ -1100,6 +1100,39 @@ fn macros_of_modules() {
 }
 
 #[test]
+fn decorators_of_modules() {
+    let web = "module Web\n  # Answers.\n  decorator get(path : String)\n    around do |call|\n      \
+               call.run\n    end\n  end\nend\n";
+    let main = "use Web\n@get(\"/\")\n@Web.get(\"/a\")\n@::Web.get(\"/b\")\ndef a\nend\ndef get : Int\n  \
+                1\nend\n";
+    let files: &[(&str, &[u8])] = &[
+        ("app/Spinfile", b"spin \"web\", path: \"../web\"\n"),
+        ("app/main.dzg", main.as_bytes()),
+        ("web/Spinfile", b""),
+        ("web/web.dzg", web.as_bytes()),
+    ];
+    let path = save_project("lsp_module_decorators", files).join("app/main.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, main);
+    assert_eq!(editor.problems(&path), [""; 0]);
+    for (part, place) in [
+        ("@§get", "web.dzg:3:12-15"),
+        ("@Web.§get", "web.dzg:3:12-15"),
+        ("@::Web.§get", "web.dzg:3:12-15"),
+        ("@§Web.get", "web.dzg:1:7-10"),
+    ] {
+        assert_eq!(editor.definition(&path, part), [place], "{part}");
+    }
+    for part in ["@§get", "@Web.§get"] {
+        assert_eq!(editor.code(&path, part), "Web.get(path : String)");
+    }
+    editor.change(&path, &main.replace("@Web.get", "@Web.gte"));
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("`@Web.get`"), "{problems:?}");
+}
+
+#[test]
 fn renamed_macro_of_a_spin_is_not_saved() {
     let main = "use Spec\nSpec.it \"works\" do\n  assert 1 == 1\nend\n";
     let folder = with_spec("lsp_module_unsaved", main);

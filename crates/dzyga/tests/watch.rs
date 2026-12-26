@@ -1452,6 +1452,44 @@ fn macro_of_a_spin_and_use() {
     watch.end();
 }
 
+#[cfg(unix)]
+#[test]
+fn decorator_of_a_spin_and_use() {
+    let web = |word: &str| {
+        format!(
+            "module Web\n  decorator logged\n    around do |call|\n      puts \"{word}\"\n      \
+             call.run\n    end\n  end\nend\n"
+        )
+    };
+    let main = GREETER.replace("greeting(line)", "word");
+    let first = web("old");
+    let lib = "use Web\n@logged\ndef word : String\n  \"a\"\nend\n";
+    let files = [
+        ("app/Spinfile", "spin \"web\", path: \"../web\"\n"),
+        ("app/main.dzg", &*main),
+        ("app/lib.dzg", lib),
+        ("web/Spinfile", ""),
+        ("web/web.dzg", &*first),
+    ];
+    let folder = save_files("module_decorator", &files).join("app");
+    let mut watch = Watch::start_in(folder, &["main.dzg"], Stdio::piped());
+    watch.out.expect(&["ready"]);
+    let program = watch.program();
+    watch.save("../web/web.dzg", &web("new"));
+    watch.errors.expect(&[&reloaded("../web/web.dzg")]);
+    watch.say("a");
+    watch.out.expect(&["new", "1 a"]);
+    assert_eq!(watch.program(), program);
+    // The same decorator by its full name.
+    let full = lib.replace("use Web\n", "").replace("@", "@Web.");
+    watch.save("lib.dzg", &full);
+    watch.errors.expect(&[&changed("lib.dzg")]);
+    watch.out.expect(&["ready"]);
+    watch.save("lib.dzg", lib);
+    watch.errors.expect(&[&changed("lib.dzg")]);
+    watch.out.expect(&["ready"]);
+}
+
 // Members of a repository
 
 const MEMBER: [(&str, &str); 3] = [

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::names::is_root;
 use crate::{Error, Op, Span};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1093,15 +1094,34 @@ impl ContractKind {
     }
 }
 
-/// `@retry(times: 3)` above a `def`.
+/// `@retry(times: 3)` or `@Web.get("/")` above a `def`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decorated {
+    /// The names before the dot, empty for a bare name. `::Web` has an empty name first. If a
+    /// `quote` wrote the name, the path starts with `ANYWHERE`, even for a bare name.
+    pub path: Vec<String>,
+    /// Where the path is. For a bare name it is empty and stands before the name.
+    pub path_span: Span,
+    /// A `quote` of the package that declares the decorator wrote it: it can be `internal`.
+    pub is_own: bool,
     pub name: String,
     pub name_span: Span,
     /// Only literals, constants and collections of them.
     pub args: Vec<Arg>,
     /// Together with `@` and the arguments.
     pub span: Span,
+}
+
+impl Decorated {
+    /// What a person writes after `@`: `Web.get`.
+    pub fn written(&self) -> String {
+        let path = self.path.iter().filter(|name| !is_root(name));
+        let path: Vec<&str> = path.map(String::as_str).collect();
+        if path.is_empty() {
+            return self.name.clone();
+        }
+        format!("{}.{}", path.join("::"), self.name)
+    }
 }
 
 /// `decorator retry(times : Int)`

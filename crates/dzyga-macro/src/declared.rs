@@ -235,6 +235,13 @@ impl Declared {
                     }
                     continue;
                 }
+                // Macros cannot make decorators.
+                ExprKind::Decorator(_) if from.is_made => continue,
+                ExprKind::Decorator(declared) => {
+                    let decorators = &mut self.body(path).decorators;
+                    decorators.insert(declared.name.clone(), is_closed);
+                    continue;
+                }
                 ExprKind::Class(class) => {
                     self.add_class(class, path, from, errors);
                     &class.name
@@ -495,6 +502,38 @@ impl Declared {
         all
     }
 
+    /// The modules of the decorators that `use` gives to every file.
+    fn used_decorators(&self) -> HashMap<usize, HashMap<String, Vec<Vec<String>>>> {
+        let mut all = HashMap::new();
+        for (file, uses) in &self.uses {
+            let spin = self.spin_of(*file);
+            let mut used: HashMap<String, Vec<Vec<String>>> = HashMap::new();
+            for path in uses {
+                let Found::Here(module) = self.used_module(*file, spin, path) else {
+                    continue;
+                };
+                for name in self.open_decorators(&module, spin) {
+                    let given = used.entry(name.clone()).or_default();
+                    if !given.contains(&module) {
+                        given.push(module.clone());
+                    }
+                }
+            }
+            all.insert(*file, used);
+        }
+        all
+    }
+
+    /// The decorators of the module that code of this package can write.
+    fn open_decorators(&self, module: &[String], spin: Option<usize>) -> Vec<&String> {
+        let own = module.first().and_then(|name| self.names.spins.get(name));
+        let is_own = own.copied() == spin;
+        let body = self.names.bodies.get(module);
+        let all = body.into_iter().flat_map(|body| &body.decorators);
+        let open = all.filter(|(_, is_internal)| is_own || !**is_internal);
+        open.map(|(name, _)| name).collect()
+    }
+
     fn spin_of(&self, file: usize) -> Option<usize> {
         self.file_spins.get(&file).copied()
     }
@@ -523,15 +562,17 @@ impl Declared {
                             continue;
                         };
                         let mut ids = body.macros.values();
-                        if !ids.any(|id| !self.names.is_closed(*id, spin)) {
-                            let why = if body.macros.is_empty() {
-                                "has no macros".to_string()
+                        if !ids.any(|id| !self.names.is_closed(*id, spin))
+                            && self.open_decorators(&module, spin).is_empty()
+                        {
+                            let why = if body.macros.is_empty() && body.decorators.is_empty() {
+                                "has no macros and no decorators"
                             } else {
-                                "has only `internal` macros".to_string()
+                                "has no macros and no decorators except for `internal` ones"
                             };
                             error(format!(
-                                "module `{written}` {why}: `use` needs a module with macros or the \
-                                 name of an extension"
+                                "module `{written}` {why}: `use` needs a module with macros or \
+                                 decorators, or the name of an extension"
                             ));
                         } else if seen.contains(&module) && !is_input {
                             error(format!("`use {written}` is already in this file"));
@@ -593,6 +634,7 @@ impl Declared {
         }
         let mut names = self.names.clone();
         names.used = self.used();
+        names.used_decorators = self.used_decorators();
         Known {
             targets: Rc::default(),
             places: self.places(),

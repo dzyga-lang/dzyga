@@ -489,7 +489,9 @@ fn show_decorated(decorated: &Decorated) -> String {
     } else {
         format!("({args})")
     };
-    format!("@{}{args} ", decorated.name)
+    let path = decorated.path.join("::");
+    let dot = if path.is_empty() { "" } else { "." };
+    format!("@{path}{dot}{}{args} ", decorated.name)
 }
 
 fn show_extend(extend: &Extend) -> String {
@@ -3137,7 +3139,7 @@ fn module_inside_a_module() {
 
 #[test]
 fn errors_in_modules() {
-    let only = "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared`, `macro` and modules";
+    let only = "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared`, `macro`, `decorator` and modules";
     let cases = [
         (
             "module shop\nend",
@@ -5560,9 +5562,22 @@ fn fields_with_at() {
 fn wrong_names_of_decorators() {
     check_error("@ logged\ndef f\nend", "1:1", &["right after `@`"]);
     check_error("@Logged\ndef f\nend", "1:2", &["small letter"]);
-    check_error("@Http.cached\ndef f\nend", "1:2", &["small letter"]);
+    check_error("@Http\ndef f\nend", "1:2", &["small letter"]);
+    check_error("@Http::cached\ndef f\nend", "1:8", &["`@Http.cached`"]);
+    check_error("@Http.Cached\ndef f\nend", "1:7", &["small letter"]);
+    check_error("@http.cached\ndef f\nend", "1:1", &["`http`"]);
+    check_error("@::cached\ndef f\nend", "1:4", &["capital letter"]);
+    check_error("@Http.\ndef f\nend", "1:7", &["name of a decorator"]);
     check_error("@logged!\ndef f\nend", "1:2", &["`?` or `!`"]);
     check_error("@logged def f\nend", "1:9", &["expected new line"]);
+}
+
+#[test]
+fn full_names_of_decorators() {
+    check(
+        "@Web.get(\"/\")\n@Web::Admin.only\n@::Web.logged\ndef f\nend",
+        "@Web.get(<\"/\">) @Web::Admin.only @::Web.logged def f() {  }",
+    );
 }
 
 #[test]
@@ -5637,20 +5652,36 @@ fn wrong_decorators() {
 }
 
 #[test]
-fn decorators_only_directly_in_a_file() {
+fn decorators_only_in_a_file_and_a_module() {
     let declared = "decorator logged\nend\nend";
-    check_error(
-        &format!("module A\n{declared}"),
-        "2:1",
-        &["not supported yet", "`decorator`"],
-    );
-    for place in ["class A", "def f", "if true"] {
+    for place in ["class A", "mixin A", "def f", "if true"] {
         check_error(
             &format!("{place}\n{declared}"),
             "2:1",
-            &["only allowed directly in a file"],
+            &["only allowed directly in a file or a module"],
         );
     }
+}
+
+#[test]
+fn decorator_in_a_module() {
+    let decorator = "decorator logged\naround do |call|\ncall.run\nend\nend\n";
+    let shown = "decorator logged()\n  around |call| { $call.run() }\nend";
+    for source in [
+        format!("module Web\n{decorator}end"),
+        format!("module Web\ninternal {decorator}end"),
+    ] {
+        let body = parse(&source).unwrap();
+        let ExprKind::Module(web) = &body[0].kind else {
+            panic!("{:?}", body[0]);
+        };
+        assert_eq!(show(&web.body), shown, "{source}");
+    }
+    parse(&format!("internal {decorator}")).unwrap();
+    for body in ["@logged", "x = 1"] {
+        check_error(&format!("internal {body}\ndef f\nend"), "1:1", &[]);
+    }
+    check_error(&format!("class A\ninternal {decorator}end"), "2:1", &[]);
 }
 
 // Macros
