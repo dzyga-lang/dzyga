@@ -13,7 +13,7 @@ use super::rescue::Caught;
 use super::scopes::{Missing, Named, ScopeId, with_article};
 use super::{Builder, Code, Context};
 use crate::names::{AWAIT, SELF, SUPER};
-use crate::types::own_operator;
+use crate::types::{own_operator, text};
 use crate::{
     BinaryOp, BlockSource, ClassId, FuncId, FunctionType, InstrKind, Miss, Misses, SpreadCall, Ty,
     VarId,
@@ -105,6 +105,12 @@ impl Context {
             let message = "after `raises` there must be a name of an error: `raises NotFound`";
             return Err(Some(message.into()));
         };
+        if let Some(name) = &ty.named {
+            let full = text(ty);
+            return Err(Some(format!(
+                "`{name}` is a second name of `{full}`, but a valid error name is needed here"
+            )));
+        }
         let name = path.join("::");
         if !args.is_empty() {
             return Err(Some(format!("`{name}` has no types in parentheses")));
@@ -126,6 +132,7 @@ impl Context {
                 Ok(Named::Const(_)) => "a constant",
                 Ok(Named::Table(_)) => "a shared table",
                 Ok(Named::Root) => "a supervisor",
+                Ok(Named::TypeName(id)) => return Err(Some(self.not_a_name(id))),
                 Err(Missing::Error(_)) if names.len() == 1 => {
                     return Err(Some(format!("there is no error `{name}`")));
                 }

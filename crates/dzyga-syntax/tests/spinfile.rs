@@ -236,11 +236,27 @@ fn wrong_spin_name() {
         ("kernel", "Kernel"),
         ("actor_down", "ActorDown"),
         ("rust_error", "RustError"),
+        ("json", "Json"),
+        ("json_error", "JsonError"),
+        ("parse_error", "ParseError"),
     ] {
         let code = format!("{name:?}");
         let source = format!("spin {code}, path: \"../http\"");
         let parts = [format!("already has `{module}`")];
         check_error(&source, (1, 6), &code, &[&parts[0]]);
+    }
+    for name in [
+        "spec",
+        "factory",
+        "http",
+        "csv",
+        "regex",
+        "json_api",
+        "fast_json",
+        "logs",
+    ] {
+        let source = format!("spin {name:?}, path: \"../{name}\"");
+        assert_eq!(errors(&source), [""; 0], "{name}");
     }
 }
 

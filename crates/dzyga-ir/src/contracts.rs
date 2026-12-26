@@ -19,6 +19,13 @@ pub fn written(span: Span, sources: &Sources) -> String {
     format!("`{}{more}`", without_marks(text))
 }
 
+/// `span` is the broken `invariant` that this function checks.
+pub fn broken_invariant(program: &Program, func: FuncId, span: Span, sources: &Sources) -> String {
+    let (name, text) = (shown_name(program, func), written(span, sources));
+    let class = name.strip_suffix(".invariant").unwrap_or(&name);
+    format!("contract of `{class}` is broken: {text}")
+}
+
 /// `span` is the broken `requires` or `ensures` of this function.
 pub fn broken(program: &Program, func: FuncId, span: Span, sources: &Sources) -> String {
     let (name, text) = (shown_name(program, func), written(span, sources));

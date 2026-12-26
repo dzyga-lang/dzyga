@@ -27,7 +27,11 @@ impl Builder<'_> {
             },
         };
         let span = value.span;
-        Some(Type { kind, span })
+        Some(Type {
+            kind,
+            span,
+            named: None,
+        })
     }
 
     /// The value with this type, or a `panic`. `written` is how the value is written, `name` is

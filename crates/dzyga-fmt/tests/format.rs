@@ -146,6 +146,26 @@ end
     );
 }
 
+/// What is under `struct OrderId(Int)` without a deeper indent is not its body.
+#[test]
+fn structs_of_one_value() {
+    check(
+        "struct OrderId(Int)\nstruct Email( String )\n    def domain : String\n    \
+         value\n    end\nend\ndef show(id : OrderId) : String\nid.to_s\nend\n",
+        "struct OrderId(Int)\nstruct Email(String)\n  def domain : String\n    value\n  \
+         end\nend\ndef show(id : OrderId) : String\n  id.to_s\nend\n",
+    );
+    check(
+        "module Shop\nstruct OrderId(Int)\n\ndef a : Int\n5\nend\nend\n",
+        "module Shop\n  struct OrderId(Int)\n\n  def a : Int\n    5\n  end\nend\n",
+    );
+    check_same("struct Box(T)\n  item : T\nend\n");
+    check(
+        "struct Box(T)\nitem : T\nend\n",
+        "struct Box(T)\n  item : T\nend\n",
+    );
+}
+
 #[test]
 fn call_chain() {
     check(
@@ -572,4 +592,15 @@ fn rust_def() {
         "module A\nrust def   f( a : Int ) : Int\n    internal rust def g\ndef h\n1\nend\nend\n",
         "module A\n  rust def f(a : Int) : Int\n  internal rust def g\n  def h\n    1\n  end\nend\n",
     );
+}
+
+#[test]
+fn second_names_of_types() {
+    check(
+        "type  Rows=Array( Int )\ninternal   type Pairs( T )=Array((T,T))\nmodule A\n\
+         type Act=Int->Int\nend\ntype=5\n",
+        "type Rows = Array(Int)\ninternal type Pairs(T) = Array((T, T))\nmodule A\n  \
+         type Act = Int -> Int\nend\ntype = 5\n",
+    );
+    check_same("type Rows =\n  Array(Int)\nputs 1\n");
 }

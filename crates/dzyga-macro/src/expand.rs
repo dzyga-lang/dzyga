@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dzyga_interp::{Asked, Code, MacroEnv, STOPPED, Stop, TextParts, Value, run_macro};
+use dzyga_interp::{
+    Asked, Code, MACRO_STEPS, MacroEnv, STOPPED, Stop, TOO_LONG, TextParts, Value, run_macro,
+};
 use dzyga_ir::{MacroProgram, lower_macros};
 use dzyga_syntax::ast::{self, ExprKind, Macro, Quote, StrPiece};
 use dzyga_syntax::names::{self, Found, Origins, name_places};
@@ -246,7 +248,14 @@ impl Expander {
             part
         };
         let is_used = self.known.names.used.contains_key(&INPUTS) || around.stop.is_some();
-        read_unsure(&names, is_used, part).map(|read| read.tree)
+        let tree = read_unsure(&names, is_used, part)?.tree;
+        match tree.body.last().and_then(fields_to_come) {
+            Some(error) => Err(Broken {
+                errors: vec![error],
+                unfinished: true,
+            }),
+            None => Ok(tree),
+        }
     }
 
     /// Remembers the macros of this input and expands calls in it. It is the last text of
@@ -1023,6 +1032,10 @@ fn stopped(
         let text = format!("macro `{name}` was stopped: it works for too long");
         return now.error(call.head, text);
     }
+    if error.message == TOO_LONG {
+        let text = format!("macro `{name}` was stopped: it did not end in {MACRO_STEPS} steps");
+        return now.error(call.head, text);
+    }
     if let Some((id, needs)) = asked(args) {
         let needs = match needs {
             Asked::Text => "a string here",
@@ -1043,4 +1056,23 @@ fn stopped(
         ),
         ..error
     }
+}
+
+/// `struct Box(T)` typed as the last line: one capital letter is a parameter, and fields come next.
+/// In a file they are already there.
+fn fields_to_come(last: &ast::Expr) -> Option<Error> {
+    let ExprKind::Class(class) = &last.kind else {
+        return None;
+    };
+    let inside = class.fields.first().filter(|_| class.is_wrapper)?;
+    let ast::TypeKind::Named { path, args } = &inside.ty.kind else {
+        return None;
+    };
+    let is_letter = path.len() == 1 && path[0].len() == 1 && args.is_empty();
+    // The body is empty, so nothing stands after the parenthesis.
+    let is_short = last.span.end <= inside.span.end + 1;
+    (is_letter && is_short).then(|| Error {
+        span: last.span,
+        message: format!("`struct {}({})` needs fields", class.name, path[0]),
+    })
 }

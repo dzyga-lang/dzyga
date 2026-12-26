@@ -397,6 +397,20 @@ fn arguments_are_checked_at_the_call() {
 }
 
 #[test]
+fn field_to_s_of_a_dynamic_class() {
+    for field in ["to_s : String = 5", "lazy to_s : String = 5"] {
+        let lib = format!("# dynamic\nclass B < A\n  {field}\nend\ndef made : A\n  B.new\nend");
+        let main = "class A\nend\ndef text(a : A) : String\n  a.to_s\nend\n\
+                    def size(a : T) : Int forall T\n  a.to_s.size\nend\n";
+        for call in ["text", "size"] {
+            let main = format!("{main}puts {call}(made.as(A))");
+            let parts = ["`to_s` of class `B`", "Int", "String"];
+            check_panic(&lib, &main, "", "a.to_s", &parts);
+        }
+    }
+}
+
+#[test]
 fn fields_are_checked() {
     let lib = "class User\n  writable age : Int\nend\nclass Setter\n  def age=(n : Int)\n    puts n\n  \
                end\nend\nstruct Point\n  x : Int\nend";
@@ -2156,5 +2170,41 @@ fn key_of_a_dynamic_actor() {
         "Wallet.at(5).go",
         "self.id",
         &["`key`", "cannot be changed"],
+    );
+}
+
+// `struct OrderId(Int)`
+
+#[test]
+fn struct_of_one_value() {
+    let ids = "struct OrderId(Int)\nstruct UserId(Int)\ndef block(id : UserId)\nend\n\
+               def show(id : OrderId) : String\n  \"order #{id}\"\nend\n";
+    let dynamic = |code: &str| format!("# dynamic\ndef f(id) : Dynamic\n  {code}\nend");
+    let call = "id = OrderId.new(5)\nputs f(id).as(String)";
+    // The program itself is `main.dzg`, and the types are there too.
+    check(&dynamic("show(id)"), &format!("{ids}{call}"), "order 5\n");
+    for (code, words) in [
+        ("block(id)", &["UserId", "OrderId"][..]),
+        ("show(5)", &["OrderId", "Int"]),
+        ("OrderId.new(\"a\")", &["Int", "String"]),
+    ] {
+        let main = format!("{ids}{call}");
+        let End::Output(_, Some((place, message))) = launch(&dynamic(code), &main) else {
+            panic!("{code}: {:?}", launch(&dynamic(code), &main));
+        };
+        assert!(message.starts_with("TypeError: "), "{place}: {message}");
+        for word in words {
+            assert!(message.contains(word), "{message}");
+        }
+    }
+    // Back: the value of a dynamic file is checked.
+    let lib = "# dynamic\ndef five : Dynamic\n  5\nend\ndef id : Dynamic\n  OrderId.new(5)\nend";
+    check(lib, &format!("{ids}puts show(id.as(OrderId))"), "order 5\n");
+    check_panic(
+        lib,
+        &format!("{ids}five.as(OrderId)"),
+        "",
+        "five.as(OrderId)",
+        &["OrderId", "Int 5"],
     );
 }

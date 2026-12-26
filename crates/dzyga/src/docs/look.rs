@@ -214,7 +214,10 @@ impl<'a> Docs<'a> {
             })
         };
 
+        // In `struct OrderId(Int)` the place of the field has the name of its type.
+        let is_named = |entry: &&Entry| !matches!(entry.declared.kind, DeclaredKind::Field(field) if field.is_unnamed());
         let declared = self.entries.iter().filter(|entry| !entry.from_macro);
+        let declared = declared.filter(is_named);
         let mut declared = declared.filter(|entry| self.name_place(entry).start == span.start);
         if let Some(entry) = declared.next() {
             let entries = if entry.is_module() {
@@ -302,8 +305,10 @@ impl<'a> Docs<'a> {
             DeclaredKind::Module(module) => module.name_span,
             DeclaredKind::Decorator(one) => one.name_span,
             DeclaredKind::Macro(one) => one.name_span,
+            DeclaredKind::Field(field) if field.is_unnamed() => field.span,
             DeclaredKind::Field(field) => at_start(field.span),
             DeclaredKind::Variant(variant) => at_start(variant.span),
+            DeclaredKind::TypeName(one) => one.name_span,
             DeclaredKind::Const(expr) => match &expr.kind {
                 ExprKind::Assign { target, .. } => target.span,
                 ExprKind::Table(table) => table.name_span,
@@ -321,7 +326,11 @@ impl<'a> Docs<'a> {
     /// A type, a module or a constant with this name as the code inside `near` sees it.
     fn constant(&self, name: &str, near: &str) -> Vec<&Entry<'a>> {
         let is_constant = |entry: &&Entry| {
-            entry.is_type() || matches!(entry.declared.kind, DeclaredKind::Const(_))
+            entry.is_type()
+                || matches!(
+                    entry.declared.kind,
+                    DeclaredKind::Const(_) | DeclaredKind::TypeName(_)
+                )
         };
         for full in names_near(name, near) {
             let own: Vec<&Entry> = self.named(&full).filter(is_constant).collect();
@@ -397,9 +406,9 @@ impl<'a> Docs<'a> {
         }
         let (path, start) = word.path(back)?;
         let types = self.constant(&path, &around.path);
-        let ty = types.into_iter().find(|entry| entry.is_type())?;
+        let mut names = types.into_iter().map(|entry| &entry.declared.name);
         Some(Owner {
-            ty: ty.declared.name.clone(),
+            ty: names.find_map(|name| self.real_type(name))?,
             on_class: true,
             start,
         })

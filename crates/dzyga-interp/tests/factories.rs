@@ -637,3 +637,11 @@ fn dynamic_files() {
     let files = [("a.dzg", &**class), ("f.dzg", factory), ("t.dzg", tests)];
     check_files(&files, &["5\n5\n2\n"]);
 }
+
+#[test]
+fn struct_of_one_value() {
+    let source = "struct OrderId(Int)\nstruct Order\n  id : OrderId\nend\nfactory Order do\n  \
+                  id = sequence { |n| OrderId.new(n) }\nend\n\
+                  test \"a\" do\n  puts build(Order).id, build(Order)\nend\n";
+    check(source, &["1\nOrder(id: OrderId(2))\n"]);
+}

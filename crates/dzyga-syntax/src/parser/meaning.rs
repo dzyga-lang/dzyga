@@ -59,7 +59,7 @@ pub(super) fn made(tokens: &[Token], origins: &Origins) -> Made {
                 let word_before = |words: &[&str]| words.contains(&word.as_str());
                 let declares = match next.map(|next| &next.kind) {
                     Some(TokenKind::Const(_)) => {
-                        word_before(&["error", "actor", "config", "shared"])
+                        word_before(&["error", "actor", "config", "shared", "type"])
                     }
                     Some(TokenKind::Name(_)) => word_before(&["let", "matcher", "decorator"]),
                     _ => false,

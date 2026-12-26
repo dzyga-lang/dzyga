@@ -146,6 +146,9 @@ impl Code<'_, '_> {
             self.value(&format!("call ptr {to_s}({args}ptr {pointer})"))
         } else if ty == Ty::Text && self.stored[value] == Ty::Text {
             self.load(value)
+        } else if self.module.unwrapped(self.stored[value]) == Ty::Text {
+            let pointer = self.pointer(value);
+            self.value(&format!("load ptr, ptr {pointer}"))
         } else if ty == Ty::Nil {
             self.module.string("")
         } else {

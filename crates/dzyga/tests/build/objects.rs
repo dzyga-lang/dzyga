@@ -702,9 +702,12 @@ end
 a = A.new(to_s: "mine")
 puts a.to_s, a, "#{a}", a.size
 class B
-  to_s : Int
+  private to_s : String
+  def text : String
+    to_s
+  end
 end
-puts B.new(to_s: 4).to_s
+puts B.new(to_s: "own").text
 class C
   n : Int = 5
   private m : Int = 6

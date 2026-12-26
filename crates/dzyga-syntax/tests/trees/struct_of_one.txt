@@ -1,0 +1,38 @@
+struct OrderId(value : Int)
+end
+struct UserId(value : Int)
+end
+struct Email(value : String)
+  invariant value.include?(<"@">)
+  def domain() : String { value.split(<"@">)[1] }
+  def self.parse(text : String) : Email { new($text.strip()) }
+end
+struct Money(value : Int)
+  include Comparable
+  def +(other : Money) : Money { Money.new((value + $other.value())) }
+  def <=>(other : Money) : Int { (value <=> $other.value()) }
+end
+struct Order
+  id : OrderId
+  user : UserId
+  email : Email?
+  include Json
+end
+def link(id : OrderId) : String { <"/orders/" #{$id}> }
+def kind(id : OrderId) : String { case $id in OrderId(value: 0) { <"draft"> } in OrderId(value: $n) { <"order number " #{$n}> } }
+id = OrderId.new(5)
+puts($id, [$id])
+puts(link($id))
+puts(OrderId.new(($id.value() + 1)))
+puts(kind($id), kind(OrderId.new(0)))
+puts(($id == OrderId.new(5)))
+names = hash{$id => <"tea">}
+puts(($names[OrderId.new(5)] ?? <"unknown">))
+prices = [Money.new(300), Money.new(120)]
+puts($prices.min(), $prices.sort(), ($prices[0] + $prices[1]))
+email = Email.parse(<" anya@example.com ">)
+puts($email.domain())
+begin { Email.new(<"anya">) } rescue $e : InvariantError { puts(<"not an email">) }
+order = Order.new(id: $id, user: UserId.new(7), email: $email)
+puts($order.to_json())
+puts(JSON.parse(<"{\"id\":6,\"user\":7,\"email\":null}">, Order))

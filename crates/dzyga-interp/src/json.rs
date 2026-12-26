@@ -57,6 +57,9 @@ fn write_value(
     match value.inner() {
         Value::Array(array) => write_array(program, array, depth, out),
         Value::Hash(table) => write_hash(program, table, depth, out),
+        Value::Struct(object) if program.classes[object.class].is_wrapper => {
+            write_value(program, &object.get(0, program)?, depth, out)
+        }
         Value::Object(object) | Value::Struct(object) if program.classes.has_json(object.class) => {
             write_object(program, object, depth, out)
         }
@@ -499,6 +502,11 @@ impl Plan<'_> {
         match (want, tree) {
             (Ty::Array(id), Tree::Array(items)) => self.array(want, types.item(id), items),
             (Ty::Hash(_), Tree::Object(pairs)) => self.hash(want, pairs),
+            (Ty::Struct(id), tree) if let Some(ty) = self.program.classes[id].wrapped() => {
+                self.add(ty, tree)?;
+                self.steps.push(Make::Object(want, vec![true]));
+                Ok(())
+            }
             (Ty::Class(id) | Ty::Struct(id), Tree::Object(pairs)) => self.object(want, id, pairs),
             _ => self.plain(want, tree),
         }
@@ -783,6 +791,7 @@ impl Unfinished {
         object.check_ready(program)?;
         if !std::mem::replace(&mut self.is_checked, true)
             && let Some(guard) = Guard::of_new(program, &self.object)
+                .or_else(|| Guard::of_wrapper(program, &self.object))
         {
             return Ok(Some(Box::new(Frame::guarded_by(guard))));
         }

@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use dzyga_syntax::{Keyword, Op, StrPart, Token, TokenKind, lex};
+use dzyga_syntax::{Keyword, Op, StrPart, Token, TokenKind, indent, lex};
 
 /// One level.
 pub const INDENT: &str = "  ";
@@ -19,10 +19,12 @@ const DECLARATIONS: [&str; 6] = [
 
 /// How many bodies and brackets are open at the end of this text.
 pub fn depth(text: &str) -> usize {
-    depth_of(&lex(text).tokens)
+    depth_of(text, &lex(text).tokens)
 }
 
-fn depth_of(tokens: &[Token]) -> usize {
+/// `tokens` are from this text.
+fn depth_of(text: &str, tokens: &[Token]) -> usize {
+    let is_one_line = |at| dzyga_syntax::is_one_line(tokens, at, |place| indent(text, place));
     let mut depth = 0_usize;
     for (at, token) in tokens.iter().enumerate() {
         match &token.kind {
@@ -31,6 +33,7 @@ fn depth_of(tokens: &[Token]) -> usize {
                 depth = depth.saturating_sub(1);
             }
             _ if is_only_name(tokens, at) => {}
+            TokenKind::Keyword(Keyword::Struct) if is_one_line(at) => {}
             TokenKind::Keyword(Keyword::End) => depth = depth.saturating_sub(1),
             _ if opens_body(tokens, at) => depth += 1,
             _ => {}
@@ -391,7 +394,7 @@ pub fn own_names(before: &str) -> (Vec<String>, bool) {
             _ => {}
         }
     }
-    let in_def = last_def.is_some_and(|at| depth_of(&tokens[at..]) > 0);
+    let in_def = last_def.is_some_and(|at| depth_of(before, &tokens[at..]) > 0);
     (names, in_def)
 }
 

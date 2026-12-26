@@ -228,15 +228,16 @@ fn fields_with_names_of_methods() {
 end
 
 struct N
-  to_s : Int
+  to_s : String
 end
 
 struct Box(T)
-  to_s : T
+  item : T
+  to_s : String
 end
 
 def quiet(n : N) : Int
-  n.to_s * 2
+  n.to_s.size * 2
 end
 
 s = S.new(to_s: "field", hash: 5, size: 6, join: "j")
@@ -251,13 +252,12 @@ maybe : S? = s
 puts maybe?.to_s
 puts [s].map { |one| one.to_s }
 puts [s].to_s
-n = N.new(to_s: 5)
-n.to_s += 1
-puts n.to_s + 1
+n = N.new(to_s: "n")
+n.to_s = "nn"
+puts n.to_s.size
 puts quiet(n)
 puts n
-puts Box(Float).new(to_s: 1.5).to_s
-puts Box(String).new(to_s: "in a box").to_s.size"##;
+puts Box(Float).new(item: 1.5, to_s: "in a box").to_s"##;
     let output = "field\n11\nj\nS(to_s: \"field\", hash: 5, size: 6, join: \"j\")\n";
     let printed = same_with_gc("to_s_fields", source);
     assert!(printed.starts_with(output), "{printed}");

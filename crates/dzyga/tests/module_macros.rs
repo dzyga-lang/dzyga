@@ -1531,3 +1531,25 @@ fn describe_and_it_of_a_spin() {
     let folder = save("rspec", &[("app/int_test.dzg", TESTS)]);
     check_tests(&folder, "int_test.dzg", &["works"]);
 }
+
+#[test]
+fn macro_of_a_module_that_never_ends() {
+    let code = "  macro forever(x)\n    loop { }\n  end\n\n  macro through(x)\n    quote\n      \
+                forever($x)\n    end\n  end\n";
+    let spec = spec_with(code);
+    for (name, main) in [
+        ("forever", "puts 1\nSpec.forever(3)\n"),
+        ("forever_use", "use Spec\nthrough(3)\n"),
+    ] {
+        let files = [("app/main.dzg", main), ("spec/spec.dzg", &spec)];
+        let words = ["macro `forever` was stopped", "10000000 steps"];
+        for command in ["check", "run"] {
+            check_error(
+                &save(name, &files),
+                &[command, "main.dzg"],
+                "main.dzg:2:1",
+                &words,
+            );
+        }
+    }
+}

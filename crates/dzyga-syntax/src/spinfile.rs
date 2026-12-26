@@ -19,22 +19,49 @@ const LIST: &str = "write the environments like this: `environments :development
 
 const RUST: &str = "write the folder of the Rust crate like this: `rust \"rust\"`";
 
-/// Modules of the language besides its types. A spin cannot have such a module.
+/// Names of the language besides its types. A module of a spin with such a name would hide it.
 const TAKEN: &[&str] = &[
+    "ARGS",
+    "ENV",
     "Log",
     "Events",
     "File",
+    "JSON",
     "Dzyga",
     "Kernel",
     "Root",
-    "Error",
     "Comparable",
     "Enumerable",
+    "Json",
+    "JsonError",
+    "InputError",
+    "ActorError",
     "ActorDown",
     "ActorTimeout",
+    "CodeError",
+    "IndexError",
+    "MathError",
+    "ZeroDivisionError",
+    "OverflowError",
+    "CallError",
+    "NoMethodError",
+    "TypeError",
+    "ContractError",
+    "RequiresError",
+    "EnsuresError",
+    "InvariantError",
+    "ChangedWhileReadError",
+    "EmptyError",
+    "ParseError",
+    "PanicError",
+    "MatchError",
+    "RecursionError",
+    "ReadOnlyError",
+    "NoValueError",
+    "DeadlockError",
     "Duration",
-    "InputError",
     "RustError",
+    "BorrowError",
 ];
 
 /// What `Spinfile` says about the project.

@@ -26,6 +26,7 @@ impl Context {
         let json = Json {
             types: &self.types,
             has_json: &|id| classes.has_json(id),
+            wrapped: &|id| classes[id].wrapped(),
             data: &|id| enums[id].with_data(),
             name: &|ty| self.type_name(ty),
             has_type: &|param| self.typed_params.contains(&param),

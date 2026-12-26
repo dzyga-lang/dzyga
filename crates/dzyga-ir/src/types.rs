@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dzyga_syntax::ast::{ClassKind, Type, TypeKind};
-use dzyga_syntax::{Error, Span, bang_hint};
+use dzyga_syntax::{Error, Span, VALUE, bang_hint};
 
 pub use self::collections::{
     Parts, block_methods, block_of, builtin_methods, changes_literals, common, compared_place,
@@ -490,7 +490,22 @@ pub fn advice(classes: &Classes, enums: &Enums, types: &Types, want: Ty, got: Ty
         return ". It can be `nil`: check it with `if` or write a value for `nil` after `??`"
             .into();
     }
-    match (types.without_nil(want), inner) {
+    let place = types.without_nil(want);
+    let wrapped = |ty| match ty {
+        Ty::Struct(id) => classes[id].wrapped().filter(|ty| ty.is_known()),
+        _ => None,
+    };
+    if inner.is_known() && inner != Ty::Dynamic {
+        if let (Ty::Struct(id), Some(value)) = (place, wrapped(place))
+            && accepts(classes, types, value, inner)
+        {
+            return format!(", write `{}.new(...)`", classes[id].name);
+        }
+        if wrapped(inner).is_some_and(|value| accepts(classes, types, place, value)) {
+            return format!(", write `.{VALUE}`");
+        }
+    }
+    match (place, inner) {
         (_, Ty::Dynamic) => {
             let want = type_name(classes, enums, types, want);
             format!(". Tell its type: `.as({want})`")
@@ -1226,7 +1241,7 @@ impl Known<'_> {
     fn on_future(&self, receiver: Ty, answer: &FunctionType, call: &Dotted) -> Outcome {
         match call.name {
             AWAIT => {}
-            "to_s" => return self.common(call),
+            "to_s" => return self.common(receiver, call),
             name if is_by_name(name) => return Err(only_dynamic(name).into()),
             name => {
                 let receiver = self.name(receiver);
@@ -1368,8 +1383,9 @@ impl Known<'_> {
 
     fn unfit(&self, want: Ty, got: Ty, value: VarId, what: &str) -> Problem {
         let advice = advice(self.classes, self.enums, self.types, want, got);
-        let (want, got) = (self.name(want), self.name(got));
-        let message = format!("{what}expected `{want}`, but this is `{got}`{advice}");
+        let want = self.types.with_second_name(want, self.name(want));
+        let got = self.name(got);
+        let message = format!("{what}expected {want}, but this is `{got}`{advice}");
         self.wrong_place(value, message)
     }
 
@@ -1441,7 +1457,7 @@ impl Known<'_> {
                 }
                 return Ok(Ty::Struct(id));
             }
-            Use::Common => return self.common(call),
+            Use::Common => return self.common(Ty::of_class(class.kind, id), call),
         };
         let title = format!("`{name}` of {}", class.title());
         let fits = |param: &MethodParam, arg: usize| {
@@ -1476,7 +1492,10 @@ impl Known<'_> {
     }
 
     /// The built-in `to_s` and `hash`.
-    fn common(&self, call: &Dotted) -> Outcome {
+    fn common(&self, receiver: Ty, call: &Dotted) -> Outcome {
+        if call.name == TO_JSON && receiver.class().is_some() {
+            self.check_json(receiver)?;
+        }
         if !call.args.is_empty() {
             return Err(wrong_count(call.name, 0, 0).into());
         }
@@ -1494,7 +1513,7 @@ impl Known<'_> {
     fn special(&self, receiver: Ty, call: &Dotted) -> Outcome {
         let name = call.name;
         if matches!(name, "to_s" | "hash") || is_to_json(receiver, name) {
-            return self.common(call);
+            return self.common(receiver, call);
         }
         let hint = match receiver {
             Ty::Enum(_) => ", get the data of a variant with an `in` branch",
@@ -1813,6 +1832,7 @@ impl Known<'_> {
         let json = Json {
             types: self.types,
             has_json: &|id| self.classes.has_json(id),
+            wrapped: &|id| self.classes[id].wrapped(),
             has_type: &|_| false,
             data: &|_| None,
             name: &|ty| self.name(ty),
