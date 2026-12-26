@@ -16,6 +16,12 @@ pub struct Report<'a> {
     file: Option<usize>,
     /// Groups whose names are already printed, from the outside in.
     open: Vec<ClassId>,
+    totals: &'a mut Totals,
+}
+
+/// What stands at the end, about the tests of all programs.
+#[derive(Default)]
+pub struct Totals {
     /// Titles of failed tests and their failures.
     failed: Vec<(String, Vec<String>)>,
     /// How many tests there were.
@@ -25,21 +31,20 @@ pub struct Report<'a> {
 }
 
 impl<'a> Report<'a> {
-    pub fn new(program: &'a Program, sources: &'a Sources, with_files: bool) -> Self {
+    pub fn new(
+        program: &'a Program,
+        sources: &'a Sources,
+        with_files: bool,
+        totals: &'a mut Totals,
+    ) -> Self {
         Self {
             program,
             sources,
             with_files,
             file: None,
             open: Vec::new(),
-            failed: Vec::new(),
-            count: 0,
-            has_skipped: false,
+            totals,
         }
-    }
-
-    pub fn has_failed(&self) -> bool {
-        !self.failed.is_empty()
     }
 
     /// The line of a test, above it a new file and new groups, below it its output.
@@ -71,10 +76,10 @@ impl<'a> Report<'a> {
 
         let indent = "  ".repeat(outside + groups.len());
         if let Some(reason) = outcome.skipped {
-            self.has_skipped = true;
+            self.totals.has_skipped = true;
             return writeln!(out, "{indent}- {name}: not checked, {reason}");
         }
-        self.count += 1;
+        self.totals.count += 1;
         let passed = outcome.failures.is_empty();
         let mark = if passed { '✓' } else { '✗' };
         writeln!(out, "{indent}{mark} {name}")?;
@@ -89,7 +94,8 @@ impl<'a> Report<'a> {
             writeln!(out, "{indent}  | ... the rest is not shown")?;
         }
         if !passed {
-            self.failed.push((self.title(job), outcome.failures));
+            let title = self.title(job);
+            self.totals.failed.push((title, outcome.failures));
         }
         Ok(())
     }
@@ -114,6 +120,12 @@ impl<'a> Report<'a> {
                 format!("{} ({})", check.name, place(job.place(self.sources)))
             }
         }
+    }
+}
+
+impl Totals {
+    pub fn has_failed(&self) -> bool {
+        !self.failed.is_empty()
     }
 
     /// The section about failed tests and the number of tests.

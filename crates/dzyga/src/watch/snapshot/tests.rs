@@ -323,6 +323,8 @@ fn snapshot(files: &[(&str, u64)]) -> Snapshot {
         real: Some("main".into()),
         root: Some("".into()),
         spins: Vec::new(),
+        top: None,
+        gaps: Vec::new(),
         files: files.collect(),
         read: BTreeMap::new(),
     }

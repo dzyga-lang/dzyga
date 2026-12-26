@@ -27,8 +27,8 @@ pub use ruby::ruby_hint;
 pub use similar::similar;
 pub use sources::{Copied, Expanded, Expansion, Layer, SourceFile, Sources, Spin, without_marks};
 pub use spinfile::{
-    Needed, Origin, RustFolder, Spinfile, Spinspec, module_of, parse_spinfile, parse_spinfile_at,
-    parse_spinspec_at, wrong_name,
+    MemberPath, Members, Needed, Origin, RustFolder, Spinfile, Spinspec, find_members, module_of,
+    parse_spinfile, parse_spinfile_at, parse_spinspec_at, wrong_name,
 };
 pub use style::Style;
 pub use token::{Keyword, Op, Span, StrPart, Token, TokenKind};
