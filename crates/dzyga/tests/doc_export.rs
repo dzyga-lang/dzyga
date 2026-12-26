@@ -265,7 +265,7 @@ macro i
 end
 decorator j
   around do |call|
-    try call.run
+    call.run
   end
 end
 ";
@@ -412,7 +412,7 @@ fn page_of_a_class() {
 fn directly_in_a_file() {
     let source = "# At most.\nLIMIT = 5\n# Adds.\ndef with_fee(sum : Int) : Int\n  sum\nend\n\
                   # Makes.\nmacro nothing(name)\n  quote\n  end\nend\n\
-                  # Writes.\ndecorator logged\n  around do |call|\n    try call.run\n  end\nend\n";
+                  # Writes.\ndecorator logged\n  around do |call|\n    call.run\n  end\nend\n";
     let folder = save("top", &[("a.dzg", source)]);
     let index = &site(&folder)["index.html"];
     let parts = [

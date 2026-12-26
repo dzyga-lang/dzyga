@@ -35,7 +35,7 @@ module Library
     end
 
     def lend(code : String, reader : Reader) : Loan raises UnknownBook, NoCopies, Refused
-      book = try find(code)
+      book = find(code)
       reason = refusal(book, reader)
       raise Refused.new(reader:, reason:) if reason != nil
       if available(book) == 0
@@ -50,7 +50,7 @@ module Library
 
     # Returns what the reader has to pay for this book, nil if the reader does not have it.
     def give_back(code : String, reader : Reader) : Int? raises UnknownBook
-      book = try find(code)
+      book = find(code)
       loan = loans.select { |l| l.book == book && l.reader == reader }.first
       return nil if loan == nil
       loans = loans.select { |l| l.book != book || l.reader != reader }
@@ -68,7 +68,7 @@ module Library
     end
 
     def search(&fits : Book -> Bool) : Array(Book)
-      try books.values.select(&fits)
+      books.values.select(&fits)
     end
 
     def most_popular : Book?

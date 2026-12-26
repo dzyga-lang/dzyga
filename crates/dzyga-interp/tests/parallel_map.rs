@@ -72,8 +72,8 @@ fn other_collections() {
         "class Bag
   include Enumerable(Int)
   def each(&block : Int -> nil)
-    try block.call(5)
-    try block.call(6)
+    block.call(5)
+    block.call(6)
   end
 end
 empty : Array(Int) = []
@@ -103,7 +103,7 @@ fn super_in_an_own_method() {
         "class Bag
   include Enumerable(Int)
   def each(&block : Int -> nil)
-    try block.call(5)
+    block.call(5)
   end
   def parallel_map(limit : Int, &block : Int -> Int) : Array(Int)
     puts limit
@@ -152,7 +152,7 @@ fn first_error() {
     check(
         &format!(
             "{FIND}begin
-  try [1, 2, 3].parallel_map(limit: 1) {{ |n| try find(n) }}
+  [1, 2, 3].parallel_map(limit: 1) {{ |n| find(n) }}
 rescue NotFound
   puts \"none\"
 end"
@@ -303,7 +303,7 @@ puts all",
 fn generic_function() {
     check(
         "def twice(items : Array(T), &block : T -> T) : Array(T) forall T
-  try items.parallel_map(limit: 2) { |item| [item] }.map { |one| try block.call(one[0]) }
+  items.parallel_map(limit: 2) { |item| [item] }.map { |one| block.call(one[0]) }
 end
 puts twice([1, 2]) { |n| n * 2 }",
         "[2, 4]\n",
@@ -390,7 +390,7 @@ fn passed_block() {
     let source = |code: &str| {
         format!(
             "def each_one(&block : Int -> Int) : Array(Int)
-  try [1, 2].parallel_map(limit: 2, &block)
+  [1, 2].parallel_map(limit: 2, &block)
 end
 puts each_one {{ |n| {code} }}"
         )

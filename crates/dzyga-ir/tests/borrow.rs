@@ -260,7 +260,7 @@ fn borrowed_array_is_not_saved() {
         fine(&format!("{kind} Last\n  {own}\nend"));
     }
     let own_block = "def f(list : borrow Array(Int), &block : (Array(Int)) -> nil)\n  \
-                     try block.call(list)\nend";
+                     block.call(list)\nend";
     wrong(own_block, "list", &["`list`", "cannot be saved"]);
 }
 

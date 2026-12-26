@@ -69,7 +69,7 @@ fn operators_and_methods_of_a_class() {
     items.last
   end
   def each(&block : T -> nil)
-    try items.each { |item| try block.call(item) }
+    items.each { |item| block.call(item) }
   end
   def ==(other : Stack(T)) : Bool
     top == other.top
@@ -134,8 +134,8 @@ end
 puts swap((1, "a"))
 def group(items : Array(T), &key : T -> K) : Hash(K, Array(T)) forall T, K
   result : Hash(K, Array(T)) = {}
-  try items.each do |item|
-    k = try key.call(item)
+  items.each do |item|
+    k = key.call(item)
     list = result[k] ?? []
     list << item
     result[k] = list
@@ -191,7 +191,7 @@ def div(a : Int, b : Int) : Result(Int, String)
 end
 def map(r : Result(T, E), &f : T -> U) : Result(U, E) forall T, U, E
   case r
-  in :ok(value) then Result(U, E).ok(try f.call(value))
+  in :ok(value) then Result(U, E).ok(f.call(value))
   in :bad(error) then Result(U, E).bad(error)
   in :empty then Result(U, E).empty
   end
@@ -218,7 +218,7 @@ class List(T)
     result = List(U).new
     node = head
     while node != nil
-      result.add(try block.call(node.value))
+      result.add(block.call(node.value))
       node = node.more
     end
     result
@@ -227,7 +227,7 @@ class List(T)
     acc = start
     node = head
     while node != nil
-      acc = try block.call(acc, node.value)
+      acc = block.call(acc, node.value)
       node = node.more
     end
     acc
@@ -248,7 +248,7 @@ class Cache(K, V)
   def fetch(key : K, &make : () -> V) : V
     known = data[key]
     return known if known != nil
-    value = try make.call
+    value = make.call
     data[key] = value
     value
   end
@@ -315,26 +315,26 @@ class Tree(K, V)
   key : K
   value : V
   def insert(k : K, v : V, &less : (K, K) -> Bool)
-    if try less.call(k, key)
+    if less.call(k, key)
       node = left
       if node != nil
-        try node.insert(k, v, &less)
+        node.insert(k, v, &less)
       else
         left = Tree(K, V).new(key: k, value: v)
       end
     else
       other = right
       if other != nil
-        try other.insert(k, v, &less)
+        other.insert(k, v, &less)
       else
         right = Tree(K, V).new(key: k, value: v)
       end
     end
   end
   def each(&block : (K, V) -> nil)
-    try left?.each(&block)
-    try block.call(key, value)
-    try right?.each(&block)
+    left?.each(&block)
+    block.call(key, value)
+    right?.each(&block)
   end
 end
 t = Tree(Int, String).new(key: 5, value: "five")
@@ -368,7 +368,7 @@ error Bad
   value : Int
 end
 def attempt(&f : () -> T) : T? forall T
-  try f.call
+  f.call
 rescue Error
   nil
 end
@@ -377,7 +377,7 @@ def risky(n : Int) : Int raises Bad
   raise Bad.new(value: n) if n > 1
   n
 end
-puts try attempt { try risky(5) } ?? 7
+puts attempt { risky(5) } ?? 7
 "##,
         r##"3 three
 5 five

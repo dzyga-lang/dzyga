@@ -80,7 +80,7 @@ class Lexer
         next
       end
       token = if digit?(char)
-        try number
+        number
       elsif letter?(char)
         Token.name(take { |c| letter?(c) || digit?(c) })
       else
@@ -109,7 +109,7 @@ class Lexer
 
   def take(&fits : String -> Bool) : String
     text = ""
-    while position < source.size && (try fits.call(source[position]))
+    while position < source.size && fits.call(source[position])
       text = "#{text}#{source[position]}"
       position += 1
     end
@@ -134,7 +134,7 @@ class Parser
   private position : Int = 0
 
   def parse : Expr raises SyntaxError
-    result = try expression(0)
+    result = expression(0)
     raise error("an operator is expected") if position < tokens.size
     result
   end
@@ -142,14 +142,14 @@ class Parser
   private
 
   def expression(minimum : Int) : Expr raises SyntaxError
-    left = try prefix
+    left = prefix
     while true
       operator = next_operator
       return left if operator == nil
       priority = PRIORITY[operator] ?? 0
       return left if priority <= minimum
       position += 1
-      right = try expression(operator == "^" ? priority - 1 : priority)
+      right = expression(operator == "^" ? priority - 1 : priority)
       left = Expr.binary(operator, left, right)
     end
   end
@@ -160,11 +160,11 @@ class Parser
     position += 1
     case token
       in :number(value) then Expr.number(value)
-      in :operator("-") then Expr.negative(try expression(UNARY))
+      in :operator("-") then Expr.negative(expression(UNARY))
       in :name(name)
-        accept(:open) ? Expr.call(name, try arguments) : Expr.variable(name)
+        accept(:open) ? Expr.call(name, arguments) : Expr.variable(name)
       in :open
-        inside = try expression(0)
+        inside = expression(0)
         raise error("`)` is expected") if !accept(:close)
         inside
       in _
@@ -176,9 +176,9 @@ class Parser
   def arguments : Array(Expr) raises SyntaxError
     args : Array(Expr) = []
     return args if accept(:close)
-    args << (try expression(0))
+    args << expression(0)
     while accept(:comma)
-      args << (try expression(0))
+      args << expression(0)
     end
     raise error("`)` is expected") if !accept(:close)
     args
@@ -209,16 +209,16 @@ class Calculator
   private functions : Hash(String, Array(Float) -> Float raises MathError) = {
     "abs" => ->(args) { args[0].abs },
     "max" => ->(args) { args[0] > args[1] ? args[0] : args[1] },
-    "sqrt" => ->(args) { try square_root(args[0]) },
+    "sqrt" => ->(args) { square_root(args[0]) },
     # workaround: Array(Float)#sum of an empty array is an Int
     "sum" => ->(args) { 0.0 + args.sum },
   }
 
   def run(line : String) : Float raises SyntaxError, MathError
-    tokens = try Lexer.new(source: chars(line)).tokens
+    tokens = Lexer.new(source: chars(line)).tokens
     name = assigned_name(tokens)
     tokens = tokens[2..] if name != nil
-    value = try evaluate(try Parser.new(tokens:).parse)
+    value = evaluate(Parser.new(tokens:).parse)
     variables[name] = value if name != nil
     value
   end
@@ -241,12 +241,12 @@ class Calculator
     in :number(value) then value
     in :variable(name)
       variables[name] ?? raise MathError.new(message: "unknown variable `#{name}`")
-    in :negative(inside) then -(try evaluate(inside))
+    in :negative(inside) then -evaluate(inside)
     in :binary(operator, left, right)
-      try binary(operator, try evaluate(left), try evaluate(right))
+      binary(operator, evaluate(left), evaluate(right))
     in :call(name, args)
       function = functions[name] ?? raise MathError.new(message: "unknown function `#{name}`")
-      try function.call(try args.map { |arg| try evaluate(arg) })
+      function.call(args.map { |arg| evaluate(arg) })
   end
 
   private def binary(operator : String, a : Float, b : Float) : Float raises MathError
@@ -255,7 +255,7 @@ class Calculator
       in "-" then a - b
       in "*" then a * b
       in "/" then b == 0 ? raise MathError.new(message: "division by zero") : a / b
-      in "^" then try power(a, b)
+      in "^" then power(a, b)
       in _   then panic "unknown operator `#{operator}`"
     end
   end
@@ -291,7 +291,7 @@ calculator = Calculator.new
 number = 0
 while true
   # workaround: no `while line = gets`
-  line = try gets
+  line = gets
   break if line == nil
   number += 1
   line = line.strip
@@ -302,7 +302,7 @@ while true
     next
   end
   begin
-    puts "#{line} => #{show(try calculator.run(line))}"
+    puts "#{line} => #{show(calculator.run(line))}"
   rescue e : SyntaxError
     puts line
     puts "#{join((1...e.column).map { |_| " " }, "")}^ #{e.problem}"

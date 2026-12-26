@@ -1,7 +1,7 @@
 # A library: readers take books, are late, and pay fines.
 
 def try_to_lend(catalog : Library::Catalog, code : String, reader : Library::Reader)
-  loan = try catalog.lend(code, reader)
+  loan = catalog.lend(code, reader)
   puts "day #{catalog.today}: #{reader.name} takes #{loan.book} until day #{loan.due}"
 rescue e : Library::Refused
   puts "day #{catalog.today}: #{e.message}"

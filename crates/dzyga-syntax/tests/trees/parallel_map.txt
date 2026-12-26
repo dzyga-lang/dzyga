@@ -3,10 +3,10 @@ error NotFound
 end
 PAGES = hash{<"/"> => <"Welcome">, <"/about"> => <"About us">, <"/news"> => <"News of the day">}
 def download(url : String) : String raises NotFound { (PAGES[$url] ?? raise NotFound.new(url: $url)) }
-def download_all(urls : Array(String)) : Array(String) raises NotFound { (try $urls.parallel_map(limit: 10) {|url| (try download($url)) }) }
+def download_all(urls : Array(String)) : Array(String) raises NotFound { $urls.parallel_map(limit: 10) {|url| download($url) } }
 urls = [<"/news">, <"/">, <"/about">]
 puts(download_all!($urls))
-begin { puts((try download_all([<"/">, <"/shop">, <"/about">]))) } rescue $e : NotFound { puts(<"no page " #{$e.url()}>) }
+begin { puts(download_all([<"/">, <"/shop">, <"/about">])) } rescue $e : NotFound { puts(<"no page " #{$e.url()}>) }
 puts([<"/">, <"/shop">].parallel_map(limit: 10) {|url| (download($url) rescue <"none">) })
 rows = [[3, 1], [2]]
 sizes = $rows.parallel_map(limit: 2) {|row| ($row << 0); $row.size() }

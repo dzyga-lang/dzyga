@@ -5,7 +5,7 @@ test_setup do
 
   around tag: :db do |example|
     puts "begin"
-    try example.run
+    example.run
     puts "rollback"
   end
 end

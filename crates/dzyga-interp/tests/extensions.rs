@@ -218,10 +218,7 @@ fn heir_of_a_class() {
     check(&format!("{USER}{label}{call}"), "<Anya>\n<Oleh>\n");
     check_files(
         &[],
-        &format!(
-            "# dynamic\n{USER}{label}{}",
-            call.replace("puts ", "puts try ").replace(", ", ", try ")
-        ),
+        &format!("# dynamic\n{USER}{label}{call}"),
         "<Anya>\n<Oleh>\n",
     );
 }
@@ -234,7 +231,7 @@ fn everything_an_ordinary_method_has() {
             + &def("big : Int?", "if self > 9 then self else nil end")
             + &def(
                 "up(&block : Int -> nil)",
-                "for i in 1..self\ntry block.call(i)\nend",
+                "for i in 1..self\nblock.call(i)\nend",
             )),
     );
     let call = "x : Int? = 20\nputs 5.plus(1), 5.plus(1, y: 0), x?.big ?? 0, 5.big ?? 0, 20.big!\n\
@@ -269,9 +266,7 @@ fn errors_of_a_method() {
             "raise Bad.new if self > 3\nself",
         );
     check(
-        &format!(
-            "{source}begin\nputs try 2.risky\nputs try 5.risky\nrescue Bad\nputs \"bad\"\nend"
-        ),
+        &format!("{source}begin\nputs 2.risky\nputs 5.risky\nrescue Bad\nputs \"bad\"\nend"),
         "2\nbad\n",
     );
     check_error(
@@ -367,7 +362,7 @@ fn writing_a_field() {
     );
     let rename = one("User", "rename", "self.name = \"x\"");
     check_error(&format!("{USER}{rename}"), "self.name", &["name", "User"]);
-    let call = format!("{USER}{rename}(try User.new).rename");
+    let call = format!("{USER}{rename}(User.new).rename");
     check_panic(&[], &call, "self.name", &["name", "User"]);
     let bare = one("User", "rename", "theme = \"x\"");
     check_error(&format!("{USER}{bare}"), "theme", &["`self.theme`"]);
@@ -552,7 +547,7 @@ fn mixin_for_built_in_types() {
     let main = format!("# dynamic\n{show}x = true\nputs show(x)\nshow(5)");
     let end = launch(
         &[&format!("{lib}{}", show.replace("show", "ask"))],
-        "# dynamic\nputs try ask(true)\ntry ask(5)",
+        "# dynamic\nputs ask(true)\nask(5)",
     );
     let End::Output(out, Some((_, message))) = end else {
         panic!("{end:?}");

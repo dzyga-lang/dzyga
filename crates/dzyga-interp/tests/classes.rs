@@ -113,11 +113,11 @@ puts a.f(1), a.f(1, 2), a.f(c: 5, a: 3), a.f(1, c: 0)",
 const LIST: &str = "class List
   items : Array(Int)
   def each(&block : Int -> nil)
-    try items.each { |n| try block.call(n) }
+    items.each { |n| block.call(n) }
   end
   def walk(from : Int = 0, to : Int = from + 5, &block : Int -> nil) : String
     for n in from..to
-      try block.call(n)
+      block.call(n)
     end
     \"end\"
   end
@@ -222,7 +222,7 @@ fn wrong_call_of_a_method() {
   def increment(by : Int = 1)
   end
   def each(&block : Int -> nil)
-    try block.call(1)
+    block.call(1)
   end
   def any(&block)
   end
@@ -441,7 +441,7 @@ const CALC: &str = "class Calc
     half(3)
   end
   def run(&block : Int -> Float) : Float
-    try block.call(0)
+    block.call(0)
   end
   def apply(change : Int -> Int) : Int
     change.call(1)

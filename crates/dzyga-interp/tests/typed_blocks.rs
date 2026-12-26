@@ -29,12 +29,12 @@ handlers : Array(Int -> nil) = [double]
 #[test]
 fn number_becomes_float() {
     shows(
-        "class Calc\n  def run(&block : Int -> Float) : Float\n    try block.call(0)\n  end\nend\n\
+        "class Calc\n  def run(&block : Int -> Float) : Float\n    block.call(0)\n  end\nend\n\
          calc = Calc.new\nputs calc.run { |_| 1 }\nputs calc.run { |_| next 2 }",
         "1.0\n2.0\n",
     );
     shows(
-        "def f(&block : Float -> Float) : Float\n  try block.call(3)\nend\nputs f { |x| x / 2 }",
+        "def f(&block : Float -> Float) : Float\n  block.call(3)\nend\nputs f { |x| x / 2 }",
         "1.5\n",
     );
     shows(

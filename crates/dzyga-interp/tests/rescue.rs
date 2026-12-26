@@ -1,4 +1,4 @@
-//! Scenarios of the `rescue` spec: `raise`, `try`, `begin` and `rescue`. `finally` is in
+//! Scenarios of the `rescue` spec: `raise`, `begin` and `rescue`. `finally` is in
 //! `finally.rs`.
 
 mod common;
@@ -18,7 +18,7 @@ def find(id : Int) : String raises NotFound
   \"user#{id}\"
 end
 def title(id : Int) : String raises NotFound
-  name = try find(id)
+  name = find(id)
   \"Name: #{name}\"
 end
 ";
@@ -55,17 +55,17 @@ fn caught(before: &str, code: &str) {
 
 #[test]
 fn raise_goes_through_functions() {
-    caught("", "try title(7)");
+    caught("", "title(7)");
 }
 
 #[test]
 fn rest_of_the_code_does_not_run() {
     shows(
-        "x = 1\nbegin\n  x = try find(8)\n  puts \"next\"\nrescue NotFound\nend\nputs x",
+        "x = 1\nbegin\n  x = find(8)\n  puts \"next\"\nrescue NotFound\nend\nputs x",
         "1\n",
     );
     shows(
-        "x = 1\nbegin\n  x += (try find(8)).size\nrescue NotFound\nend\nputs x",
+        "x = 1\nbegin\n  x += find(8).size\nrescue NotFound\nend\nputs x",
         "1\n",
     );
 }
@@ -75,10 +75,10 @@ fn raise_goes_through_blocks_and_lambdas() {
     shows(
         "f = ->(id : Int) do
   puts id
-  try find(id)
+  find(id)
 end
 begin
-  try [1, 7, 2].map { |id| try f.call(id) }
+  [1, 7, 2].map { |id| f.call(id) }
 rescue e : NotFound
   puts \"no #{e.id}\"
 end",
@@ -86,12 +86,12 @@ end",
     );
     // The block is called by our own function, and the error goes through it.
     caught(
-        "def each_id(&block : Int -> nil)\n  try block.call(7)\n  puts \"rest\"\nend",
-        "try each_id { |id| try find(id) }",
+        "def each_id(&block : Int -> nil)\n  block.call(7)\n  puts \"rest\"\nend",
+        "each_id { |id| find(id) }",
     );
     // The built-in `loop` and a lambda after `&`.
-    caught("", "try loop { try find(7) }");
-    caught("f = ->(id : Int) { try find(id) }", "[7].each(&f)");
+    caught("", "loop { find(7) }");
+    caught("f = ->(id : Int) { find(id) }", "[7].each(&f)");
 }
 
 #[test]
@@ -99,15 +99,15 @@ fn raise_in_methods_and_modules() {
     let raise = "raise NotFound.new(id: 7)";
     caught(
         &format!("class User\n  def load\n    {raise}\n  end\nend"),
-        "try User.new.load",
+        "User.new.load",
     );
     caught(
         &format!("class User\n  def self.load\n    {raise}\n  end\nend"),
-        "try User.load",
+        "User.load",
     );
     caught(
         &format!("module Shop\n  def load\n    {raise}\n  end\nend"),
-        "try Shop.load",
+        "Shop.load",
     );
 }
 
@@ -156,7 +156,7 @@ fn raise_in_default_values() {
     caught("class User\n  name : String = find(7)\nend", "User.new");
     caught("struct User\n  name : String = find(7)\nend", "User.new");
     caught("error Bad\n  name : String = find(7)\nend", "Bad.new");
-    caught("def show(name : String = find(7))\nend", "try show");
+    caught("def show(name : String = find(7))\nend", "show");
     // The setter works both inside `new` and inside `with`.
     let setter = "struct Point
   x : Int
@@ -179,26 +179,6 @@ fn raise_needs_an_error() {
     shows(
         "x = 5\nbegin\n  raise x\nrescue Error\n  puts 1\nend",
         "1\n",
-    );
-}
-
-// `try`
-
-#[test]
-fn try_changes_nothing() {
-    shows("puts try title(1)", "Name: user1\n");
-    shows(
-        "def two : Int raises NotFound\n  2\nend\nputs 1 + (try two)",
-        "3\n",
-    );
-    let add = "def add(a : Int, b : Int) : Int\n  a + b\nend\n";
-    shows(&format!("{add}puts try add(1, 2)"), "3\n");
-    shows(&format!("{add}x = try add(1, 2)\nputs x"), "3\n");
-    shows("puts try 5", "5\n");
-    // The struct stays in its place.
-    shows(
-        "struct Point\n  x : Int\nend\np = Point.new(x: 1)\n(try p).x = 5\nputs p.x",
-        "5\n",
     );
 }
 
@@ -273,13 +253,12 @@ end
 
 #[test]
 fn value_of_begin() {
-    let begin = |id: i32| {
-        format!("x = begin\n  try find({id})\nrescue NotFound\n  \"nobody\"\nend\nputs x")
-    };
+    let begin =
+        |id: i32| format!("x = begin\n  find({id})\nrescue NotFound\n  \"nobody\"\nend\nputs x");
     shows(&begin(1), "user1\n");
     shows(&begin(8), "nobody\n");
     shows(
-        "x = begin\n  try find(8)\nrescue NotFound\nend\nputs [x]",
+        "x = begin\n  find(8)\nrescue NotFound\nend\nputs [x]",
         "[nil]\n",
     );
     shows("x = begin\nrescue NotFound\n  1\nend\nputs [x]", "[nil]\n");
@@ -290,14 +269,14 @@ fn value_of_begin() {
 fn begin_changes_outer_variables() {
     let source = |start: &str| {
         format!(
-            "{start}begin\n  count += 1\n  try find(8)\nrescue NotFound\n  count += 1\nend\nputs count"
+            "{start}begin\n  count += 1\n  find(8)\nrescue NotFound\n  count += 1\nend\nputs count"
         )
     };
     shows(&source("count = 0\n"), "2\n");
     // The same when the variable is in a cell.
     shows(&source("count = 0\nf = ->() { count }\n"), "2\n");
     shows(
-        "count = 0\n[1, 8].each do |id|\n  try find(id)\n  count += 1\nrescue NotFound\n  count += 10\nend\nputs count",
+        "count = 0\n[1, 8].each do |id|\n  find(id)\n  count += 1\nrescue NotFound\n  count += 10\nend\nputs count",
         "11\n",
     );
 }
@@ -307,7 +286,7 @@ fn leaving_begin() {
     shows(
         "def f(id : Int) : String
   begin
-    return try find(id)
+    return find(id)
   rescue NotFound
     return \"nobody\"
   end
@@ -321,7 +300,7 @@ puts f(8)",
         "for id in [1, 7, 2, 8]
   begin
     next if id == 2
-    puts try find(id)
+    puts find(id)
   rescue NotFound
     break if id == 8
     puts \"no\"
@@ -333,7 +312,7 @@ puts \"end\"",
     // `break` and `return` from a block go past `rescue`.
     shows(
         "def f(&block : Int -> nil)
-  try block.call(1)
+  block.call(1)
 rescue Error
   puts \"caught\"
 end
@@ -352,11 +331,11 @@ puts g",
 
 const REPORT: &str = "def rename(id : Int, name : String) : String raises NotFound, Invalid
   raise Invalid.new(field: \"name\") if name == \"\"
-  user = try find(id)
+  user = find(id)
   \"#{user} -> #{name}\"
 end
 def report(id : Int, name : String)
-  puts try rename(id, name)
+  puts rename(id, name)
 rescue NotFound
   puts \"not found\"
 rescue e : Error
@@ -371,7 +350,7 @@ fn first_that_fits() {
         "user1 -> Anya\nnot found\nerror: Invalid\n",
     );
     shows(
-        "begin\n  try find(8)\nrescue Error\n  puts 1\nrescue NotFound\n  puts 2\nend",
+        "begin\n  find(8)\nrescue Error\n  puts 1\nrescue NotFound\n  puts 2\nend",
         "1\n",
     );
 }
@@ -398,7 +377,7 @@ fn raise_in_rescue() {
     shows(
         "begin
   begin
-    try find(8)
+    find(8)
   rescue NotFound
     raise Invalid.new(field: \"a\")
   rescue Invalid
@@ -411,7 +390,7 @@ end",
     );
     // `begin` inside `rescue`.
     shows(
-        "begin\n  try find(8)\nrescue NotFound\n  begin\n    try find(9)\n  rescue e : NotFound\n    puts e.id\n  end\nend",
+        "begin\n  find(8)\nrescue NotFound\n  begin\n    find(9)\n  rescue e : NotFound\n    puts e.id\n  end\nend",
         "9\n",
     );
 }
@@ -439,19 +418,19 @@ end",
 #[test]
 fn name_of_the_error() {
     shows(
-        "begin\n  try find(7)\nrescue e : NotFound\n  puts e.id\n  puts e.message\nend",
+        "begin\n  find(7)\nrescue e : NotFound\n  puts e.id\n  puts e.message\nend",
         "7\nno user 7\n",
     );
     shows(
-        "e = 5\nbegin\n  try find(7)\nrescue e : NotFound\n  puts e.id\nend\nputs e",
+        "e = 5\nbegin\n  find(7)\nrescue e : NotFound\n  puts e.id\nend\nputs e",
         "7\n5\n",
     );
     shows(
-        "def f(e : Int)\n  try find(7)\nrescue e : NotFound\n  puts e.id\nend\nf(1)",
+        "def f(e : Int)\n  find(7)\nrescue e : NotFound\n  puts e.id\nend\nf(1)",
         "7\n",
     );
     shows(
-        "f = begin\n  try find(7)\n  ->() { 0 }\nrescue e : NotFound\n  ->() { e.id }\nend\nputs f.call",
+        "f = begin\n  find(7)\n  ->() { 0 }\nrescue e : NotFound\n  ->() { e.id }\nend\nputs f.call",
         "7\n",
     );
 }
@@ -463,7 +442,7 @@ fn lambdas_keep_their_own_errors() {
         "all : Array(() -> Int) = []
 for id in [7, 8]
   begin
-    try find(id)
+    find(id)
   rescue e : NotFound
     all << ->() { e.id }
   end
@@ -480,11 +459,11 @@ end",
 #[test]
 fn rescue_in_a_function() {
     shows(
-        "def name(id : Int) : String\n  try find(id)\nrescue NotFound\n  \"nobody\"\nend\nputs name(1)\nputs name(8)",
+        "def name(id : Int) : String\n  find(id)\nrescue NotFound\n  \"nobody\"\nend\nputs name(1)\nputs name(8)",
         "user1\nnobody\n",
     );
     shows(
-        "def f\n  try find(8)\nrescue NotFound\n  5\nend\nputs f == nil",
+        "def f\n  find(8)\nrescue NotFound\n  5\nend\nputs f == nil",
         "true\n",
     );
 }
@@ -495,23 +474,23 @@ fn rescue_in_methods() {
         "class Money
   sum : Int
   def load
-    try find(8)
+    find(8)
   rescue NotFound
     puts \"method #{sum}\"
   end
   def self.load
-    try find(8)
+    find(8)
   rescue NotFound
     puts \"self.\"
   end
   def sum=(value : Int)
     sum = value
-    try find(value)
+    find(value)
   rescue e : NotFound
     puts \"setter #{e.id}\"
   end
   def +(other : Money) : Money
-    try find(8)
+    find(8)
     other
   rescue NotFound
     puts \"operator\"
@@ -530,12 +509,12 @@ puts (m + Money.new(sum: 2)).sum",
 #[test]
 fn rescue_in_blocks_and_lambdas() {
     shows(
-        "users = [2, 6].map do |id|\n  try find(id)\nrescue NotFound\n  \"nobody\"\nend
+        "users = [2, 6].map do |id|\n  find(id)\nrescue NotFound\n  \"nobody\"\nend
 puts users",
         "[\"user2\", \"nobody\"]\n",
     );
     shows(
-        "f = ->(id : Int) do\n  try find(id)\nrescue NotFound\n  \"nobody\"\nend\nputs f.call(8)\nputs f.call(1)",
+        "f = ->(id : Int) do\n  find(id)\nrescue NotFound\n  \"nobody\"\nend\nputs f.call(8)\nputs f.call(1)",
         "nobody\nuser1\n",
     );
 }
@@ -543,7 +522,7 @@ puts users",
 #[test]
 fn rescue_after_branches() {
     shows(
-        "def text(n : Int) : String\n  in 0 then try find(8)\n  in _ then \"found\"\nrescue NotFound\n  \"no\"\nend\nputs text(0)\nputs text(1)",
+        "def text(n : Int) : String\n  in 0 then find(8)\n  in _ then \"found\"\nrescue NotFound\n  \"no\"\nend\nputs text(0)\nputs text(1)",
         "no\nfound\n",
     );
 }
@@ -596,11 +575,11 @@ fn rescue_in_line_does_not_catch_its_own_right_side() {
 fn rescue_after_a_block() {
     shows(
         "def f(&block : Int -> Int) : Int\n  value = block.call(1) rescue 0\n  value\nend\n\
-         puts f { |n| n + 1 }\nx = try f { |n| raise NotFound.new(id: n) }\nputs x",
+         puts f { |n| n + 1 }\nx = f { |n| raise NotFound.new(id: n) }\nputs x",
         "2\n0\n",
     );
     shows(
-        "names = [1, 7].map { |id| try find(id) } rescue []\nputs names",
+        "names = [1, 7].map { |id| find(id) } rescue []\nputs names",
         "[]\n",
     );
 }
@@ -620,7 +599,7 @@ fn deep_recursion_is_caught() {
 // Raising again
 
 const AGAIN: &str = "def again
-  try find(7)
+  find(7)
 rescue e : Error
   puts e.message
   raise e
@@ -630,11 +609,11 @@ end
 #[test]
 fn raise_again() {
     shows(
-        &format!("{AGAIN}begin\n  try again\nrescue e : NotFound\n  puts e.id\nend"),
+        &format!("{AGAIN}begin\n  again\nrescue e : NotFound\n  puts e.id\nend"),
         "no user 7\n7\n",
     );
     uncaught(
-        &format!("{AGAIN}try again"),
+        &format!("{AGAIN}again"),
         "no user 7\n",
         "raise NotFound.new(id: id)",
         "NotFound: no user 7",
@@ -669,14 +648,9 @@ raise MISSING if true",
 fn nobody_caught() {
     let raise = "raise NotFound.new(id: id)";
     let text = "NotFound: no user 7";
-    uncaught("puts \"a\"\nputs try title(7)", "a\n", raise, text);
-    uncaught("try [1, 7].each { |id| try find(id) }", "", raise, text);
-    uncaught(
-        "f = ->(id : Int) { try find(id) }\nf.call(7)",
-        "",
-        raise,
-        text,
-    );
+    uncaught("puts \"a\"\nputs title(7)", "a\n", raise, text);
+    uncaught("[1, 7].each { |id| find(id) }", "", raise, text);
+    uncaught("f = ->(id : Int) { find(id) }\nf.call(7)", "", raise, text);
     let invalid = "raise Invalid.new(field: \"name\")";
     uncaught(invalid, "", invalid, "Invalid");
     // Before the type check `message` can hold more than a string.
@@ -689,11 +663,11 @@ fn nobody_caught() {
 #[test]
 fn walks_end_with_the_error() {
     for walk in [
-        "for n in items\n    try find(7)\n  end",
-        "try items.each { |n| try find(7) }",
-        "try items.map { |n| try find(7) }",
-        "try items.select { |n| (try find(7)) == \"a\" }",
-        "for n in items\n    for m in items\n      try find(7)\n    end\n  end",
+        "for n in items\n    find(7)\n  end",
+        "items.each { |n| find(7) }",
+        "items.map { |n| find(7) }",
+        "items.select { |n| find(7) == \"a\" }",
+        "for n in items\n    for m in items\n      find(7)\n    end\n  end",
     ] {
         shows(
             &format!(
@@ -705,8 +679,8 @@ fn walks_end_with_the_error() {
     for (items, add) in [("{1 => 2}", "items[5] = 6"), ("Set[1]", "items << 5")] {
         let walk = if items.starts_with('{') { "k, v" } else { "k" };
         for code in [
-            format!("for {walk} in items\n    try find(7)\n  end"),
-            format!("try items.each {{ |{walk}| try find(7) }}"),
+            format!("for {walk} in items\n    find(7)\n  end"),
+            format!("items.each {{ |{walk}| find(7) }}"),
         ] {
             shows(
                 &format!(
@@ -717,7 +691,7 @@ fn walks_end_with_the_error() {
         }
     }
     shows(
-        "items = [1]\nx = items.map { |n| try find(7) } rescue [\"no\"]\nitems << 5\nputs items",
+        "items = [1]\nx = items.map { |n| find(7) } rescue [\"no\"]\nitems << 5\nputs items",
         "[1, 5]\n",
     );
 }
@@ -731,7 +705,7 @@ items = [1]
 for a in rows
   begin
     for b in items
-      try find(7)
+      find(7)
     end
   rescue NotFound
     items << 5
@@ -769,12 +743,12 @@ bad = Key.new(id: 7)
 good = Key.new(id: 2)
 ",
             if method == "hash" {
-                "try find(7) if id == 7\n    id"
+                "find(7) if id == 7\n    id"
             } else {
                 "1"
             },
             if method == "==" {
-                "try find(7) if id == 7 || other.id == 7\n    id == other.id"
+                "find(7) if id == 7 || other.id == 7\n    id == other.id"
             } else {
                 "id == other.id"
             },
@@ -809,7 +783,7 @@ puts ages.size",
 #[test]
 fn numbers_follow_the_type() {
     shows(
-        "def load : Float\n  try find(8)\n  1.5\nend
+        "def load : Float\n  find(8)\n  1.5\nend
 price : Float = load() rescue 0
 puts price
 def rate : Float\n  load()\nrescue Error\n  1\nend
@@ -818,12 +792,12 @@ a : Float = begin\n  1\nend
 puts a
 b : Float = begin\n  2\nrescue Error\n  3\nend
 puts b
-c : Float = try 4
+c : Float = 4
 puts c",
         "0.0\n1.0\n1.0\n2.0\n4.0\n",
     );
     shows(
-        "def load : Float?\n  nil\nend\nputs (try load) ?? 1\nputs (load rescue nil) ?? 2",
+        "def load : Float?\n  nil\nend\nputs load ?? 1\nputs (load rescue nil) ?? 2",
         "1.0\n2.0\n",
     );
 }
@@ -836,13 +810,13 @@ fn symbols_follow_the_type() {
   bad
 end
 status : Status = begin
-  try find(8)
+  find(8)
   :bad
 rescue Error
   :ok
 end
 puts [status] == [Status.ok]
-other : Status = try :bad
+other : Status = :bad
 puts [other] == [Status.bad]",
         "true\ntrue\n",
     );
@@ -852,18 +826,16 @@ puts [other] == [Status.bad]",
 
 #[test]
 fn error_from_a_deep_call() {
-    let deep = "def deep(n : Int)\n  try find(7) if n == 0\n  try deep(n - 1)\nend\n";
+    let deep = "def deep(n : Int)\n  find(7) if n == 0\n  deep(n - 1)\nend\n";
     shows(
-        &format!(
-            "{deep}begin\n  try deep(5000)\nrescue e : NotFound\n  puts e.id\nend\nputs \"next\""
-        ),
+        &format!("{deep}begin\n  deep(5000)\nrescue e : NotFound\n  puts e.id\nend\nputs \"next\""),
         "7\nnext\n",
     );
     // At each level the error is caught and raised again.
     shows(
         "def deep(n : Int)
-  try find(7) if n == 0
-  try deep(n - 1)
+  find(7) if n == 0
+  deep(n - 1)
 rescue e : NotFound
   raise e
 end
@@ -930,7 +902,7 @@ fn several_types_in_rescue() {
 end
 for n in 1..3
   begin
-    try f(n)
+    f(n)
   rescue NotFound, Timeout
     puts \"first\"
   rescue Invalid
@@ -1074,7 +1046,7 @@ fn raise_after_coalesce() {
     shows(
         &format!(
             "{NAMES}def load(id : Int) : String raises NotFound\n  name(id) ?? raise NotFound.new(id: id)\nend
-puts try load(1)\nbegin\n  try load(9)\nrescue e : NotFound\n  puts e.id\nend"
+puts load(1)\nbegin\n  load(9)\nrescue e : NotFound\n  puts e.id\nend"
         ),
         "Anya\n9\n",
     );
@@ -1101,7 +1073,7 @@ fn place_of_raise_after_coalesce() {
 fn raise_inside_a_ternary() {
     let map = "[1, 2].map { |n| n == 1 ? \"one\" : (name(9) ?? raise lost(n)) }";
     shows(
-        &format!("{NAMES}begin\n  puts try {map}\nrescue e : NotFound\n  puts e.id\nend"),
+        &format!("{NAMES}begin\n  puts {map}\nrescue e : NotFound\n  puts e.id\nend"),
         "new\n2\n",
     );
 }
@@ -1122,7 +1094,7 @@ end
 fn raise_after_or() {
     shows(
         &format!(
-            "{LOGIC}begin\n  puts try check(5)\n  puts try check(0)\nrescue e : Invalid\n  puts e.field\nend"
+            "{LOGIC}begin\n  puts check(5)\n  puts check(0)\nrescue e : Invalid\n  puts e.field\nend"
         ),
         "true\nage\n",
     );
@@ -1145,7 +1117,7 @@ fn raise_after_and() {
 fn raise_in_both_parts_of_a_ternary() {
     shows(
         &format!(
-            "{LOGIC}begin\n  puts try label(5)\n  puts try label(0)\nrescue e : Invalid\n  puts e.field\nend"
+            "{LOGIC}begin\n  puts label(5)\n  puts label(0)\nrescue e : Invalid\n  puts e.field\nend"
         ),
         "No. 5\nn\n",
     );
@@ -1175,14 +1147,14 @@ fn value_after_raise_is_lazy() {
 fn raise_after_logic_in_a_block() {
     caught(
         "",
-        "try [1, 7].each { |id| id < 5 || raise NotFound.new(id: id) }",
+        "[1, 7].each { |id| id < 5 || raise NotFound.new(id: id) }",
     );
     caught(
         "",
-        "try [1, 7].each { |id| id > 5 && raise NotFound.new(id: id) }",
+        "[1, 7].each { |id| id > 5 && raise NotFound.new(id: id) }",
     );
     caught(
         "",
-        "try [1, 7].map { |id| id < 5 ? id : raise NotFound.new(id: id) }",
+        "[1, 7].map { |id| id < 5 ? id : raise NotFound.new(id: id) }",
     );
 }

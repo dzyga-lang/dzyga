@@ -23,7 +23,7 @@ puts($pair.swap().right())
 def second(items : Array(T)) : T? forall T { if ($items.size() > 1) { $items[1] } else { nil } }
 puts((second([1, 2, 3]) ?? 0))
 puts((second([<"a">]) ?? <"nothing">))
-def convert(items : Array(T), &block : fn(T) -> [U]) : Array(U) forall T, U { result : Array(U) = []; (try $items.each() {|item| ($result << (try $block.call($item))) }); $result }
+def convert(items : Array(T), &block : fn(T) -> [U]) : Array(U) forall T, U { result : Array(U) = []; $items.each() {|item| ($result << $block.call($item)) }; $result }
 puts(convert([1, 2]) {|n| <"number " #{$n}> })
 class Names < Stack(String)
   def greet() : String { <"Hello, " #{(top ?? <"nobody">)} "!"> }

@@ -61,7 +61,7 @@ def sort_by(items : Array(T), &key : T -> Int) : Array(T) forall T
   for i in 1...sorted.size
     item = sorted[i]
     place = i
-    while place > 0 && (try key.call(sorted[place - 1])) > (try key.call(item))
+    while place > 0 && key.call(sorted[place - 1]) > key.call(item)
       sorted[place] = sorted[place - 1]
       place -= 1
     end
@@ -248,7 +248,7 @@ def report(text : String) raises DecodeError
   codec = Codec.for_text(text)
   bits = codec.encode(text)
   bytes = pack(bits)
-  restored = try codec.decode(unpack(bytes, bits.size))
+  restored = codec.decode(unpack(bytes, bits.size))
   puts "\"#{text}\""
   puts "  #{text.size * 8} bits -> #{bits.size}, bytes: #{bytes.size}, #{restored == text ? "restored" : "BROKEN"}"
 end
@@ -262,16 +262,16 @@ end
 bits = codec.encode(text)
 puts bits
 puts pack(bits)
-puts try codec.decode(bits)
+puts codec.decode(bits)
 
-try report("aaaaaaa")
-try report("abcdefgh")
-try report("she sells sea shells by the sea shore")
-try report("to be, or not to be, that is the question")
+report("aaaaaaa")
+report("abcdefgh")
+report("she sells sea shells by the sea shore")
+report("to be, or not to be, that is the question")
 
 for bad in ["01x", "1"]
   begin
-    puts try codec.decode(bad)
+    puts codec.decode(bad)
   rescue e : DecodeError
     puts "error: #{e.message}"
   end

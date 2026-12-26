@@ -69,7 +69,7 @@ fn end_of_input_on_the_prompt() {
 
 #[test]
 fn end_of_input_in_gets() {
-    let (out, _, code) = run(&["try gets\n", "", "1\n"]);
+    let (out, _, code) = run(&["gets\n", "", "1\n"]);
     let expected = "dzyga 1> => nil\ndzyga 2> => 1\ndzyga 3> \n";
     assert_eq!((out.as_str(), code), (expected, 0));
 }

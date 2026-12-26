@@ -38,7 +38,7 @@ $sales.each() {|sale| $sale.await() }
 puts(Shop::Stock[<"cups">])
 error SoldOut
 end
-def take(name : String) : Int raises SoldOut { (try Shop::Stock.update($name) {|old| left = ($old ?? 0); if ($left == 0) { raise SoldOut }; ($left - 1) }) }
+def take(name : String) : Int raises SoldOut { Shop::Stock.update($name) {|old| left = ($old ?? 0); if ($left == 0) { raise SoldOut }; ($left - 1) } }
 puts((take(<"tea">) rescue 0))
 puts((take(<"sugar">) rescue 0))
 puts(Shop::Stock.key?(<"sugar">))

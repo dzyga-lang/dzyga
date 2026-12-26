@@ -217,7 +217,7 @@ class Game
   def run raises InputError
     look
     while outcome == :going_on
-      line = try gets
+      line = gets
       if line == nil
         outcome = :left
         break
@@ -347,4 +347,4 @@ kitchen.invite(Person.new(name: "Cook", phrases: [
   "I am busy.",
 ]))
 
-try Game.new(room: hall).run
+Game.new(room: hall).run

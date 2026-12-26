@@ -145,7 +145,7 @@ fn closed_in_a_dynamic_file() {
 
 #[test]
 fn try_without_raises() {
-    let code = "actor B\n  def on_stop\n    puts \"b\"\n    try fail\n  end\n  \
+    let code = "actor B\n  def on_stop\n    puts \"b\"\n    fail\n  end\n  \
                 def fail raises NotFound\n    raise NotFound\n  end\nend\nA.spawn\nB.spawn";
     let log = check(code, &["b", "stop A 0"], 0);
     assert_eq!(
@@ -191,7 +191,7 @@ fn exit() {
 
 #[test]
 fn panic_of_the_program() {
-    let raise = "def fail raises NotFound\n  raise NotFound\nend\ntry fail";
+    let raise = "def fail raises NotFound\n  raise NotFound\nend\nfail";
     for (code, text) in [
         ("puts 1 / (a.add - 1)", "division by zero"),
         (raise, "NotFound"),

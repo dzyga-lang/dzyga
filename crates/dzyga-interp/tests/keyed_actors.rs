@@ -233,7 +233,7 @@ fn first_start_falls() {
                   Tries[id] ?? 0\n    Tries[id] = n + 1\n    puts \"try #{n}\"\n    1 / n\n  end\n  \
                   def go : Int\n    7\n  end\nend\n\
                   puts (A.at(5).go rescue -1)\nputs A.at(5).go";
-    check_source(source, &["try 0", "-1", "try 1", "7"]);
+    check_source(source, &["0", "-1", "1", "7"]);
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn idle() {
 fn idle_before_gets_and_at() {
     let start = "Wallet.at(5).add\nputs \"wait 600\"\n";
     check_silent(
-        &format!("{start}try gets\nputs \"end\""),
+        &format!("{start}gets\nputs \"end\""),
         &["start 5", "stop 5 1", "end"],
     );
     check_silent(

@@ -973,11 +973,11 @@ fn value_that_can_be_nil() {
 #[test]
 fn input_can_be_nil() {
     shop_error(
-        "line = try gets\nputs line.size",
+        "line = gets\nputs line.size",
         "line",
         &["`String?`", "`if line`"],
     );
-    shop_ok("line = try gets\nwhile line\n  puts line.size\n  line = try gets\nend");
+    shop_ok("line = gets\nwhile line\n  puts line.size\n  line = gets\nend");
     shop_error("puts \"5\".to_i + 1", "\"5\".to_i", &["`Int?`"]);
     shop_ok("puts gets!.size + \"5\".to_i!");
 }
@@ -1157,7 +1157,7 @@ class Calc
     x / 2
   end
   def each_one(&block : Int -> nil)
-    try block.call(1)
+    block.call(1)
   end
 end
 struct Spot

@@ -13,7 +13,7 @@ def sort_by(items : Array(T), &key : T -> Int) : Array(T) forall T
   for i in 1...sorted.size
     item = sorted[i]
     place = i
-    while place > 0 && (try key.call(sorted[place - 1])) > (try key.call(item))
+    while place > 0 && key.call(sorted[place - 1]) > key.call(item)
       sorted[place] = sorted[place - 1]
       place -= 1
     end
@@ -38,11 +38,11 @@ class TodoList
       if tag
         tags << tag
       elsif date
-        due = try day(date)
+        due = day(date)
       elsif mark
-        priority = try priority_of(mark)
+        priority = priority_of(mark)
       elsif step
-        repeat = try repeat_of(step)
+        repeat = repeat_of(step)
       else
         title << word
       end
@@ -59,7 +59,7 @@ class TodoList
 
   # Returns the next task if this one repeats.
   def finish(id : String) : Task? raises NoTask, BadCommand
-    task = try find(id)
+    task = find(id)
     raise BadCommand.new(message: "task #{id} is already done") if task.done
     task.finish
     copy = task.next_time(next_id)
@@ -68,13 +68,13 @@ class TodoList
   end
 
   def delete(id : String) : Task raises NoTask
-    task = try find(id)
+    task = find(id)
     tasks.delete(task.id)
     task
   end
 
   def move_to(date : String) raises BadDate
-    today = try day(date)
+    today = day(date)
   end
 
   # The most important first.
@@ -113,7 +113,7 @@ class TodoList
       in "tomorrow" then today + 1
       in _
         days = after(text, "+")?.to_i
-        days == nil ? (try Date.parse(text)) : today + days
+        days == nil ? Date.parse(text) : today + days
     end
   end
 

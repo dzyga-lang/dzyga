@@ -167,7 +167,7 @@ fn wrappers_pass_the_place_on() {
     );
     check_after(
         &format!(
-            "decorator logged\n  around do |call|\n    puts \"start\"\n    try call.run\n  end\nend\n\
+            "decorator logged\n  around do |call|\n    puts \"start\"\n    call.run\n  end\nend\n\
              @logged\n{add}\n  point.x += by\nend\np = Point.new(x: 1)\nadd(p)\nputs p.x"
         ),
         "start\n3\n",
@@ -373,7 +373,7 @@ end
 decorator loud
   around do |call|
     puts \"loud\"
-    try call.run
+    call.run
   end
 end
 @loud
@@ -514,7 +514,7 @@ def add(bag : borrow Bag, to : borrow mut Array(Int))
 end
 def fill(to : borrow mut Array(Int), &block : () -> Int)
   to << 8
-  puts (try block.call)
+  puts block.call
 end
 extend Array
   def pour(to : borrow mut Array(Int))

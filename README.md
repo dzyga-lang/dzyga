@@ -101,7 +101,7 @@ A block takes the types of its parameters from the function or the method it is 
 def repeat(times : Int, start : Int, &block : Int -> Int) : Int
   x = start
   for _ in 1..times
-    x = try block.call(x)
+    x = block.call(x)
   end
   x
 end
@@ -263,7 +263,7 @@ end
 Everything that comes from there has the type `Dynamic`, and a call can raise any error, so a function that makes it needs `rescue` or `raises Error`. `Dynamic` can be printed, compared with `nil` and passed further. For anything else say its type with `.as`:
 
 ```ruby
-sum = (try add(1, 2)).as(Int)
+sum = add(1, 2).as(Int)
 puts sum + 1    # 4
 ```
 
@@ -279,7 +279,7 @@ end
 ```
 
 ```ruby
-numbers = (try load).to(Array(Int))
+numbers = load.to(Array(Int))
 puts numbers.sum    # 6
 ```
 

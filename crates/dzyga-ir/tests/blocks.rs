@@ -13,17 +13,17 @@ class User
     puts value
   end
   def each_letter(&block : String -> nil)
-    try block.call(name)
+    block.call(name)
   end
 end
 class Job
   load : (() -> Int?)
 end
 def repeat(times : Int, start : Int, &block : Int -> Int) : Int
-  try block.call(start + times)
+  block.call(start + times)
 end
 def each_id(&block : Int -> nil)
-  try block.call(1)
+  block.call(1)
 end
 def apply_twice(x : Int, change : Int -> Int) : Int
   change.call(change.call(x))
@@ -126,13 +126,13 @@ fn return_from_a_block() {
 fn call_of_a_block() {
     let body = |code: &str| format!("def f(&block : Int -> Int)\n  {code}\nend");
     let words = ["`Int`", "`String`"];
-    wrong(&body("try block.call(\"a\")"), "\"a\"", &words);
-    let code = "x : String = try block.call(1)";
-    wrong(&body(code), "try block.call(1)", &words);
-    wrong(&body("try block.call(*(1, 2))"), "*(1, 2)", &["1", "2"]);
-    wrong(&body("try block.call(*[\"a\"])"), "*[\"a\"]", &words);
-    right(&body("x : Int = try block.call(*[1])"));
-    let code = "def f(&block)\n  try block.call(1)\nend";
+    wrong(&body("block.call(\"a\")"), "\"a\"", &words);
+    let code = "x : String = block.call(1)";
+    wrong(&body(code), "block.call(1)", &words);
+    wrong(&body("block.call(*(1, 2))"), "*(1, 2)", &["1", "2"]);
+    wrong(&body("block.call(*[\"a\"])"), "*[\"a\"]", &words);
+    right(&body("x : Int = block.call(*[1])"));
+    let code = "def f(&block)\n  block.call(1)\nend";
     wrong(code, "&block", &["`block`", "write it"]);
 }
 

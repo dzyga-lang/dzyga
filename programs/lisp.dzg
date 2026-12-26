@@ -25,7 +25,7 @@ class Scope
   end
 
   def find(name : String) : Value raises LispError
-    values[name] ?? (try outer?.find(name)) ?? raise LispError.new(message: "unknown name #{name}")
+    values[name] ?? outer?.find(name) ?? raise LispError.new(message: "unknown name #{name}")
   end
 
   # The scope where the name is declared.
@@ -75,7 +75,7 @@ class Reader
     reader = Reader.new(tokens: tokenize(text))
     forms : Array(Value) = []
     while !reader.done?
-      forms << (try reader.form)
+      forms << reader.form
     end
     forms
   end
@@ -85,17 +85,17 @@ class Reader
   end
 
   def form : Value raises LispError
-    token = try take
+    token = take
     case token
       in "("
         items : Array(Value) = []
         while !done? && tokens[position] != ")"
-          items << (try form)
+          items << form
         end
-        try take
+        take
         Value.list(items)
       in ")"  then raise LispError.new(message: "extra )")
-      in "'"  then Value.list([Value.symbol("quote"), try form])
+      in "'"  then Value.list([Value.symbol("quote"), form])
       in "#t" then Value.bool(true)
       in "#f" then Value.bool(false)
       in _    then atom(token)
@@ -195,17 +195,17 @@ end
 
 def evaluate(value : Value, scope : Scope) : Value raises LispError
   case value
-    in :symbol(name)                                    then try scope.find(name)
+    in :symbol(name)                                    then scope.find(name)
     in :list(items) if items.empty?                     then Value.empty
     in :list(items)
       head = items[0]
       special = case head
-        in :symbol(name) then try special_form(name, items, scope)
+        in :symbol(name) then special_form(name, items, scope)
         in _             then nil
       end
       return special if special != nil
-      run = try evaluate(head, scope)
-      try apply(run, try items[1..].map { |item| try evaluate(item, scope) })
+      run = evaluate(head, scope)
+      apply(run, items[1..].map { |item| evaluate(item, scope) })
     in _ then value
   end
 end
@@ -217,32 +217,32 @@ def special_form(name : String, items : Array(Value), scope : Scope) : Value? ra
       quoted = items[1]
       quoted == Value.list([]) ? Value.empty : quoted
     in "if"
-      condition = try evaluate(items[1], scope)
-      try evaluate(truthy?(condition) ? items[2] : items[3], scope)
+      condition = evaluate(items[1], scope)
+      evaluate(truthy?(condition) ? items[2] : items[3], scope)
     in "define"
-      result = try evaluate(items[2], scope)
-      scope.define(try name_of(items[1]), result)
+      result = evaluate(items[2], scope)
+      scope.define(name_of(items[1]), result)
       result
     in "set!"
-      name = try name_of(items[1])
+      name = name_of(items[1])
       owner = scope.owner(name) ?? raise LispError.new(message: "unknown name #{name}")
-      result = try evaluate(items[2], scope)
+      result = evaluate(items[2], scope)
       owner.define(name, result)
       result
     in "lambda"
-      params = try (try items(items[1])).map { |param| try name_of(param) }
+      params = items(items[1]).map { |param| name_of(param) }
       Value.function(params, items[2], scope)
     in "let"
       inner = Scope.new(outer: scope)
-      for pair in try items(items[1])
-        variable, value = tuple(try items(pair))
-        inner.define(try name_of(variable), try evaluate(value, scope))
+      for pair in items(items[1])
+        variable, value = tuple(items(pair))
+        inner.define(name_of(variable), evaluate(value, scope))
       end
-      try evaluate(items[2], inner)
+      evaluate(items[2], inner)
     in "begin"
       result = Value.empty
       for item in items[1..]
-        result = try evaluate(item, scope)
+        result = evaluate(item, scope)
       end
       result
     in _ then nil
@@ -255,7 +255,7 @@ end
 
 def apply(function : Value, args : Array(Value)) : Value raises LispError
   case function
-    in :builtin(_, run) then try run.call(args)
+    in :builtin(_, run) then run.call(args)
     in :function(params, body, scope)
       if params.size != args.size
         raise LispError.new(message: "expected arguments: #{params.size}, got #{args.size}")
@@ -264,7 +264,7 @@ def apply(function : Value, args : Array(Value)) : Value raises LispError
       for i in 0...params.size
         inner.define(params[i], args[i])
       end
-      try evaluate(body, inner)
+      evaluate(body, inner)
     in _ then raise LispError.new(message: "not a function: #{show(function)}")
   end
 end
@@ -283,7 +283,7 @@ def global_scope : Scope
   }
   for name, count in arithmetic
     add.call(name, ->(args : Array(Value)) do
-      first, *rest = try args.map { |arg| try number(arg) }
+      first, *rest = args.map { |arg| number(arg) }
       total = first
       rest.each { |n| total = count.call(total, n) }
       Value.number(total)
@@ -291,22 +291,22 @@ def global_scope : Scope
   end
 
   add.call("<", ->(args : Array(Value)) {
-    Value.bool((try number(args[0])) < (try number(args[1])))
+    Value.bool(number(args[0]) < number(args[1]))
   })
   add.call("=", ->(args : Array(Value)) { Value.bool(args[0] == args[1]) })
   add.call("list", ->(args : Array(Value)) { list(args) })
   add.call("car", ->(args : Array(Value)) {
-    (try items(args[0])).first ?? raise LispError.new(message: "car of an empty list")
+    items(args[0]).first ?? raise LispError.new(message: "car of an empty list")
   })
-  add.call("cdr", ->(args : Array(Value)) { list((try items(args[0]))[1..]) })
-  add.call("cons", ->(args : Array(Value)) { list([args[0], *(try items(args[1]))]) })
-  add.call("null?", ->(args : Array(Value)) { Value.bool((try items(args[0])).empty?) })
+  add.call("cdr", ->(args : Array(Value)) { list(items(args[0])[1..]) })
+  add.call("cons", ->(args : Array(Value)) { list([args[0], *items(args[1])]) })
+  add.call("null?", ->(args : Array(Value)) { Value.bool(items(args[0]).empty?) })
   scope
 end
 
 def run(source : String, scope : Scope)
-  for form in try Reader.read(source)
-    result = try evaluate(form, scope)
+  for form in Reader.read(source)
+    result = evaluate(form, scope)
     puts show(result) if !definition?(form)
   end
 rescue e : LispError

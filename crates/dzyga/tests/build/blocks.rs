@@ -155,14 +155,14 @@ puts c, items
 fn block_passed_on() {
     let source = r##"
 def twice(&block : Int -> Int) : Int
-  (try block.call(1)) + (try block.call(2))
+  block.call(1) + block.call(2)
 end
 def more(items : borrow Array(Int), &block : Int -> nil) : nil
-  try items.each(&block)
+  items.each(&block)
   puts "after"
 end
 def deep(items : borrow Array(Int), &block : Int -> nil) : nil
-  try more(items, &block)
+  more(items, &block)
   puts "after deep"
 end
 puts twice { |x| x * 10 }
@@ -177,7 +177,7 @@ def find_in(items : borrow Array(Int), wanted : Int) : Int
 end
 puts find_in([1, 2, 3], 2), find_in([1, 2], 9)
 def quiet(items : borrow Array(Int), &block : Int -> nil) : nil
-  try items.each { |x| try block.call(x) }
+  items.each { |x| block.call(x) }
   nil
 end
 quiet([1]) { |x| puts x }
@@ -243,7 +243,7 @@ fn values_and_defaults() {
 struct P
   x : Int
   def big?(&block : Int -> Bool) : Bool
-    try block.call(x)
+    block.call(x)
   end
   def <=>(o : P) : Int
     x <=> o.x
@@ -254,7 +254,7 @@ ps[0].x = 7
 ps.each { |p| puts p.big? { |x| x > 2 } }
 def mut(items : borrow mut Array(P), &block : P -> Int) : nil
   for i in 0...items.size
-    items[i].x = try block.call(items[i])
+    items[i].x = block.call(items[i])
   end
   items << P.new(x: 0)
   nil
@@ -262,7 +262,7 @@ end
 mut(ps) { |p| p.x * 2 }
 puts ps, ps.sort, ps.max?.x ?? 0, ps.sort[0].x, ps.sort.first?.x ?? 1
 def deflt(n : Int = 3, m : Int = n * 2, &block : Int -> nil) : nil
-  try block.call(n + m)
+  block.call(n + m)
 end
 deflt { |x| puts x }
 deflt(1) { |x| puts x }
@@ -274,7 +274,7 @@ puts [(1, 2), (3, 4)].map { |(a, b)| a * b }
 [(1, 2), (3, 4)].each { |(a, b)| puts a + b }
 puts [(2, 1), (1, 5)].map { |t| t == (2, 1) }
 def fl(x : Float, &block : Float -> Float) : Float
-  try block.call(x)
+  block.call(x)
 end
 puts fl(2) { |x| x / 4 }
 puts fl(2) { |x| 3.0 }
@@ -320,7 +320,7 @@ struct Box
   w : Int
   def grow(times : Int, by : Int = n + 1, &block : (Int, Int) -> Int) : Int
     for i in 0...times
-      n += try block.call(n, i)
+      n += block.call(n, i)
       w += by
     end
     hidden + n
@@ -329,7 +329,7 @@ struct Box
     n * 1000
   end
   def show(&block : Int -> nil) : nil
-    try block.call(n)
+    block.call(n)
   end
 end
 b = Box.new(n: 1, w: 2)
@@ -352,25 +352,25 @@ puts b.w
 fn blocks_with_forall() {
     let source = r##"
 def apply(x : T, &block : T -> U) : U forall T, U
-  try block.call(x)
+  block.call(x)
 end
 def both(a : T, b : T, &block : (T, T) -> Bool) : T forall T
-  (try block.call(a, b)) ? a : b
+  block.call(a, b) ? a : b
 end
 def each_two(items : borrow Array(T), &block : T -> nil) : nil forall T
   for item in items
-    try block.call(item)
-    try block.call(item)
+    block.call(item)
+    block.call(item)
   end
 end
 struct Pair(A, B)
   a : A
   b : B
   def swap(&block : (A, B) -> C) : C forall C
-    try block.call(a, b)
+    block.call(a, b)
   end
   def on(&block : A -> nil) : nil
-    try block.call(a)
+    block.call(a)
   end
 end
 puts apply(5) { |x| x * 1.5 }
@@ -388,7 +388,7 @@ struct P
   x : Int
 end
 def all(items : borrow Array(T), &block : T -> U) : Array(U) forall T, U
-  try items.map(&block)
+  items.map(&block)
 end
 puts all([1, 2]) { |x| x * 0.5 }, all([1.5]) { |x| P.new(x: 1) }, all([P.new(x: 4)]) { |one| one.x }
 "##;
@@ -407,14 +407,14 @@ fn panics_in_blocks() {
     for (name, source, place, reason) in [
         (
             "own",
-            "def run(&block : Int -> Int) : Int\n  try block.call(5)\nend\nxs = [1, 2]\n\
+            "def run(&block : Int -> Int) : Int\n  block.call(5)\nend\nxs = [1, 2]\n\
              xs.each do |x|\n  run { |n| xs[n + x] }\nend",
             "6:13",
             "",
         ),
         (
             "function",
-            "def run(n : Int, &block : Int -> Int) : Int\n  (try block.call(n)) / (n - n)\nend\n\
+            "def run(n : Int, &block : Int -> Int) : Int\n  block.call(n) / (n - n)\nend\n\
              puts [1].map { |x| run(x) { |y| y } }",
             "2:3",
             "",
@@ -422,14 +422,14 @@ fn panics_in_blocks() {
         (
             "requires",
             "def half(n : Int, &block : Int -> Int) : Int\n  requires n > 0\n  \
-             try block.call(n / 2)\nend\n[1, 0].each { |n| puts half(n) { |x| x } }",
+             block.call(n / 2)\nend\n[1, 0].each { |n| puts half(n) { |x| x } }",
             "5:24",
             "contract of `half` is broken: `requires n > 0`",
         ),
         (
             "ensures",
             "def half(n : Int, &block : Int -> Int) : Int\n  ensures result > 1\n  \
-             try block.call(n / 2)\nend\nputs half(8) { |x| x }\nputs half(2) { |x| x }",
+             block.call(n / 2)\nend\nputs half(8) { |x| x }\nputs half(2) { |x| x }",
             "2:3",
             "contract of `half` is broken: `ensures result > 1`",
         ),
@@ -447,7 +447,7 @@ fn panics_in_blocks() {
         ),
         (
             "constant",
-            "def f(&block : Int -> Int) : Int\n  (try block.call(1)) + LIMIT\nend\n\
+            "def f(&block : Int -> Int) : Int\n  block.call(1) + LIMIT\nend\n\
              puts f { |x| x }\nLIMIT = 5",
             "2:25",
             "",
@@ -493,7 +493,7 @@ fn depth_of_calls() {
     ] {
         let source = |start: usize| {
             format!(
-                "def run(n : Int, &block : Int -> Int) : Int\n  try block.call(n)\nend\n\
+                "def run(n : Int, &block : Int -> Int) : Int\n  block.call(n)\nend\n\
                  def down(n : Int) : Int\n  return 0 if n == 0\n  n -= 1\n  {call}\n  n\nend\n\
                  def start(n : Int) : Int\n  n == 0 ? down({deep}) : start(n - 1)\nend\n\
                  puts start({start})",
@@ -563,7 +563,7 @@ fn blocks_that_are_not_supported() {
         ],
     );
     let rescue = "error Bad\nend\ndef f(x : Int) : Int raises Bad\n  raise Bad.new if x > 1\n  x\nend\n\
-                  [1].each do |x|\n  begin\n    puts try f(x)\n  rescue e : Bad\n    puts 2\n  end\nend";
+                  [1].each do |x|\n  begin\n    puts f(x)\n  rescue e : Bad\n    puts 2\n  end\nend";
     let folder = save("blocks_no_rescue", rescue);
     let (code, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
     assert_eq!(code, Some(1), "{errors}");
@@ -609,7 +609,7 @@ fn owners_of_arrays_in_blocks() {
 #[test]
 fn array_without_borrow_in_a_function_with_a_block() {
     let source = "def f(items : Array(Int), more : Array(Int), &block : Int -> nil) : nil\n  \
-                  items << 1\n  try more.each { |x| try block.call(x) }\n  nil\nend\na = [5]\n\
+                  items << 1\n  more.each { |x| block.call(x) }\n  nil\nend\na = [5]\n\
                   f(a, a) { |x| puts x }\nf([1], a.map { |x| x }) { |x| puts x }\n\
                   f(a, [3]) { |x| a << x }\nputs a";
     let end = same("blocks_no_borrow", source);
@@ -617,7 +617,7 @@ fn array_without_borrow_in_a_function_with_a_block() {
     check_errors(
         "blocks_no_borrow_new",
         "def f(items : Array(Int), &block : Int -> nil) : nil\n  items = [9]\n  \
-         try block.call(items[0])\nend\na = [5]\nf(a) { |x| puts x }",
+         block.call(items[0])\nend\na = [5]\nf(a) { |x| puts x }",
         &[("6:3", "not supported yet: a second owner of array `a`")],
     );
 }
@@ -627,12 +627,12 @@ fn array_without_borrow_in_a_function_with_a_block() {
 fn function_calls_itself_with_a_block() {
     for (name, call) in [
         ("same", "walk(n - 1, &block)"),
-        ("new", "walk(n - 1) { |x| try block.call(x) }"),
-        ("inside", "[n - 1].each { |m| try walk(m, &block) }"),
+        ("new", "walk(n - 1) { |x| block.call(x) }"),
+        ("inside", "[n - 1].each { |m| walk(m, &block) }"),
     ] {
         let source = format!(
             "def walk(n : Int, &block : Int -> nil) : nil\n  return nil if n == 0\n  \
-             try block.call(n)\n  try {call}\nend\nwalk(3) {{ |x| puts x }}"
+             block.call(n)\n  {call}\nend\nwalk(3) {{ |x| puts x }}"
         );
         let folder = save(&format!("blocks_endless_{name}"), &source);
         let (code, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
@@ -648,8 +648,8 @@ fn too_many_blocks_inside_each_other() {
     let mut source = String::new();
     for i in 0..30 {
         let call = match i {
-            0 => "  try block.call()\n".into(),
-            i => format!("  try f{} {{ try block.call() }}\n", i - 1),
+            0 => "  block.call()\n".into(),
+            i => format!("  f{} {{ block.call() }}\n", i - 1),
         };
         write!(
             source,

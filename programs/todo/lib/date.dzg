@@ -12,7 +12,7 @@ struct Date
   WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
   def self.parse(text : String) : Date raises BadDate
-    numbers = try split(text, "-").map { |part| part.to_i ?? raise BadDate.new(text:) }
+    numbers = split(text, "-").map { |part| part.to_i ?? raise BadDate.new(text:) }
     raise BadDate.new(text:) if numbers.size != 3
     date = new(year: numbers[0], month: numbers[1], day: numbers[2])
     date.valid? ? date : raise BadDate.new(text:)
