@@ -1413,7 +1413,7 @@ fn use_at_a_debugger() {
 const TESTS: &str = "\
 use Spec
 
-Spec.describe Int do
+describe Int do
   it \"works\" do
     assert twice(2) == 4
   end
