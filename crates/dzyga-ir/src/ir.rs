@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 pub use dzyga_syntax::ast::{Borrow, ClassKind, ContractKind, TimerWord};
-use dzyga_syntax::{Sources, Span};
+use dzyga_syntax::{Sources, Span, bang_hint};
 
 use crate::generics::{Classes, Enums, Params, made_id, made_number};
 use crate::methods::{self, SUPER_LIBRARY, library_method};
@@ -735,7 +735,13 @@ pub struct Variant {
 impl Enum {
     pub fn variant(&self, name: &str) -> Result<usize, String> {
         let found = self.variants.iter().position(|v| &*v.name == name);
-        found.ok_or_else(|| format!("`enum {}` has no variant `{name}`", self.name))
+        found.ok_or_else(|| {
+            format!(
+                "`enum {}` has no variant `{name}`{}",
+                self.name,
+                bang_hint(name)
+            )
+        })
     }
 
     /// A variant without data, written as a symbol.
@@ -795,46 +801,6 @@ pub enum Wanted {
     Enum(EnumId),
 }
 
-/// What `!` can do after the name of a function, a method or a field.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Bang {
-    /// The type is written as `T?`: there will be a `panic` instead of `nil`.
-    Optional,
-    /// The function, or the same method of an ancestor, has `raises`: there will be a `panic`
-    /// instead of an error.
-    Raises {
-        /// The result is written as `T?`: instead of `nil` too.
-        optional: bool,
-    },
-    /// Nothing.
-    #[default]
-    Useless,
-}
-
-/// The error here is the text both for an error before the run and for `panic`.
-impl Bang {
-    /// Whether `name!` can be written.
-    pub fn check(self, name: &str) -> Result<(), String> {
-        match self {
-            Self::Optional | Self::Raises { .. } => Ok(()),
-            Self::Useless => Err(format!(
-                "`!` after `{name}` changes nothing: the type there is not `T?`. Write `{name}`"
-            )),
-        }
-    }
-
-    /// Whether a call with `!` returns its `nil` as is.
-    pub fn keeps_nil(self) -> bool {
-        self == Self::Raises { optional: false }
-    }
-
-    /// The error about `!` on a call of a lambda or a block. `call` is the call as written, without
-    /// `!`.
-    pub fn after_call(call: &str) -> String {
-        format!("`call` cannot have `!`, write `{call} ?? panic(\"...\")`")
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     pub name: Rc<str>,
@@ -847,7 +813,6 @@ pub struct Field {
     pub ty: Ty,
     /// How this type is written and where.
     pub written: (Rc<str>, Span),
-    pub bang: Bang,
     /// The function with the `lazy` expression, its parameter is `self`. A subclass may have its
     /// own.
     pub lazy: Option<FuncId>,
@@ -919,7 +884,6 @@ pub struct Method {
     pub forall: Params,
     /// Whether the method needs a block.
     pub block: bool,
-    pub bang: Bang,
 }
 
 impl Method {
@@ -1668,7 +1632,7 @@ pub struct Region {
     /// The region around. The code of the catching part itself already lies in it.
     pub outer: Option<RegionId>,
     pub kind: RegionKind,
-    /// The whole `begin`, `value rescue fallback` or call with `!`. The region can have no code.
+    /// The whole `begin`, `value rescue fallback` or condition of a contract. The region can have no code.
     pub span: Span,
     /// How many iterations of this call were started before the region. The rest are ended on the
     /// jump.
@@ -1689,8 +1653,8 @@ pub enum RegionKind {
     /// waits. A `panic` cannot be replaced, it goes on by itself, and `exit` replaces only a
     /// `panic` or another `exit`.
     FinallyBody,
-    /// The `find!` call itself, without its arguments: an error from it becomes a `panic`.
-    Bang,
+    /// The condition of a contract: an error from it becomes a `panic`.
+    Condition,
 }
 
 /// How a block ends.
@@ -2189,15 +2153,6 @@ pub enum InstrKind {
         /// What stands on the right in the code.
         literal: Literal,
     },
-    /// The same value, or a `panic` if it is `nil`.
-    NotNil {
-        value: VarId,
-        /// The name of the call together with `!`, for the text of `panic`.
-        name: Rc<str>,
-        /// Set if the method is chosen at run time: the object it was called on. Whether `nil` may
-        /// be returned is also seen only there.
-        receiver: Option<VarId>,
-    },
     /// Prints a ready string. Without it prints an empty one.
     Puts(Option<VarId>),
     /// The error for `raise`: remembers its place if it has not been raised yet. Another value
@@ -2315,10 +2270,7 @@ pub enum InstrKind {
     /// is here too.
     Method {
         receiver: VarId,
-        /// Without `!`.
         name: Rc<str>,
-        /// Whether `!` follows the name: before the call we check that it changes something there.
-        bang: bool,
         args: Vec<VarId>,
         written: Written,
         block: Option<BlockSource>,
@@ -2402,12 +2354,14 @@ pub enum Inline {
     Sort(VarId),
     /// The last number of a range that is not empty and has an end.
     Last(VarId),
+    /// There are no elements for the method with this name: `EmptyError`.
+    Empty(Rc<str>),
 }
 
 impl Inline {
     fn uses(&self) -> Vec<VarId> {
         match self {
-            Self::Enter => Vec::new(),
+            Self::Enter | Self::Empty(_) => Vec::new(),
             Self::Take(value) | Self::Sort(value) | Self::Last(value) => vec![*value],
             Self::Check { items, count, .. } => std::iter::once(*items).chain(*count).collect(),
             Self::Apart { args, .. } => args.to_vec(),
@@ -2448,11 +2402,7 @@ pub enum SpreadCall {
         params: Vec<MethodParam>,
     },
     /// The same as `InstrKind::Method`.
-    Method {
-        receiver: VarId,
-        name: Rc<str>,
-        bang: bool,
-    },
+    Method { receiver: VarId, name: Rc<str> },
     /// The block passed to the function that is `level` language blocks above.
     Block { level: usize },
     /// Nothing: the result is an array of the arguments themselves.
@@ -2644,9 +2594,6 @@ impl InstrKind {
             Self::Index { target, args, .. } | Self::SetIndex { target, args, .. } => {
                 std::iter::once(target).chain(args).copied().collect()
             }
-            Self::NotNil {
-                value, receiver, ..
-            } => std::iter::once(value).chain(receiver).copied().collect(),
             Self::Puts(value) | Self::Unexpected { got: value, .. } => {
                 value.iter().copied().collect()
             }
@@ -2719,7 +2666,7 @@ impl InstrKind {
                 ObjectOp::Never => {}
             },
             Self::Inline(inline) => match inline {
-                Inline::Enter => {}
+                Inline::Enter | Inline::Empty(_) => {}
                 Inline::Take(value) | Inline::Sort(value) | Inline::Last(value) => see(value),
                 Inline::Check { items, count, .. } => {
                     see(items);
@@ -2873,9 +2820,6 @@ impl InstrKind {
             Self::Index { target, args, .. } | Self::SetIndex { target, args, .. } => {
                 std::iter::once(target).chain(args).for_each(see);
             }
-            Self::NotNil {
-                value, receiver, ..
-            } => std::iter::once(value).chain(receiver).for_each(see),
             Self::Puts(value) | Self::Unexpected { got: value, .. } => {
                 value.iter_mut().for_each(see);
             }

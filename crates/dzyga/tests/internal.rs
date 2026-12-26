@@ -882,7 +882,7 @@ fn the_same_internal_method_in_two_spins() {
         let text = fs::read_to_string(folder.join(name)).unwrap();
         fs::write(folder.join(name), format!("# dynamic\n{text}")).unwrap();
     }
-    let main = "puts Http.go!, Money.go!, 5.two2!, 5.two3!\n";
+    let main = "puts Http.go, Money.go, 5.two2, 5.two3\n";
     fs::write(folder.join("app/main.dzg"), main).unwrap();
     check(&folder, &run_main, "10\n15\n20\n30\n");
     fs::write(folder.join("app/main.dzg"), "puts 5.twice\n").unwrap();

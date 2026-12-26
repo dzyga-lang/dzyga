@@ -272,7 +272,7 @@ egor = Trainee.new(name: "Egor", hired: 125, salary: 20_000)
 boris.report_to(anna)
 vera.report_to(boris)
 gleb.report_to(boris)
-egor.report_to(vera.manager!)
+egor.report_to(vera.manager ?? panic("Vera has no manager"))
 dina.report_to(anna)
 
 company = Company.new

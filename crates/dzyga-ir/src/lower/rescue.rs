@@ -266,7 +266,7 @@ impl Builder<'_> {
             .take_while(|id| Some(*id) != to)
             .any(|id| match self.f.regions[id].kind {
                 RegionKind::Finally { .. } | RegionKind::FinallyBody => true,
-                RegionKind::Rescue { .. } | RegionKind::Bang => false,
+                RegionKind::Rescue { .. } | RegionKind::Condition => false,
             })
     }
 

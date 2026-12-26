@@ -201,11 +201,31 @@ fn dynamic_file() {
 
 /// What an ordinary file sees before the run.
 #[test]
+fn names_with_a_bang() {
+    let source = "actor A\n  def find : Int?\n    nil\n  end\n  def add!(n : Int) : Int\n    n + 1\n  \
+                  end\nend\na = A.spawn\n";
+    assert_eq!(
+        ran(&format!("{source}puts a.async.add!(1).await"), "").out,
+        "2\n"
+    );
+    for (code, name) in [("a.async.find!", "find"), ("a.async.find.await!", "await")] {
+        let text = format!("{source}puts {code}");
+        let errors = lower(&parse(&text).unwrap()).checked().err().unwrap();
+        let [error] = &errors[..] else {
+            panic!("{errors:?}");
+        };
+        assert_eq!(&text[error.span.start..error.span.end], code);
+        let words = format!("write `{name} ?? panic");
+        assert!(error.message.contains(&words), "{error:?}");
+    }
+}
+
+#[test]
 fn wrong_calls_in_a_dynamic_file() {
     let start = "actor A\n  def add(x)\n    x\n  end\nend\na = A.spawn\n";
     let cases: &[(&str, &str, &str)] = &[
         ("a.async.nope", "a.async.nope", "has no method `nope`"),
-        ("a.async.add!(1)", "a.async.add!(1)", "`await`"),
+        ("a.async.add!(1)", "a.async.add!(1)", "`add!`"),
         ("a.async.async", "a.async.async", "acc.async.name(...)"),
         ("a.async(1)", "a.async(1)", "`async`"),
         ("a.async.to_s", "a.async.to_s", "not supported yet"),
@@ -284,19 +304,6 @@ fn broken_requires() {
     let code = "f = acc.async.withdraw(-1)\nbegin\n  f.await\nrescue ActorDown\n  puts 1\n\
                 rescue RequiresError\n  puts 2\nrescue NotEnoughMoney\n  puts 3\nend";
     check(code, "2\n");
-}
-
-#[test]
-fn await_with_a_bang() {
-    let words = &["`find!` got `nil`"];
-    let code = "puts acc.async.find(1).await!\nputs acc.async.find(0).await!";
-    check_stops(code, "1\n", "acc.async.find(0).await!", words);
-    let code = "f = acc.async.withdraw(50)\nputs f.await!";
-    check_stops(code, "", "f.await!", &["NotEnoughMoney"]);
-    // The method has `raises` and gives nothing.
-    let code = "error Bad\nend\nactor A\n  def go(n : Int) raises Bad\n    raise Bad if n > 0\n  \
-                end\nend\nA.spawn.async.go(0).await!\nputs \"ok\"";
-    check(code, "ok\n");
 }
 
 // Falls

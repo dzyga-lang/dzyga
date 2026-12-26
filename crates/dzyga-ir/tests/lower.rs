@@ -570,9 +570,6 @@ fn exit_takes_one_plain_argument() {
         "a call to `exit` cannot have `*`, write arguments one by one",
     );
     check_error("exit { 1 }", "{ 1 }", "`exit` does not take a block");
-    let bang = "`!` after `exit` changes nothing: the type there is not `T?`. Write `exit`";
-    check_error("exit!", "exit!", bang);
-    check_error("exit!(1)", "exit!(1)", bang);
 }
 
 #[test]
@@ -608,20 +605,13 @@ fn gets_takes_nothing() {
 #[test]
 fn gets_in_ir() {
     check(
-        "gets\ngets!",
+        "gets",
         r#"
 fn <main>()
-r0 = bang
 b0:
   %0 = gets()
-  jump b1
-b1 in r0:
-  %1 = gets()
-  jump b2
-b2:
-  %2 = not nil %1
-  %3 = nil
-  return %3
+  %1 = nil
+  return %1
 
 fn InputError.@message(self.0)
 b0:
@@ -696,8 +686,6 @@ fn dbg_takes_one_plain_argument() {
     check_error("items = [1]\ndbg(*items)", "dbg(*items)", one);
     check_error("dbg(x: 1)", "1", "`dbg` has no parameter `x`");
     check_error("dbg(1) { 2 }", "{ 2 }", "`dbg` does not take a block");
-    let bang = "`!` after `dbg` changes nothing: the type there is not `T?`. Write `dbg`";
-    check_error("dbg!(1)", "dbg!(1)", bang);
 }
 
 #[test]

@@ -171,7 +171,7 @@ fn path(tokens: &[Token]) -> Option<Vec<&str>> {
 fn collect_names(tokens: &[Token], names: &mut Vec<String>) {
     for token in tokens {
         match &token.kind {
-            TokenKind::Name(name) => names.push(name.trim_end_matches('!').to_string()),
+            TokenKind::Name(name) => names.push(name.clone()),
             TokenKind::Str { parts, tag } => {
                 names.extend(tag.clone());
                 for part in parts {

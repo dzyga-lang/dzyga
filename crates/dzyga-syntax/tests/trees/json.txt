@@ -19,7 +19,7 @@ order = Order.new(id: 1, items: [Item.new(name: <"tea">, price: 2.5)])
 puts($order.to_json())
 puts([1, 2].to_json())
 text = <"[{\"id\": 2, \"status\": \"paid\"}, {\"id\": 3, \"note\": \"call\"}]">
-orders = JSON.parse!($text, type(Array(Order)))
+orders = JSON.parse($text, type(Array(Order)))
 $orders.each() {|o| puts(<#{$o.id()} " " #{$o.status()} " " #{($o.note() ?? <"no note">)}>) }
 def read(text : String) : Order raises JsonError { JSON.parse($text, Order) }
 begin { read(<"{\"id\": \"x\"}">) } rescue $e : JsonError { puts($e.message()) }

@@ -234,16 +234,16 @@ fn everything_an_ordinary_method_has() {
                 "for i in 1..self\nblock.call(i)\nend",
             )),
     );
-    let call = "x : Int? = 20\nputs 5.plus(1), 5.plus(1, y: 0), x?.big ?? 0, 5.big ?? 0, 20.big!\n\
-                2.up { |i| puts i }\n5.big!";
+    let call = "x : Int? = 20\nputs 5.plus(1), 5.plus(1, y: 0), x?.big ?? 0, 5.big ?? 0, 20.big ?? 0\n\
+                2.up { |i| puts i }\n5.big ?? panic(\"`big`\")";
     for start in ["", "# dynamic\n"] {
         let end = launch(&[], &format!("{start}{source}{call}"));
         let output = "8\n6\n20\n0\n20\n1\n2\n".to_string();
         let End::Output(out, Some((place, message))) = end else {
             panic!("{end:?}");
         };
-        assert_eq!((out, &*place), (output, "5.big!"));
-        assert!(message.contains("`big!`"), "{message}");
+        assert_eq!((out, &*place), (output, "panic(\"`big`\")"));
+        assert!(message.contains("`big`"), "{message}");
     }
     for (call, words) in [
         ("5.plus", ["plus", "x"]),

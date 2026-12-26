@@ -1039,62 +1039,150 @@ true
     assert_eq!(same_done("nil_big_structs", source), expected);
 }
 
+/// The same methods where the elements are objects, structs and arrays.
 #[test]
-fn calls_with_a_bang() {
+fn methods_with_a_bang_of_all_elements() {
+    let source = "\
+class User
+  name : String
+  tags : Array(String) = []
+  boss : User? = nil
+  def <=>(other : User) : Int
+    name.size <=> other.name.size
+  end
+  def boss! : User
+    boss ?? panic(\"no boss of #{name}\")
+  end
+  def save! : Int
+    tags << \"saved\"
+    tags.size
+  end
+  def self.make!(name : String) : User
+    User.new(name: name)
+  end
+end
+class Admin < User
+  def save! : Int
+    super + 10
+  end
+end
+a = User.make!(\"Anya\")
+b = Admin.new(name: \"Bo\", boss: a)
+all : Array(User) = [a, b]
+all.first!.tags << \"x\"
+puts all.first!.tags, all.last!.name, all.max!.name, all.min!.name
+puts a.save!, b.save!, b.boss!.name
+(1..20000).each { |i| all << User.new(name: \"n#{i}\") if i % 5000 == 0 }
+puts all.max!.name, all.last!.name, all.map(&:save!).max!, all.map(&:name).first!
+puts \"12\".to_i! + all.size
+none : Array(User) = []
+maybe : Array(User?) = [nil, a]
+puts maybe.first! == nil
+rows = [[1], [2]]
+rows.last! << 5
+last = rows.last!
+last << 6
+rows << [9]
+puts rows, last, rows.last!.last!, [1.5].last! + 1, [\"a\", \"b\"].last!, [true].last!, [:x].last!
+opt : Array(Int?) = [1, nil]
+puts opt.last! == nil
+struct P
+  x : Int
+  s : String
+end
+ps = [P.new(x: 1, s: \"a\")]
+p = ps.last!
+p.x = 9
+puts ps, p, ps.last!.x";
+    let output = same_done("nil_bang_elements", source);
+    let end = "[[1], [2, 5, 6], [9]]\n[2, 5, 6]\n9\n2.5\nb\ntrue\nx\ntrue\n[P(x: 1, s: \"a\")]\n\
+               P(x: 9, s: \"a\")\n1\n";
+    assert!(output.ends_with(end), "{output}");
+}
+
+/// Methods of the library with `!`, and own names with it.
+#[test]
+fn names_with_a_bang() {
     let common = "\
-struct Repo
-  size : Int?
-  start : Int = 1
+struct Money
+  cents : Int
 
-  def find(id : Int) : Int?
-    id > size! ? nil : id
+  def <=>(other : Money) : Int
+    puts \"#{cents} #{other.cents}\"
+    cents <=> other.cents
   end
 
-  def self.make(n : Int) : Repo?
-    n > 0 ? Repo.new(size: n) : nil
-  end
-
-  def own(id : Int) : Int
-    find!(id) + self.find!(id) + self.size!
+  def twice! : Int
+    cents * 2
   end
 end
 
-def find(id : Int) : Repo?
-  id == 1 ? Repo.new(size: 4) : nil
+def find(id : Int) : Money?
+  id == 1 ? Money.new(cents: 4) : nil
 end
 
-def ready : Bool?
-  false
+def find!(id : Int) : Money
+  find(id) ?? panic(\"no money\")
 end
 
-puts ready!
-r = find!(1)
-puts r
-puts r.find!(3)
-puts r.size!
-puts r.own(2)
-puts Repo.make!(3)";
+none : Array(Int) = []
+puts find!(1), find!(1).twice!
+puts [3, 1, 2].first!, [3, 1, 2].max!, [3, 1, 2].min!
+puts [2.5].first! + 1, [\"b\", \"a\"].max!, [[5], [6]].first!
+puts [Money.new(cents: 4), Money.new(cents: 7)].max!.cents
+puts (2..4).first!, (2..4).max!, (2..4).min!, (2..).first!
+items : Array(Int?) = [nil, 1]
+puts items.first!, \"42\".to_i! + 1, \"1.5\".to_f! + 1";
     let expected = "\
-false
-Repo(size: 4, start: 1)
-3
-4
+Money(cents: 4)
 8
-Repo(size: 3, start: 1)
+3
+3
+1
+3.5
+b
+[5]
+7 4
+7
+2
+4
+2
+2
+
+43
+2.5
 ";
     assert_eq!(same_done("nil_bang", common), expected);
-    for (i, (code, place, name)) in [
-        ("find!(2)", "33:1", "find!"),
-        ("puts r.find!(9)", "33:6", "find!"),
-        ("puts r.own(77)", "14:5", "find!"),
-        ("puts Repo.make!(0)", "33:6", "make!"),
-        ("r = Repo.new(size: nil)\nputs r.size!", "34:6", "size!"),
+    let empty = |name: &str| format!("`{name}` needs at least one element, and there are none");
+    for (i, (code, place, reason)) in [
+        ("find!(2)", "19:15", "no money".into()),
+        ("puts none.first!", "30:6", empty("first!")),
+        ("puts none.last!", "30:6", empty("last!")),
+        ("puts none.max!", "30:6", empty("max!")),
+        ("puts none.min!", "30:6", empty("min!")),
+        ("puts (3...3).first!", "30:6", empty("first!")),
+        ("puts (3...3).max!", "30:6", empty("max!")),
+        ("puts (3...3).min!", "30:6", empty("min!")),
+        (
+            "puts (3..).max!",
+            "30:6",
+            "`max!`: range `3..` has no end".into(),
+        ),
+        (
+            "puts \"a\".to_i!",
+            "30:6",
+            "`to_i!` needs a text with `Int`, found \"a\"".into(),
+        ),
+        (
+            "puts \"a\".to_f!",
+            "30:6",
+            "`to_f!` needs a text with `Float`, found \"a\"".into(),
+        ),
     ]
     .into_iter()
     .enumerate()
     {
         let source = format!("{common}\n{code}");
-        let reason = format!("`{name}` got `nil` instead of a value");
         same_panic(&format!("nil_bang_{i}"), &source, place, &reason);
     }
 }
@@ -1205,34 +1293,6 @@ fn other_types_are_not_supported() {
         field,
         &[("2:10", "type `Hash(Int, Int)`")],
     );
-}
-
-#[test]
-fn bang_with_raises_is_not_supported() {
-    let load = "def load(n : Int) : Int? raises Bad\n    n\n  end\n";
-    check_errors(
-        "nil_bang_raises",
-        &format!("error Bad\nend\n{load}puts load!(1)"),
-        &[("6:6", "not supported yet: handling errors here")],
-    );
-    check_errors(
-        "nil_bang_raises_method",
-        &format!(
-            "error Bad\nend\nstruct Repo\n  x : Int = 0\n  {load}end\nrepo = Repo.new\n\
-             puts repo.load!(1)"
-        ),
-        &[("10:6", "not supported yet: `load!`")],
-    );
-    for (i, call) in ["load!(1)", "self.load!(1)"].into_iter().enumerate() {
-        check_errors(
-            &format!("nil_bang_raises_inside_{i}"),
-            &format!(
-                "error Bad\nend\nstruct Repo\n  x : Int = 0\n  {load}  def go : Int\n    {call}\n  \
-                 end\nend\nputs Repo.new.go"
-            ),
-            &[("9:5", "not supported yet: handling errors here")],
-        );
-    }
 }
 
 const PLACES: &str = "\

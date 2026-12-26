@@ -10,9 +10,9 @@ use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Def, Expr, ExprKind, Method};
 use dzyga_syntax::{Error, Op, Span};
 
 use super::{ClassInfo, MethodInfo};
-use crate::lower::{Builder, Context, Owner, Place, split_bang};
+use crate::lower::{Builder, Context, Owner, Place};
 use crate::names::{changes, leaving};
-use crate::{Bang, ClassId, FieldId, InstrKind, Ty, VarId};
+use crate::{ClassId, FieldId, InstrKind, Ty, VarId};
 
 /// Where the hidden parameter lies.
 const SEED: VarId = 0;
@@ -254,8 +254,7 @@ impl Builder<'_> {
         let is_own = class
             .own_new()
             .is_some_and(|new| new.from == self.cx.types.base(id));
-        let (value, bang) = self.run_new((id, class), &name, None, !is_own, args, block, span);
-        let value = self.banged(written, bang, value, span);
+        let value = self.run_new((id, class), &name, None, !is_own, args, block, span);
         self.set_made(value, id);
         // `invariant` is checked here, once: the object is ready only now.
         self.emit(InstrKind::Ready(value), span)
@@ -289,8 +288,7 @@ impl Builder<'_> {
             return self.emit(InstrKind::Nil, span);
         }
         if has_new {
-            let (value, _) =
-                self.run_new((class, &info), "super", Some(SEED), true, args, block, span);
+            let value = self.run_new((class, &info), "super", Some(SEED), true, args, block, span);
             self.set_made(value, class);
             return value;
         }
@@ -321,7 +319,7 @@ impl Builder<'_> {
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
-    ) -> (VarId, Bang) {
+    ) -> VarId {
         // In `super` it is the `new` above this class.
         let above = match from {
             Some(_) => {
@@ -337,7 +335,7 @@ impl Builder<'_> {
             self.f.added = Some(Box::new(AddedFields {
                 id,
                 class: class.clone(),
-                new: split_bang(name).0.into(),
+                new: name.into(),
                 first,
                 values: vec![None; class.fields.len()],
                 from,
@@ -349,8 +347,7 @@ impl Builder<'_> {
         };
         self.f.call_place = Ty::Unknown;
         self.f.of_class = Some(id);
-        let value = self.call_function(name, &signature, object, args, block, span);
-        (value, signature.bang)
+        self.call_function(name, &signature, object, args, block, span)
     }
 
     /// The result has the type of the class that was asked for.

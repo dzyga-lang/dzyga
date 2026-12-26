@@ -128,7 +128,8 @@ fn extra_argument() {
     check_panic(
         "5.hash!",
         "5.hash!",
-        "CallError: `!` after `hash` changes nothing: the type there is not `T?`. Write `hash`",
+        "NoMethodError: `Int` has no method `hash!`, `!` does not come by itself: write \
+         `hash ?? panic(\"...\")`, and an error from `raises` goes further without it",
     );
 }
 
@@ -306,6 +307,66 @@ page = Page.new(hash: \"abc\")
 }
 
 #[test]
+fn field_with_the_name_hash_where_only_the_parent_is_known() {
+    let source = "class A
+  name : String
+end
+class B < A
+  hash : String = \"h\"
+end
+class C < A
+  private hash : Int = 7
+end
+def of(a : A) : Int
+  a.hash
+end
+def any(a : T) : Int forall T
+  a.hash
+end
+def maybe(a : A?) : Int?
+  a?.hash
+end
+def text(a : A) : String
+  a.hash.to_s
+end
+b = B.new(name: \"x\")
+c = C.new(name: \"x\")
+puts b.hash, of(b) == any(b), maybe(b) == of(b), text(b) == of(b).to_s
+both : Array(A) = [b, c]
+puts both.map(&:hash) == [of(b), of(c)], of(c) == 7
+puts Set[b].include?(b), {b => 1}[b]
+";
+    check(source, "h\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\n1\n");
+}
+
+#[test]
+fn field_with_the_name_hash_where_only_the_mixin_is_known() {
+    let source = "mixin Tagged
+  def tag : Int
+    self.hash
+  end
+end
+struct Page
+  include Tagged
+  hash : String
+end
+def of(a : Tagged) : Int
+  a.hash
+end
+error Bad
+  hash : String
+end
+def code(e : Error) : Int
+  e.hash
+end
+page = Page.new(hash: \"abc\")
+bad = Bad.new(message: \"m\", hash: \"q\")
+puts page.hash, page.tag == of(page), bad.hash, code(bad) == code(bad)
+";
+    check(source, "abc\ntrue\nq\ntrue\n");
+}
+
+#[test]
 fn hash_calls_itself() {
     for body in ["self.hash", "(self, 1).hash"] {
         let source = format!("class A\n  def hash : Int\n    {body}\n  end\nend\nA.new.hash");
@@ -321,5 +382,68 @@ fn deep_values() {
 e.hash",
         "e.hash",
         "RecursionError: variants nested too deep",
+    );
+}
+
+#[test]
+fn field_with_the_name_hash_of_an_heir_is_not_the_hash() {
+    let source = "class A
+end
+class B < A
+  hash : String = \"h\"
+end
+a : A = B.new
+n : Int = a.hash
+puts n + 1 == a.hash + 1, a.hash.to_s == \"#{a.hash}\"
+";
+    check(source, "true\ntrue\n");
+}
+
+#[test]
+fn field_with_the_name_hash_in_a_caught_error() {
+    let source = "error Base
+  code : Int = 1
+end
+error Sub < Base
+  hash : String = \"h\"
+end
+begin
+  raise Sub.new(message: \"m\")
+rescue e : Base
+  n : Int = e.hash
+  puts n == e.hash
+end
+begin
+  raise Sub.new(message: \"m\")
+rescue e : Sub
+  puts e.hash
+end
+";
+    check(source, "true\nh\n");
+}
+
+#[test]
+fn field_with_the_name_hash_in_keys_and_arrays() {
+    let source = "class A
+end
+class B < A
+  hash : String = \"h\"
+end
+struct P
+  hash : String
+end
+b = B.new
+a : A = b
+by_a : Hash(A, Int) = {a => 5}
+puts by_a[a], by_a[b], by_a.key?(B.new)
+by_p = {P.new(hash: \"x\") => 7}
+puts by_p[P.new(hash: \"x\")], by_p.key?(P.new(hash: \"y\"))
+list : Array(A) = [a, b]
+puts list == [b, b], list == [b, B.new], [P.new(hash: \"x\")] == [P.new(hash: \"x\")]
+puts [P.new(hash: \"x\")] == [P.new(hash: \"z\")], (a, 1).hash == (b, 1).hash
+";
+    check(
+        source,
+        "5\n5\nfalse\n7\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\n",
     );
 }

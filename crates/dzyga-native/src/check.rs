@@ -322,10 +322,9 @@ fn check_function(program: &Program, function: &Function, errors: &mut Vec<Error
         }
     }
     // One error for a function is enough.
-    // A region around the condition of a contract or a call with `!` is for errors. Types let no
-    // error out of a condition, and the call itself tells if it has `raises`.
+    // A region around the condition of a contract is for errors, but types let no error out of it.
     let mut regions = function.regions.iter();
-    let region = regions.find(|region| region.kind != RegionKind::Bang);
+    let region = regions.find(|region| region.kind != RegionKind::Condition);
     errors.extend(region.map(|region| unsupported(region.span, "handling errors here")));
 }
 

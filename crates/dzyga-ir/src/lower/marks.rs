@@ -13,10 +13,10 @@ use super::blocks::BlockPlace;
 use super::classes::ClassInfo;
 use super::decorators::{PARAM, Wrapped};
 use super::scopes::ScopeId;
-use super::{Builder, Context, LocalKind, Owner, Place, Signature, split_bang};
+use super::{Builder, Context, LocalKind, Owner, Place, Signature};
 use crate::names::SELF;
 use crate::types::{Wants, told};
-use crate::{Bang, End, FuncId, Function, FunctionType, InstrKind, Mark, Ty, VarId};
+use crate::{End, FuncId, Function, FunctionType, InstrKind, Mark, Ty, VarId};
 
 pub const MARKS: &str = "marks";
 const USE: &str = "write it like this: `marks(object, Route)`";
@@ -222,7 +222,7 @@ impl Builder<'_> {
         &mut self,
         receiver: &Expr,
         safe: bool,
-        (written, args, block): (&str, &[Arg], Option<&BlockArg>),
+        (name, args, block): (&str, &[Arg], Option<&BlockArg>),
         span: Span,
     ) -> Option<VarId> {
         if !self.is_marked(receiver) {
@@ -231,18 +231,15 @@ impl Builder<'_> {
         let ExprKind::Local(method) = &receiver.kind else {
             return None;
         };
-        if written == RUN {
+        if name == RUN {
             return Some(self.run_marked(args, span));
         }
-        let (name, bang) = split_bang(written);
         let problem = if self.stop.is_some() {
             format!("not supported yet: `{method}` at a `debugger`")
         } else if safe {
             format!("`{method}` always exists, write it with a dot: `{method}.{name}`")
         } else if name != "name" {
             return None;
-        } else if bang {
-            Bang::after_call(&format!("{method}.name"))
         } else if !args.is_empty() || block.is_some() {
             format!("`{method}.name` takes no arguments and no block")
         } else {
@@ -398,17 +395,8 @@ impl Builder<'_> {
     }
 
     /// `marks(object, Type)`
-    pub fn marks(
-        &mut self,
-        bang: bool,
-        args: &[Arg],
-        block: Option<&BlockArg>,
-        span: Span,
-    ) -> VarId {
+    pub fn marks(&mut self, args: &[Arg], block: Option<&BlockArg>, span: Span) -> VarId {
         let told_before = self.told_now();
-        if bang && let Err(message) = Bang::Useless.check(MARKS) {
-            self.cx.error(span, message);
-        }
         if let Some(block) = block {
             self.method_block(MARKS, Some(block));
             self.no_block(MARKS, block);

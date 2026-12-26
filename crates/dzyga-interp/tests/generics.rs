@@ -28,7 +28,7 @@ fn an_integer_becomes_a_float_in_a_class_with_types() {
 end
 prices = Stack(Float).new
 prices.push(1)
-puts prices.top!",
+puts prices.top ?? 0.0",
         "1.0\n",
     );
 }
@@ -106,7 +106,7 @@ struct Range2(T)
 end
 prices = Stack(Float).new
 prices.push(1).push(2)
-puts prices.top!
+puts prices.top ?? 0.0
 prices[0] = 5
 puts prices[0]
 loud = Loud(Float).new

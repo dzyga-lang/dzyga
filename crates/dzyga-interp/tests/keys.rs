@@ -129,7 +129,8 @@ fn hash_of_a_collection() {
     check_panic(
         "puts 5.hash!",
         "5.hash!",
-        "CallError: `!` after `hash` changes nothing: the type there is not `T?`. Write `hash`",
+        "NoMethodError: `Int` has no method `hash!`, `!` does not come by itself: write \
+         `hash ?? panic(\"...\")`, and an error from `raises` goes further without it",
     );
 }
 

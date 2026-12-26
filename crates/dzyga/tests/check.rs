@@ -125,6 +125,51 @@ fn commands_of_every_file_are_checked() {
     assert_eq!(places(&stderr).len(), 2, "{stderr}");
 }
 
+/// A file with commands is a program, and `run` lets only one file of the project have them.
+#[test]
+fn check_of_one_file_is_as_strict_as_run() {
+    let files: [(&str, &[u8]); 4] = [
+        ("Spinfile", b"dzyga \"0.1\""),
+        ("main.dzg", b"puts twice(2)"),
+        (
+            "lib.dzg",
+            b"def twice(x : Int) : Int\n  x * 2\nend\ntest \"twice\" do\n  assert twice(2) == 4\nend",
+        ),
+        ("other.dzg", b"puts 1"),
+    ];
+    let folder = save_project("check_two_mains", &files);
+    let checked = dzyga_in(&folder, &["check", "main.dzg"]);
+    assert_eq!(checked, dzyga_in(&folder, &["run", "main.dzg"]));
+    assert_eq!((checked.0, &*checked.1), (Some(1), ""));
+    let found = places(&checked.2);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let words = "other.dzg:1:1: the file being run is `main.dzg`";
+    assert!(found[0].starts_with(words), "{found:?}");
+    // Each of the two is a program here, and `lib.dzg` is not.
+    let done = (Some(0), String::new(), String::new());
+    assert_eq!(dzyga_in(&folder, &["check", "lib.dzg"]), done);
+    assert_eq!(dzyga_in(&folder, &["check"]), done);
+
+    let folder = save_project("check_one_main", &files[..3]);
+    for file in ["main.dzg", "lib.dzg"] {
+        assert_eq!(dzyga_in(&folder, &["check", file]), done);
+    }
+}
+
+/// Tests of all files are still checked, although `run` skips them.
+#[test]
+fn check_of_one_file_with_commands_looks_into_tests() {
+    let files: [(&str, &[u8]); 3] = [
+        ("Spinfile", b"dzyga \"0.1\""),
+        ("main.dzg", b"puts 1"),
+        ("lib.dzg", b"test \"one\" do\n  x : Int = 1.5\nend"),
+    ];
+    let folder = save_project("check_main_tests", &files);
+    let (code, _, errors) = dzyga_in(&folder, &["check", "main.dzg"]);
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(places(&errors)[0].starts_with("lib.dzg:2:13: "), "{errors}");
+}
+
 #[test]
 fn wrong_usage_of_check() {
     let folder = save_project("check_usage", &[("a.dzg", b"")]);
@@ -148,11 +193,10 @@ fn wrong_usage_of_check() {
 
 #[test]
 fn calls_with_a_bang() {
-    let source =
-        "puts [1].first!\ntest \"a\" do\n  find!(2)\nend\ndef find!(n : Int) : Int?\n  n\nend\n";
-    let source = source.replace("def find!", "def find");
-    let expected = "a.dzg:1:10: first!\n".to_string();
-    let found = one("check_bang", &source, "check");
+    let source = "puts [1].first!, find!(1)\ntest \"a\" do\n  find!(2)\nend\n\
+                  def find!(n : Int) : Int?\n  n\nend\nclass A\n  def self.make! : Int\n    1\n  end\nend\n";
+    let expected = "a.dzg:1:10: first!\na.dzg:1:18: find!\n".to_string();
+    let found = one("check_bang", source, "check");
     assert_eq!((found.0, &found.1), (Some(0), &expected), "{}", found.2);
     // Errors go without the list.
     let (code, stdout, _) = one(
@@ -595,7 +639,7 @@ fn error_in_a_macro_is_shown_once() {
 #[test]
 fn bangs_in_a_file_with_macros() {
     let source = format!(
-        "{MACROS}def g : Int?\n  nil\nend\ndef f(x : Int?) : Int\n  double(g!)\nend\ntest \"a\" do\n  f(1)\nend\n"
+        "{MACROS}def g! : Int\n  1\nend\ndef f(x : Int?) : Int\n  double(g!)\nend\ntest \"a\" do\n  f(1)\nend\n"
     );
     let (code, output, errors) = one("macro_bangs", &source, "check");
     assert_eq!((code, &*errors), (Some(0), ""), "{output}");

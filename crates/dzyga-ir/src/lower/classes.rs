@@ -18,7 +18,7 @@ use std::rc::Rc;
 use dzyga_syntax::ast::{
     self, Arg, BlockArg, Class, ClassKind, Def, Expr, ExprKind, Mark, Method, Type, TypeKind,
 };
-use dzyga_syntax::{Error, Op, Span, is_hidden};
+use dzyga_syntax::{Error, Op, Span, bang_hint, is_hidden};
 
 use super::debugger::Point;
 use super::extensions::{ExtensionInfo, TextName};
@@ -26,8 +26,8 @@ use super::futures::taken;
 use super::generic::{Found, Infer};
 use super::scopes::path_names;
 use super::{
-    Builder, Context, Item, LocalKind, Named, Owner, Place, ReadyArgs, ScopeId, Signature, bang,
-    contracts, lower_method, no_field_args, path, split_bang,
+    Builder, Context, Item, LocalKind, Named, Owner, Place, ReadyArgs, ScopeId, Signature,
+    contracts, lower_method, no_field_args, path,
 };
 use crate::generics::Generic;
 use crate::ir::{maker, title};
@@ -36,8 +36,8 @@ use crate::names::{SELF, names};
 use crate::structs::closed_field;
 use crate::types::{self, is_by_name, only_dynamic, told};
 use crate::{
-    Access, Bang, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function,
-    InstrKind, Keyed, Library, Literal, Package, Params, Ty, Types, VarId, Written,
+    Access, BlockSource, ClassId, ClassMethod, End, Field, FieldId, FuncId, Function, InstrKind,
+    Keyed, Library, Literal, Package, Params, Ty, Types, VarId, Written,
 };
 pub use constructors::AddedFields;
 pub use groups::{Hidden, LetNeed, SetupInfo, list_tests, lower_group, lower_setup, lower_test};
@@ -112,7 +112,6 @@ struct FieldInfo {
     access: Access,
     ty: Ty,
     written: (Rc<str>, Span),
-    bang: Bang,
     /// The default value or the `lazy` expression.
     default: Option<FuncId>,
     lazy: bool,
@@ -603,7 +602,6 @@ impl ClassInfo {
             wanted: types.wanted(field.ty),
             ty: field.ty,
             written: field.written.clone(),
-            bang: field.bang,
             lazy: field.default.filter(|_| field.lazy),
             default: field.default.filter(|_| !field.lazy),
             // `message` is always a `String` for the reader, but nobody checks what is written.
@@ -620,7 +618,6 @@ impl ClassInfo {
             func: method.signature.id,
             params: method.signature.describe_params(types),
             block: method.signature.block.is_some(),
-            bang: method.signature.bang,
             result: method.signature.gives,
             forall: method.signature.forall.clone(),
         });
@@ -712,7 +709,6 @@ pub struct OwnField {
     class: ClassId,
     id: FieldId,
     pub hint: Ty,
-    pub bang: Bang,
     /// The ancestor where the field is declared. `None` if it is written in this class.
     pub parent: Option<ClassId>,
 }
@@ -871,6 +867,11 @@ impl Context {
             self.check_struct_fields(class);
         }
         for field in &class.fields {
+            // `x.to_s` is always a string, even if only the parent of `x` is known.
+            if field.name == "to_s" && !is_named(&field.ty, "String") {
+                let message = "`to_s` returns a string, write `: String`";
+                self.error(field.ty.span, message);
+            }
             let is_message = class.kind == ClassKind::Error && field.name == MESSAGE;
             if is_message && !is_named(&field.ty, "String") {
                 let message = "`message` is the text of the error, write `message : String`";
@@ -945,7 +946,6 @@ impl Context {
             },
             ty: Ty::Never,
             written: (types::text(&field.ty).into(), field.ty.span),
-            bang: bang(Some(&field.ty)),
             default: field.default.as_ref().map(|_| take_id()),
             lazy: field.lazy,
             is_secret: field.secret.is_some(),
@@ -964,7 +964,6 @@ impl Context {
                 access: Access::Read,
                 ty: Ty::Text,
                 written: ("String".into(), class.name_span),
-                bang: Bang::Useless,
                 default: Some(take_id()),
                 lazy: false,
                 is_secret: false,
@@ -977,28 +976,21 @@ impl Context {
                 reads_message: false,
             });
         }
-        fields.extend(class.lets.iter().map(|value| {
-            FieldInfo {
-                name: value.name.as_str().into(),
-                access: Access::Read,
-                ty: Ty::Unknown,
-                written: ("".into(), value.name_span),
-                // Without a type it is unknown whether it can be `nil`, so `!` is allowed.
-                bang: value
-                    .ty
-                    .as_ref()
-                    .map_or(Bang::Optional, |ty| bang(Some(ty))),
-                default: Some(take_id()),
-                lazy: true,
-                is_secret: false,
-                is_let: true,
-                let_type: None,
-                is_dynamic: false,
-                owner: id,
-                own: true,
-                turn: Turn::Usual,
-                reads_message: false,
-            }
+        fields.extend(class.lets.iter().map(|value| FieldInfo {
+            name: value.name.as_str().into(),
+            access: Access::Read,
+            ty: Ty::Unknown,
+            written: ("".into(), value.name_span),
+            default: Some(take_id()),
+            lazy: true,
+            is_secret: false,
+            is_let: true,
+            let_type: None,
+            is_dynamic: false,
+            owner: id,
+            own: true,
+            turn: Turn::Usual,
+            reads_message: false,
         }));
         let has_invariants = !class.invariants.is_empty();
         let mut own = OwnParts {
@@ -1532,7 +1524,6 @@ impl Builder<'_> {
             class,
             id,
             hint: self.seen_type(field.ty, field.is_dynamic),
-            bang: field.bang,
         })
     }
 
@@ -1920,7 +1911,6 @@ impl Builder<'_> {
         let read = InstrKind::Method {
             receiver: object,
             name: name.into(),
-            bang: false,
             args: Vec::new(),
             written: Written::default(),
             block: None,
@@ -2029,14 +2019,13 @@ impl Builder<'_> {
     /// `self.name`, `self.rename("x")`: everything is checked before the run.
     pub fn self_call(
         &mut self,
-        written: &str,
+        name: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        let (name, bang) = split_bang(written);
         if let Some(signature) = self.own_method(name) {
-            return self.call_method(written, &signature, args, block, span);
+            return self.call_method(name, &signature, args, block, span);
         }
         if let Some(message) = self.hidden_method(name) {
             self.cx.error(span, message);
@@ -2044,28 +2033,26 @@ impl Builder<'_> {
             return self.emit(InstrKind::Nil, span);
         }
         if self.own_library(name) {
-            return self.library_call(written, args, block, span);
+            return self.library_call(name, args, block, span);
         }
         let plain = args.is_empty() && block.is_none();
         let field = self.own_field(name);
         if let (Some(field), true) = (&field, plain) {
             let value = if self.is_overridden(name) {
-                self.call_later((name, bang), Vec::new(), &[], None, None, span)
+                self.call_later(name, Vec::new(), &[], None, None, span)
             } else {
                 self.read_field(field, span)
             };
-            return self.banged(written, field.bang, value, span);
+            return value;
         }
         let is_common = name == "to_s" || name == "hash";
         if is_common && plain {
             let object = self.object(span);
             let kind = common(name, object).expect("the name has been checked");
-            let value = self.emit(kind, span);
-            return self.banged(written, Bang::Useless, value, span);
+            return self.emit(kind, span);
         }
         if name == "with" && self.in_struct() {
-            let copy = self.self_with(args, block, span);
-            return self.banged(written, Bang::Useless, copy, span);
+            return self.self_with(args, block, span);
         }
         if self.extended().is_some() || self.sees_extension(name) {
             if let Some(message) = self.closed_in_type(name) {
@@ -2075,7 +2062,7 @@ impl Builder<'_> {
             }
             let hint = std::mem::take(&mut self.f.call_place);
             let object = self.object(span);
-            return self.object_call(None, object, (written, args, block), hint, span);
+            return self.object_call(None, object, (name, args, block), hint, span);
         }
         let message = if field.is_some() {
             no_field_args(name)
@@ -2090,7 +2077,7 @@ impl Builder<'_> {
             } else if is_by_name(name) {
                 only_dynamic(name)
             } else {
-                let hint = self.no_abstract(name).unwrap_or_default();
+                let hint = self.no_abstract(name).unwrap_or_default() + &bang_hint(name);
                 format!("{} has no field or method `{name}`{hint}", class.title())
             }
         };
@@ -2108,12 +2095,11 @@ impl Builder<'_> {
     /// `map { ... }` or `self.map { ... }` in a class with `Enumerable`.
     pub fn library_call(
         &mut self,
-        written: &str,
+        name: &str,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        let (name, _) = split_bang(written);
         if self.default_of.is_some() {
             let message = format!(
                 "method `{name}` cannot be called in the value of a field: the object is not ready \
@@ -2125,7 +2111,7 @@ impl Builder<'_> {
         }
         let hint = std::mem::take(&mut self.f.call_place);
         let object = self.object(span);
-        self.object_call(None, object, (written, args, block), hint, span)
+        self.object_call(None, object, (name, args, block), hint, span)
     }
 
     /// `self.with(x: 5)`: the names of fields are checked before the run.
@@ -2153,7 +2139,6 @@ impl Builder<'_> {
         let call = InstrKind::Method {
             receiver,
             name: "with".into(),
-            bang: false,
             args: values,
             written: self.written(args),
             block: None,
@@ -2172,13 +2157,12 @@ impl Builder<'_> {
     /// An own method by its bare name or through `self`.
     pub fn call_method(
         &mut self,
-        written_name: &str,
+        name: &str,
         signature: &Signature,
         args: &[Arg],
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        let (name, bang) = split_bang(written_name);
         if self.default_of.is_some() {
             let message = format!(
                 "method `{name}` cannot be called in the value of a field: the object is not ready \
@@ -2203,15 +2187,13 @@ impl Builder<'_> {
             && block.is_none()
             && let Some(kind) = common(name, object)
         {
-            let value = self.guarded(bang, span, |b| b.emit(kind, span));
-            return self.banged(written_name, signature.bang, value, span);
+            return self.emit(kind, span);
         }
         // `Method` checks the same if there only seem to be arguments: `self.to_s(*[])`.
         let is_common = common(name, object).is_some() && args.iter().any(Arg::is_splat);
         if !self.is_overridden(name) && !is_common {
-            let value =
-                self.call_function(written_name, signature, Some(object), args, block, span);
-            return self.banged(written_name, signature.bang, value, span);
+            let value = self.call_function(name, signature, Some(object), args, block, span);
+            return value;
         }
         let place = std::mem::take(&mut self.f.call_place);
         let mut infer = Infer::new(signature);
@@ -2238,15 +2220,14 @@ impl Builder<'_> {
             )
         };
         let found = infer.map(|infer| self.finish_infer(infer, signature, place, span));
-        let value = self.call_later((name, bang), values, args, block, found, span);
-        self.banged(written_name, signature.bang, value, span)
+        self.call_later(name, values, args, block, found, span)
     }
 
     /// A call on `self` for which the method or getter is chosen at run time. `values` are the
     /// values of `args`.
     fn call_later(
         &mut self,
-        (name, bang): (&str, bool),
+        name: &str,
         values: Vec<VarId>,
         args: &[Arg],
         block: Option<BlockSource>,
@@ -2258,14 +2239,14 @@ impl Builder<'_> {
             receiver = self.emit(InstrKind::Move(receiver), span);
             self.f.vars[receiver].ty = Ty::Mixin(mixin);
         }
-        let mut call = self.method_call(receiver, name, bang, values, args, block);
+        let mut call = self.method_call(receiver, name, values, args, block);
         // Without `*` numbers for `Float` have already become floats and symbols variants: a
         // subclass has the same types.
         if let InstrKind::Method { written, .. } = &mut call {
             written.ints.clear();
             written.symbols.clear();
         }
-        self.guarded(bang, span, |b| b.emit_typed_call(call, None, found, span))
+        self.emit_typed_call(call, None, found, span)
     }
 
     /// The hint for `Http.get` when the nearest `Http` has no `get` and the one at the top has.
@@ -2280,10 +2261,9 @@ impl Builder<'_> {
         &mut self,
         id: ClassId,
         receiver: Option<&Expr>,
-        (written, args, block): (&str, &[Arg], Option<&BlockArg>),
+        (name, args, block): (&str, &[Arg], Option<&BlockArg>),
         span: Span,
     ) -> VarId {
-        let (name, _) = split_bang(written);
         let class = self.cx.classes[id].clone();
         if class.kind == ClassKind::Mixin {
             self.cx.error(span, class.not_an_object());
@@ -2305,7 +2285,7 @@ impl Builder<'_> {
             return self.emit(InstrKind::Nil, span);
         }
         if class.keyed.is_some() && name == "at" {
-            return self.at(id, &class, written, args, block, span);
+            return self.at(id, &class, args, block, span);
         }
         if class.keyed.is_some() && ["new", "spawn"].contains(&name) {
             self.cx.error(span, class.only_by_key());
@@ -2320,18 +2300,17 @@ impl Builder<'_> {
             return self.emit(InstrKind::Nil, span);
         }
         if name == "new" && class.own_new().is_some() {
-            return self.call_own_new(id, &class, written, args, block, span);
+            return self.call_own_new(id, &class, name, args, block, span);
         }
         if name != class.maker() {
             let method = class.class_method(name);
             let message = match method {
                 Some(method) if let Some(message) = self.closed_method(method) => message,
                 Some(method) if !method.private || self.text_class() == Some(method.owner) => {
-                    let name = format!("{}.{written}", class.name);
+                    let name = format!("{}.{name}", class.name);
                     let signature = &self.seen(&method.name, &method.signature);
                     self.f.of_class = Some(id);
-                    let value = self.call_function(&name, signature, None, args, block, span);
-                    return self.banged(written, signature.bang, value, span);
+                    return self.call_function(&name, signature, None, args, block, span);
                 }
                 Some(method) => {
                     let owner = self.cx.classes[method.owner].title();
@@ -2354,7 +2333,8 @@ impl Builder<'_> {
                 }
                 None => {
                     let advice = self.advice_from_top(Named::Class(id), receiver, name);
-                    format!("{} has no method `{name}`{advice}", class.title())
+                    let bang = bang_hint(name);
+                    format!("{} has no method `{name}`{advice}{bang}", class.title())
                 }
             };
             self.cx.error(span, message);
@@ -2367,7 +2347,7 @@ impl Builder<'_> {
             self.method_block(&new, Some(block));
             self.no_block(&new, block);
         }
-        self.make(id, &class, written, values, span)
+        self.make(id, &class, values, span)
     }
 
     /// Values of fields by their names, and whether there are wrong ones. `new` is the name of the
@@ -2420,31 +2400,21 @@ impl Builder<'_> {
         false
     }
 
-    /// The object with these values. `written` is the name of the call.
+    /// The object with these values.
     pub fn make(
         &mut self,
         id: ClassId,
         class: &ClassInfo,
-        written: &str,
         (values, wrong_args): (Vec<Option<VarId>>, bool),
         span: Span,
     ) -> VarId {
-        // Any code from a dynamic file can raise an error, so `!` has a sense here.
+        // Any code from a dynamic file can raise an error.
         let is_foreign =
             !self.is_dynamic && class.kind != ClassKind::Error && self.cx.has_dynamic_code(id);
-        let is_bang = is_foreign && split_bang(written).1;
-        let ready = self.guarded(is_bang, span, |b| {
-            b.f.is_making = is_foreign;
-            let ready = b.create(id, class, values, wrong_args, span);
-            b.f.is_making = false;
-            ready
-        });
-        let bang = if is_foreign {
-            Bang::Raises { optional: false }
-        } else {
-            Bang::Useless
-        };
-        self.banged(written, bang, ready, span)
+        self.f.is_making = is_foreign;
+        let ready = self.create(id, class, values, wrong_args, span);
+        self.f.is_making = false;
+        ready
     }
 
     /// What an actor gets instead of these values: one copy for all of them, so what was shared

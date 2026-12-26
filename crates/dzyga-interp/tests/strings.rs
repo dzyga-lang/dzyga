@@ -201,14 +201,7 @@ fn place_of_a_part() {
         (r#""été".index("t")"#, "1"),
         (r#""abc".index("")"#, "0"),
         (r#""abc".index("x")"#, "nil"),
-        (r#""a=b".index!("=")"#, "1"),
     ]);
-    let (_, panic) = execute("\"abc\".index!(\"=\")");
-    let message = panic.unwrap().1;
-    assert!(
-        message.contains("index!") && message.contains("nil"),
-        "{message}"
-    );
 }
 
 #[test]
@@ -309,7 +302,10 @@ fn wrong_calls() {
     ]);
     let (_, panic) = execute("\"abc\".upcase!");
     let message = panic.unwrap().1;
-    assert!(message.contains("changes nothing"), "{message}");
+    assert!(
+        message.contains("NoMethodError: `String` has no method `upcase!`"),
+        "{message}"
+    );
 }
 
 #[test]

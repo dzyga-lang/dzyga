@@ -433,7 +433,7 @@ fn method_name_with_a_bang() {
     check_panic(
         "[\"1\", \"a\"].map(&:to_i!)",
         "&:to_i!",
-        "ParseError: `to_i!` got `nil` instead of a value",
+        "ParseError: `to_i!` needs a text with `Int`, found \"a\"",
     );
 }
 

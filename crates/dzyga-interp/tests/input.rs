@@ -173,15 +173,6 @@ puts count",
 }
 
 #[test]
-fn with_a_bang() {
-    let source = "puts gets!\nputs gets!";
-    let (out, panic) = execute_with(source, &[], "Anya\n".as_bytes());
-    assert_eq!(out, "Anya\n");
-    let message = "PanicError: `gets!` got `nil` instead of a value";
-    assert_eq!(panic, Some(("gets!", message.into())));
-}
-
-#[test]
 fn from_functions_blocks_and_values() {
     with_input(
         "def ask : String? raises InputError
@@ -236,12 +227,33 @@ fn not_utf8() {
 }
 
 #[test]
-fn wrong_line_with_a_bang() {
-    let (out, panic) = execute_with("puts gets!\nputs gets!", &[], b"a\n\xFF\n");
+fn with_a_bang() {
+    let errors = lower(&parse("name = gets!").unwrap()).checked().err();
+    let errors = errors.unwrap();
+    let [Error { span, message }] = &errors[..] else {
+        panic!("{errors:?}");
+    };
+    assert_eq!((span.start, span.end), (7, 12));
+    assert!(message.contains("write `gets ?? panic"), "{message}");
+    for code in ["gets rescue nil", "gets rescue panic(\"no input\")"] {
+        let source = format!("def ask\n  line = {code}\n  puts line\nend\nask");
+        with_input(&source, "a\n", "a\n");
+    }
+    let number = "(gets ?? \"0\").to_i!";
+    let source = format!("begin\n  puts {number}\nrescue Error\n  puts 1\nend");
+    assert_eq!(execute_with(&source, &[], b"\xFF\n"), ("1\n".into(), None));
+    let (_, panic) = execute_with(number, &[], b"\xFF\n");
+    let message = "InputError: the input line is not UTF-8 text";
+    assert_eq!(panic, Some(("gets", message.into())));
+}
+
+#[test]
+fn wrong_line_that_nobody_caught() {
+    let (out, panic) = execute_with("puts gets\nputs gets", &[], b"a\n\xFF\n");
     assert_eq!(out, "a\n");
-    let message = "PanicError: InputError: the input line is not UTF-8 text";
-    assert_eq!(panic, Some(("gets!", message.into())));
-    let source = "begin\n  puts gets!\nrescue Error\n  puts 1\nend";
+    let message = "InputError: the input line is not UTF-8 text";
+    assert_eq!(panic, Some(("gets", message.into())));
+    let source = "begin\n  puts gets\nrescue Error\n  puts 1\nend";
     assert_eq!(execute_with(source, &[], b"\xFF\n"), ("1\n".into(), None));
 }
 

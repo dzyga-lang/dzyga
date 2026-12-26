@@ -13,7 +13,7 @@ use dzyga_syntax::{Error, Span};
 use crate::changes::inner;
 use crate::contracts::shown_name;
 use crate::ir::extended_types;
-use crate::lower::{UPDATE, split_bang};
+use crate::lower::UPDATE;
 use crate::methods::without_super;
 use crate::names::{ASYNC, AWAIT, ON_START, SELF, WITHIN};
 use crate::types::{SEND, own_operator};
@@ -300,7 +300,6 @@ impl<'a> Outside<'a> {
             | InstrKind::ParentPlace { .. }
             | InstrKind::SetField { .. }
             | InstrKind::SetName { .. }
-            | InstrKind::NotNil { .. }
             | InstrKind::Raised(..)
             | InstrKind::Assert { .. }
             | InstrKind::Unexpected { .. }
@@ -536,7 +535,6 @@ impl<'a> Purity<'a> {
             | InstrKind::ParentPlace { .. }
             | InstrKind::SetField { .. }
             | InstrKind::SetName { .. }
-            | InstrKind::NotNil { .. }
             | InstrKind::Puts(..)
             | InstrKind::Raised(..)
             | InstrKind::Assert { .. }
@@ -954,7 +952,6 @@ impl<'a> Purity<'a> {
             | InstrKind::NoBranch { .. }
             | InstrKind::New(..)
             | InstrKind::Ready(..)
-            | InstrKind::NotNil { .. }
             | InstrKind::Raised(..)
             | InstrKind::Assert { .. }
             | InstrKind::Unexpected { .. }
@@ -1094,7 +1091,7 @@ impl<'a> Purity<'a> {
         match first.map(inner) {
             Some(InstrKind::Symbol(name)) if &**name != SEND => {
                 let arg = args.get(1).map(|arg| function.vars[*arg].ty);
-                self.dotted(step, id, value, split_bang(name).0, arg);
+                self.dotted(step, id, value, name, arg);
             }
             _ => step.does = Some("calls a method whose name is not known in advance".into()),
         }
@@ -1111,7 +1108,10 @@ impl<'a> Purity<'a> {
         }
         self.method(step, ty, name);
         let name = without_super(name);
-        if matches!(name, "sort" | "sort_in_place" | "max" | "min") {
+        if matches!(
+            name,
+            "sort" | "sort_in_place" | "max" | "min" | "max!" | "min!"
+        ) {
             for id in self.classes(self.item(ty)) {
                 let own = self.program.classes[id].method("<=>");
                 step.calls.extend(own.map(|method| (method.func, false)));

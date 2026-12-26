@@ -8,9 +8,9 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::rc::{Rc, Weak};
 
-use dzyga_ir::{ASYNC, AWAIT, Bang, Miss, Program, WITHIN};
+use dzyga_ir::{ASYNC, AWAIT, Miss, Program, WITHIN};
 use dzyga_runtime::error_kind::ErrorKind;
-use dzyga_syntax::{Error, Span};
+use dzyga_syntax::{Error, Span, bang_hint};
 
 use crate::actors::{self, State};
 use crate::falls::Record;
@@ -42,8 +42,6 @@ pub struct Future {
     pub actor: Rc<Object>,
     /// The name of the method.
     pub name: Rc<str>,
-    /// What `!` can do for the method.
-    pub bang: Bang,
     /// How long `await` waits.
     pub limit: Limit,
     /// The call with `async`.
@@ -237,7 +235,6 @@ pub fn queue(actor: &Object) -> &Queue {
 pub struct Post {
     pub actor: Rc<Object>,
     pub name: Rc<str>,
-    pub bang: Bang,
     pub called: Option<Box<Frame>>,
     pub limit: Limit,
 }
@@ -257,7 +254,7 @@ fn limited(program: &Program, address: &Address, call: MethodCall) -> Result<Cal
             limit: address.limit,
             is_async: true,
         };
-        call.check_async(program)?;
+        call.check_async()?;
         return Ok(Called::Value(Value::Post(Rc::new(address))));
     }
     if actor.state() == Some(State::Running) {
@@ -290,14 +287,6 @@ pub fn post(program: &Program, address: &Address, call: MethodCall) -> Result<Ca
     }
     let actor = &address.actor;
     let name: Rc<str> = call.name.into();
-    if call.bang {
-        return Err(Fault::new(
-            ErrorKind::Call,
-            format!(
-                "there is no answer yet, `!` goes after `await`: `acc.async.{name}(...).await!`"
-            ),
-        ));
-    }
     if matches!(&*name, ASYNC | WITHIN) {
         return Err(Fault::new(
             ErrorKind::Call,
@@ -309,14 +298,11 @@ pub fn post(program: &Program, address: &Address, call: MethodCall) -> Result<Ca
         receiver: &receiver,
         ..call
     };
-    let method = program.classes[actor.class].method(&name);
-    let bang = method.map_or(Bang::Useless, |method| method.bang);
     match call.call(program)? {
         Called::Frame(called) if matches!(called.as_steps(), Some(Steps::Method { .. })) => {
             let post = Post {
                 actor: actor.clone(),
                 name,
-                bang,
                 called: Some(called),
                 limit: address.limit,
             };
@@ -337,7 +323,6 @@ pub fn on_future(
 ) -> Result<Called, Fault> {
     match call.name {
         AWAIT => {
-            call.check_bang(future.bang, program)?;
             if !call.args.is_empty() {
                 return Err(Fault::new(ErrorKind::Call, no_args(AWAIT)));
             }
@@ -351,6 +336,10 @@ pub fn on_future(
             Ok(Called::Frame(Box::new(Frame::steps(wait))))
         }
         "to_s" => call.into_text(program),
+        name if name.ends_with('!') => Err(Fault::new(
+            ErrorKind::NoMethod,
+            format!("`Future` has no method `{name}`{}", bang_hint(name)),
+        )),
         name => Err(Fault::new(
             ErrorKind::NoMethod,
             format!("`Future` has no method `{name}`, wait for the answer first: `f.await.{name}`"),
@@ -469,27 +458,26 @@ pub fn missed(future: &Future, text: String) -> Answer {
 impl Future {
     pub fn new(post: &Post, span: Span) -> Rc<Self> {
         let (actor, name) = (post.actor.clone(), post.name.clone());
-        Self::of(actor, name, post.bang, Limit::new(post.limit.time), span)
+        Self::of(actor, name, Limit::new(post.limit.time), span)
     }
 
-    pub fn of(actor: Rc<Object>, name: Rc<str>, bang: Bang, limit: Limit, span: Span) -> Rc<Self> {
-        Rc::new(Self::plain(actor, name, bang, limit, span))
+    pub fn of(actor: Rc<Object>, name: Rc<str>, limit: Limit, span: Span) -> Rc<Self> {
+        Rc::new(Self::plain(actor, name, limit, span))
     }
 
     /// For a message that the language itself sends.
     pub fn of_hook(actor: Rc<Object>, name: Rc<str>, span: Span, hook: Hook) -> Rc<Self> {
-        let plain = Self::plain(actor, name, Bang::Useless, Limit::default(), span);
+        let plain = Self::plain(actor, name, Limit::default(), span);
         Rc::new(Self {
             hook: Some(hook),
             ..plain
         })
     }
 
-    fn plain(actor: Rc<Object>, name: Rc<str>, bang: Bang, limit: Limit, span: Span) -> Self {
+    fn plain(actor: Rc<Object>, name: Rc<str>, limit: Limit, span: Span) -> Self {
         Self {
             actor,
             name,
-            bang,
             limit,
             span,
             answer: RefCell::default(),

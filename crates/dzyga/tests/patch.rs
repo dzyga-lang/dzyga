@@ -983,16 +983,16 @@ fn only_patches_in_a_file() {
         &[
             (
                 "app/Spinfile",
-                "spin \"http\", path: \"../http\"\nspin \"json\", path: \"../json\"\n",
+                "spin \"http\", path: \"../http\"\nspin \"yaml\", path: \"../yaml\"\n",
             ),
-            ("json/Spinfile", ""),
+            ("yaml/Spinfile", ""),
             (
-                "json/json.dzg",
-                "module Json\n  def join(a : Int, b : Int = 2) : Int\n    1\n  end\nend\n",
+                "yaml/yaml.dzg",
+                "module Yaml\n  def join(a : Int, b : Int = 2) : Int\n    1\n  end\nend\n",
             ),
             (
                 "app/patches/a.dzg",
-                &format!("patch Http{method}patch Json{method}"),
+                &format!("patch Http{method}patch Yaml{method}"),
             ),
         ],
     );
@@ -1256,10 +1256,10 @@ fn wrong_names_for_the_command() {
         &[
             (
                 "app/Spinfile",
-                "spin \"http\", path: \"../http\"\nspin \"json\", path: \"../json\"\n",
+                "spin \"http\", path: \"../http\"\nspin \"yaml\", path: \"../yaml\"\n",
             ),
-            ("json/Spinfile", ""),
-            ("json/json.dzg", "module Json\n  def parse\n  end\nend\n"),
+            ("yaml/Spinfile", ""),
+            ("yaml/yaml.dzg", "module Yaml\n  def parse\n  end\nend\n"),
         ],
     );
     for (spin, name, words) in [
@@ -1276,7 +1276,7 @@ fn wrong_names_for_the_command() {
         ),
         ("http", "Http::Client.get", "has no `Http::Client.get`"),
         ("http", "Http#join", "has no `Http#join`"),
-        ("http", "Json.parse", "`Json` is not in spin `http`"),
+        ("http", "Yaml.parse", "`Yaml` is not in spin `http`"),
     ] {
         let (out, errors, code) = app.done("app", &["patch", spin, name], "");
         assert_eq!((&*out, code), ("", 1), "{name}: {errors}");
@@ -1292,10 +1292,10 @@ fn wrong_names_for_the_command() {
         assert_eq!(code, 2, "{errors}");
         assert!(errors.starts_with("dzyga: "), "{errors}");
     }
-    app.save("json/json.dzg", "module Json\n  def parse\n");
-    let (_, errors, code) = app.done("app", &["patch", "json", "Json.parse"], "");
+    app.save("yaml/yaml.dzg", "module Yaml\n  def parse\n");
+    let (_, errors, code) = app.done("app", &["patch", "yaml", "Yaml.parse"], "");
     assert_eq!(code, 1);
-    assert!(errors.contains("spin `json` has an error"), "{errors}");
+    assert!(errors.contains("spin `yaml` has an error"), "{errors}");
     assert!(!app.has("app/patches") && !app.has("app/Spinfile.lock"));
     let (help, _, _) = app.done("app", &["--help"], "");
     assert!(help.contains("dzyga patch SPIN NAME"), "{help}");

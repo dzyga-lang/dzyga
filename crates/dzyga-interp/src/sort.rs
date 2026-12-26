@@ -1,4 +1,4 @@
-//! `sort`, `sort_in_place`, `max` and `min` of an array. An own `<=>` is program code, so a service
+//! `sort`, `sort_in_place`, `max`, `min`, `max!` and `min!` of an array. An own `<=>` is program code, so a service
 //! call asks to compare two elements at a time. Numbers and strings are sorted in Rust.
 
 use std::cmp::Ordering;
@@ -12,7 +12,7 @@ use crate::run::{Called, Frame, Step};
 use crate::steps::{self, Steps};
 use crate::value::{Array, Value, Walk};
 
-pub const METHODS: &[&str] = &["sort", "sort_in_place", "max", "min"];
+pub const METHODS: &[&str] = &["sort", "sort_in_place", "max", "min", "max!", "min!"];
 
 /// What is left to do with the elements.
 pub struct Sorting {
@@ -57,11 +57,15 @@ struct Merge {
 pub fn start(program: &Program, array: &Rc<Array>, name: &str) -> Result<Called, Fault> {
     let items = array.items.borrow();
     let is_sort = matches!(name, "sort" | "sort_in_place");
+    let is_max = matches!(name, "max" | "max!");
+    if items.is_empty() && name.ends_with('!') {
+        return Err(Fault::no_elements(name));
+    }
     let is_own = |first| steps::own_operator(program, first, "<=>").is_some();
     if !items.first().is_some_and(is_own) {
         check(&items)?;
         if !is_sort {
-            return plain_best(&items, name).copy().map(Called::Value);
+            return plain_best(&items, is_max).copy().map(Called::Value);
         }
         let sorted = items.iter().map(Value::copy);
         let mut sorted = sorted.collect::<Result<Vec<_>, _>>()?;
@@ -80,7 +84,7 @@ pub fn start(program: &Program, array: &Rc<Array>, name: &str) -> Result<Called,
         Task::Best(Best {
             best: copies.pop().expect("an empty array is handled above"),
             rest: copies,
-            op: if name == "max" {
+            op: if is_max {
                 BinaryOp::Greater
             } else {
                 BinaryOp::Less
@@ -167,8 +171,8 @@ fn check(items: &[Value]) -> Result<(), Fault> {
     Ok(())
 }
 
-fn plain_best(items: &[Value], name: &str) -> Value {
-    let wanted = if name == "max" {
+fn plain_best(items: &[Value], is_max: bool) -> Value {
+    let wanted = if is_max {
         Ordering::Greater
     } else {
         Ordering::Less

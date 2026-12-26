@@ -967,7 +967,7 @@ fn input_can_be_nil() {
     );
     shop_ok("line = gets\nwhile line\n  puts line.size\n  line = gets\nend");
     shop_error("puts \"5\".to_i + 1", "\"5\".to_i", &["`Int?`"]);
-    shop_ok("puts gets!.size + \"5\".to_i!");
+    shop_ok("puts (gets ?? \"\").size + \"5\".to_i!");
 }
 
 #[test]
@@ -1062,14 +1062,13 @@ fn errors_instead_of_a_panic() {
 }
 
 #[test]
-fn bang_takes_nil_away() {
-    shop_ok("puts find!(1).name, calc.find!(1).name\ncalc.save!");
-    let words = &["`!`", "`add`"];
+fn unknown_name_with_bang() {
+    let words = &["`add!`", "`add ?? panic"];
     shop_error("calc.add!(1)", "calc.add!(1)", words);
     shop_error(
         "user = User.new\nuser.name!",
         "user.name!",
-        &["`!`", "`name`"],
+        &["`name!`", "`name ?? panic"],
     );
 }
 

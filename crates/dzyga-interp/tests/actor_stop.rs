@@ -229,7 +229,7 @@ fn started_again() {
 #[test]
 fn owner_has_fallen() {
     let shop = "actor Shop\n  a : A? = nil\n  n : Int = 0\n  def on_start\n    self.a = A.spawn(name: \
-                \"own\")\n  end\n  def div(n : Int) : Int\n    a!.add\n    1 / n\n  end\nend\n";
+                \"own\")\n  end\n  def div(n : Int) : Int\n    (a ?? panic(\"none\")).add\n    1 / n\n  end\nend\n";
     let log = check(
         &format!("{shop}s = Shop.spawn\ns.div(0) rescue 0\ns.div(1)\ns.div(1)"),
         &["stop own 2"],
@@ -309,8 +309,7 @@ fn needed_in_on_stop() {
 #[test]
 fn already_stopped() {
     let b = "actor B\n  other : A? = nil\n  def use(other : A)\n    self.other = other\n  end\n  \
-             def on_stop\n    puts other!.add rescue -1\n    puts((other!.add rescue -1))\n  end\nend\n";
-    let b = b.replace("    puts other!.add rescue -1\n", "");
+             def on_stop\n    puts(((other ?? panic(\"none\")).add rescue -1))\n  end\nend\n";
     check_silent(
         &format!("{b}b = B.spawn\na = A.spawn\nb.use(a)"),
         &["stop A 0", "-1"],
@@ -329,7 +328,7 @@ fn async_in_on_stop() {
     // The message to itself comes too late.
     let own = "actor B\n  def go\n    puts \"go\"\n  end\n  def on_stop\n    me.async.go\n  end\n  \
                me : B? = nil\n  def know(me : B)\n    self.me = me\n  end\nend\n";
-    let own = own.replace("me.async", "me!.async");
+    let own = own.replace("me.async", "(me ?? panic(\"none\")).async");
     let log = check(&format!("{own}b = B.spawn\nb.know(b)"), &[], 0);
     assert!(
         log.contains("async failed name=\"B.go\" error=\"B has stopped\""),
@@ -436,7 +435,7 @@ fn signal_to_an_endless_actor() {
 #[test]
 fn signal_to_actors_that_never_end() {
     let b = "actor B\n  n : Int = 0\n  def go(other : B)\n    self.n += 1\n    puts \"now\" if n == 3\n    \
-             other.async.back(other)\n  end\n  def back(me : B)\n    self.n += 1\n    c!.async.go(me)\n  \
+             other.async.back(other)\n  end\n  def back(me : B)\n    self.n += 1\n    (c ?? panic(\"none\")).async.go(me)\n  \
              end\n  c : B? = nil\n  def know(c : B)\n    self.c = c\n  end\n  def on_stop\n    puts \
              \"stop B\"\n  end\nend\n";
     let log = check(
