@@ -11,7 +11,7 @@ end
 def repeat(times : Int, start : Int, &block : Int -> Int) : Int
   value = start
   for _ in 1..times
-    value = try block.call(value)
+    value = block.call(value)
   end
   value
 end
@@ -164,12 +164,12 @@ fn float_parameter() {
         "[1.0]\n",
     );
     check(
-        "def f(&block : Int -> Float) : Float\n  try block.call(0)\nend\nputs f(&->(x) { 1 })",
+        "def f(&block : Int -> Float) : Float\n  block.call(0)\nend\nputs f(&->(x) { 1 })",
         "1.0\n",
     );
     // A lambda is also called through `block.call`.
     check_dynamic(
-        "def f(&block) : Float\n  try block.call(3)\nend\nputs f(&->(x : Float) { x / 2 })",
+        "def f(&block) : Float\n  block.call(3)\nend\nputs f(&->(x : Float) { x / 2 })",
         "1.5\n",
     );
 }
@@ -428,8 +428,8 @@ def make : (Int -> Int)
   ->(x : Int) { x }
 end
 def f(a : Int, b : Int = say(2), &block : Int -> Int)
-  try block.call(a)
-  try block.call(b)
+  block.call(a)
+  block.call(b)
 end
 f(say(1), &make)
 puts [say(3), 4].map(&make)",

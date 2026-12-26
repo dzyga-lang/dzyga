@@ -12,10 +12,7 @@ impl Builder<'_> {
     pub fn assert(&mut self, condition: &Expr) {
         let span = condition.span;
         let (op, left, right) = match &condition.kind {
-            ExprKind::Try { word, value } => {
-                self.may_raise();
-                return self.checked_try(span, *word, |b| b.assert(value));
-            }
+            ExprKind::Try { value, .. } => return self.assert(value),
             ExprKind::Binary {
                 op: Op::AndAnd,
                 left,

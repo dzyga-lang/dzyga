@@ -369,7 +369,7 @@ fn names_of_the_project_in_a_spin() {
 #[test]
 fn decorator_of_the_project_in_a_spin() {
     let http = "module Http\n  class A\n    @log\n    def f\n    end\n  end\nend\n";
-    let app = "decorator log\n  around do |call|\n    try call.run\n  end\nend\nputs 1\n";
+    let app = "decorator log\n  around do |call|\n    call.run\n  end\nend\nputs 1\n";
     let files = [
         USES_HTTP,
         EMPTY,
@@ -459,7 +459,7 @@ fn types_mixins_and_errors_of_a_spin() {
                 def fail : Int raises Timeout\n    raise Timeout.new(after: 5)\n  end\nend\n";
     let main = "class Mine < Http::Client\n  include Http::Named\nend\nextend Http::Client\n  \
                 def twice : String\n    \"#{ask}#{ask}\"\n  end\nend\nputs Mine.new.ask, Mine.new.name, \
-                Mine.new.twice\nbegin\n  try Http.fail\nrescue e : Http::Timeout\n  puts e.after\nend\n\
+                Mine.new.twice\nbegin\n  Http.fail\nrescue e : Http::Timeout\n  puts e.after\nend\n\
                 way = Http::Way.slow\ncase way\nin :fast\n  puts 1\nin :slow\n  puts 2\nend\n";
     check_app("types", main, http, "client\nnamed\nclientclient\n5\n2\n");
 }

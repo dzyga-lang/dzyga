@@ -96,7 +96,7 @@ pub struct Ready {
     breaks: Mixed,
     /// Errors that leave the block.
     pub thrown: Vec<Thrown>,
-    /// Whether the block stands after `&`: then `try` is not needed.
+    /// Whether the block stands after `&`: then its errors are told at the call.
     pub is_free: bool,
 }
 
@@ -240,7 +240,7 @@ impl<'a> Builder<'a> {
         self.place = opened.place;
         self.leave_lambda(span, opened.outside);
         let func = code.id;
-        let text = (self.text_class(), self.file);
+        let text = self.text();
         let seen = std::mem::take(&mut code.seen);
         let types = &self.cx.types;
         let mut function = code.finish(types, name, text, params, None, self.is_dynamic);
@@ -298,8 +298,6 @@ impl Builder<'_> {
     pub fn no_block(&mut self, name: &str, block: &BlockArg) {
         let message = format!("`{name}` does not take a block");
         self.cx.error(block.span(), message);
-        // There will be no call with this block anyway.
-        self.f.raising_block = None;
     }
 
     /// `x.call(...)` where `x` is a block, a variable with a lambda type or any other value.
@@ -444,10 +442,6 @@ impl Builder<'_> {
         block: Option<&BlockArg>,
         span: Span,
     ) -> VarId {
-        if self.f.tries == 0 {
-            let message = format!("`try` is needed before `{name}.call`: `try {name}.call(...)`");
-            self.cx.error(span, message);
-        }
         let what = format!("block `{name}`");
         let values = self.typed_args(&what, name, ty.as_deref(), args, span);
         if let Some(block) = block {
@@ -803,7 +797,6 @@ impl Builder<'_> {
         let names = self.f.in_lambdas.clone();
         let mut code = Code::new(self.cx.first_block + index, names);
         code.wants = place.wants;
-        code.tries = usize::from(is_free);
         code.is_parallel = place.is_parallel;
         let around = self.enter_repeated(place_of(&block.body));
         let known = self.flow_now();
@@ -846,9 +839,8 @@ impl Builder<'_> {
         self.flow = known;
         self.leave_repeated(around);
         let id = code.id;
-        self.f.raising_block = code.raises.then_some(block.span);
         let name = format!("<block{}>", index + 1);
-        let text = (self.text_class(), self.file);
+        let text = self.text();
         let seen = std::mem::take(&mut code.seen);
         let mut function = code.finish(
             &self.cx.types,

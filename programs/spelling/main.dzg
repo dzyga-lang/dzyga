@@ -11,7 +11,7 @@ end
 puts counts
 
 begin
-  puts try Spelling.closest("fox", Spelling::KNOWN, -1)
+  puts Spelling.closest("fox", Spelling::KNOWN, -1)
 rescue error : RustError
   puts "Error: #{error.message}"
 end

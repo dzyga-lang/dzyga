@@ -251,11 +251,17 @@ end
 #[test]
 fn calls_of_a_pool() {
     let code = "puts Mailer[\"abc\"]\nMailer.limit = 5\nputs Mailer.limit, Mailer + 1\n\
-                puts (try Mailer.find(\"a\"))\nputs Mailer.async.limit.await";
+                puts Mailer.find(\"a\")\nputs Mailer.async.limit.await";
     check(&format!("{MAILER}{code}"), "3\n5\n6\n7\n5\n");
-    let (_, program) = compile(&[("main.dzg", &format!("{MAILER}Mailer.find(\"a\")"))]);
+    let (_, program) = compile(&[(
+        "main.dzg",
+        &format!("{MAILER}def f\n  Mailer.find(\"a\")\nend"),
+    )]);
     let errors = program.unwrap_err();
-    assert!(errors[0].message.contains("NotFound"), "{errors:?}");
+    assert!(
+        errors[0].message.contains("`raises NotFound`"),
+        "{errors:?}"
+    );
 }
 
 #[test]
@@ -303,7 +309,7 @@ fn all_are_busy() {
 fn another_one_answers_when_the_first_is_down() {
     let source = quiet("actor", "Mailer")
         + &root("pool Mailer, size: 2")
-        + "Mailer.add\ndef go : Int raises ActorDown\n  try Mailer.fail\nfinally\n  puts (Mailer.add rescue -1)\nend\n\
+        + "Mailer.add\ndef go : Int raises ActorDown\n  Mailer.fail\nfinally\n  puts (Mailer.add rescue -1)\nend\n\
            puts (go rescue 0)\nputs Mailer.add";
     check(&source, "1\n0\n1\n");
 }
@@ -391,7 +397,7 @@ fn broken_start_stops_the_program() {
 fn two_falls(limit: &str, seconds: u64) -> Ran {
     let source = quiet("single actor", "Metrics")
         + &root(&format!("limit {limit}.seconds; child Metrics"))
-        + "puts (Metrics.fail rescue 0)\ntry gets\nputs (Metrics.fail rescue 0)\nputs Metrics.add";
+        + "puts (Metrics.fail rescue 0)\ngets\nputs (Metrics.fail rescue 0)\nputs Metrics.add";
     ran_files(&[("main.dzg", &source)], seconds)
 }
 
@@ -531,7 +537,7 @@ fn neighbour_does_not_answer_before_rescue() {
     let source = quiet("single actor", "A")
         + &quiet("single actor", "B")
         + &root("restart :all; child A; child B")
-        + "def go : Int raises ActorDown\n  try B.fail\nfinally\n  puts (A.add rescue 0)\nend\nputs (go rescue -1)\n\
+        + "def go : Int raises ActorDown\n  B.fail\nfinally\n  puts (A.add rescue 0)\nend\nputs (go rescue -1)\n\
            puts A.add";
     let log = check(&source, "0\n-1\n1\n");
     assert_eq!(records(&log), 1, "{log}");

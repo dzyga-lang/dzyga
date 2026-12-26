@@ -10,8 +10,8 @@ const SHOP: &str = "module Shop
     \"#{price} #{unit}\"
   end
   def twice(&block : Int -> nil)
-    try block.call(1)
-    try block.call(1)
+    block.call(1)
+    block.call(1)
   end
   module Cart
     def size : Int
@@ -656,10 +656,10 @@ fn builtin_names_from_the_top() {
   def show raises JsonError
     Log.info(\"b\")
     ::Log.info(\"a\")
-    puts try ::JSON.parse(\"1\", ::Int)
+    puts ::JSON.parse(\"1\", ::Int)
   end
 end
-try Shop.show
+Shop.show
 ";
     let (mut out, mut errors) = (Vec::new(), Vec::new());
     let stop = common::launch_in(source, &[], &mut std::io::empty(), &mut out, &mut errors);

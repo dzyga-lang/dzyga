@@ -25,7 +25,7 @@ class Calc
     raise Oops.new(message: \"x\")
   end
   def twice(&block : Int -> Int) : Int?
-    try block.call(2)
+    block.call(2)
   end
   def +(other : Int) : Int
     other
@@ -116,7 +116,7 @@ fn name_with_a_bang() {
     stops("calc.send(:add!, 1)", &["`!` after `add` changes nothing"]);
     stops("calc.send!(:none)", &["`send!` got `nil`"]);
     prints("puts calc.send(:twice!) { |n| n + 1 }", "3\n");
-    prints("x = try calc.send(:bad) rescue 5\nputs x", "5\n");
+    prints("x = calc.send(:bad) rescue 5\nputs x", "5\n");
 }
 
 #[test]

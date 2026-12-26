@@ -188,10 +188,10 @@ impl Writer {
             let value = self.random.below(4);
             let line = match self.random.below(3) {
                 // Without it there is nothing to catch.
-                _ if i == raises => format!("n += (try load({value})) ?? 1"),
+                _ if i == raises => format!("n += (load({value})) ?? 1"),
                 0 => format!("{a} = nil"),
                 1 => format!("{a} = 5"),
-                _ => format!("n += (try load({value})) ?? 1"),
+                _ => format!("n += (load({value})) ?? 1"),
             };
             self.line(depth + 2, &line);
         }
@@ -296,7 +296,7 @@ impl Writer {
             }
             11 | 12 if self.caught => {
                 let value = self.random.below(4);
-                self.line(depth, &format!("{a} = try load({value})"));
+                self.line(depth, &format!("{a} = load({value})"));
             }
             11..=13 => {
                 self.names += 1;
@@ -336,15 +336,9 @@ impl Writer {
             }
             21 => {
                 let head = self.random.pick(&["[1, 2].each { |_|", "loop {"]);
-                let head = if self.caught {
-                    // An error from the block goes through the call.
-                    format!("try {head}")
-                } else {
-                    head.into()
-                };
-                self.line(depth, &head);
+                self.line(depth, head);
                 if self.caught {
-                    self.line(depth + 1, "try load(0)");
+                    self.line(depth + 1, "load(0)");
                 }
                 self.inside(depth + 1, true, self.in_def);
                 self.line(depth, "}");
@@ -376,7 +370,7 @@ impl Writer {
             _ => {
                 let caught = std::mem::replace(&mut self.caught, true);
                 self.line(depth, "begin");
-                self.line(depth + 1, "try load(0)");
+                self.line(depth + 1, "load(0)");
                 self.body(depth + 1);
                 self.caught = caught;
                 self.line(depth, "rescue Error");

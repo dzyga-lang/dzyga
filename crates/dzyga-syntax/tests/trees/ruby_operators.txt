@@ -25,4 +25,4 @@ puts($code)
 error Invalid
 end
 def check(age : Int) : String raises Invalid { (($age > 0) || raise Invalid); (($age < 150) ? <"age " #{$age}> : raise Invalid) }
-[30, (-1), 200].each() {|age| begin { puts((try check($age))) } rescue Invalid { puts(<"wrong age " #{$age}>) } }
+[30, (-1), 200].each() {|age| begin { puts(check($age)) } rescue Invalid { puts(<"wrong age " #{$age}>) } }

@@ -204,9 +204,7 @@ fn rescue_and_finally() {
     let code = "x = 5\nbegin\n  puts 1\nfinally\n  x = nil if ready\nend\nputs x + 1";
     check_nil(code, &["x"]);
     let code = |body: &str, end: &str| {
-        format!(
-            "if x\n  begin\n    {body}\n    puts try fetch(1)\n  {end}\n    puts x + 1\n  end\nend"
-        )
+        format!("if x\n  begin\n    {body}\n    puts fetch(1)\n  {end}\n    puts x + 1\n  end\nend")
     };
     check_nil(&code("x = nil", "rescue Error"), &["x"]);
     check_ok(&code("puts x + 1", "rescue Error"));
@@ -214,9 +212,9 @@ fn rescue_and_finally() {
         &code("x = nil", "rescue Error\n    puts 1\n  finally"),
         &["x"],
     );
-    check_ok("begin\n  x = try fetch(2)\nrescue Error\n  x = 5\nend\nputs x + 1");
+    check_ok("begin\n  x = fetch(2)\nrescue Error\n  x = 5\nend\nputs x + 1");
     check_nil(
-        "begin\n  x = try fetch(2)\nrescue Error\n  puts 1\nend\nputs x + 1",
+        "begin\n  x = fetch(2)\nrescue Error\n  puts 1\nend\nputs x + 1",
         &["x"],
     );
     let code =

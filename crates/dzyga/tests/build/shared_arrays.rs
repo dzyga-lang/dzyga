@@ -297,10 +297,10 @@ struct Box
     got + self.inner.v
   end
   def each_part(all : Array(Box), &block : String -> nil) : Int
-    try block.call(self.name)
+    block.call(self.name)
     push(all)
     self.name = "changed"
-    try block.call(self.name)
+    block.call(self.name)
     self.inner.v
   end
   def also(all : Array(Box), n : Int = push(all), m : Int = self.inner.v) : Int

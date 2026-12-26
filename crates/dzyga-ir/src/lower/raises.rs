@@ -1,4 +1,4 @@
-//! Which errors can leave each piece of the code: `raises`, `try` and what is left for `rescue`.
+//! Which errors can leave each piece of the code: `raises` and what is left for `rescue`.
 
 use std::rc::Rc;
 
@@ -15,8 +15,8 @@ use super::{Builder, Code, Context};
 use crate::names::{AWAIT, SELF, SUPER};
 use crate::types::own_operator;
 use crate::{
-    BinaryOp, BlockSource, ClassId, FuncId, FunctionType, InstrKind, Miss, Misses, Program,
-    SpreadCall, Ty, VarId,
+    BinaryOp, BlockSource, ClassId, FuncId, FunctionType, InstrKind, Miss, Misses, SpreadCall, Ty,
+    VarId,
 };
 
 /// An error that can leave some code.
@@ -140,7 +140,11 @@ impl Context {
     /// Reports wrong names after `raises`.
     pub fn check_raises(&mut self, scope: ScopeId, raises: &[Type]) {
         for ty in raises {
-            if let Err(Some(message)) = self.raised_type(scope, ty) {
+            if let TypeKind::Named { path, .. } = &ty.kind
+                && let Some(message) = self.closed_path(scope, path)
+            {
+                self.error(ty.span, message);
+            } else if let Err(Some(message)) = self.raised_type(scope, ty) {
                 self.type_error(ty.span, message);
             }
         }
@@ -638,12 +642,20 @@ impl Builder<'_> {
         self.outer.first().unwrap_or(&self.f).passes.has(miss)
     }
 
+    /// An error about an actor that comes from this place: a usual one if the function has it in
+    /// `raises` and nobody catches it here.
+    fn miss_here(&self, miss: Miss) -> Fault {
+        let leaves = self.passes(miss) && !self.catches(miss);
+        let class = self.cx.miss_class(miss).filter(|_| leaves);
+        class.map_or(Fault::Miss(miss), Fault::Only)
+    }
+
     fn function_faults(&self, func: FuncId) -> Option<(Rc<str>, Vec<Fault>)> {
         let raises = self.cx.raises.get(&func)?;
         let faults = if !raises.is_dynamic || self.is_dynamic {
             raises.faults.to_vec()
         } else if is_silent(&raises.name) {
-            // There is no place for `try`: an error becomes a `panic`.
+            // Nobody expects an error there: it becomes a `panic`.
             Vec::new()
         } else {
             vec![Fault::Any]
@@ -711,18 +723,16 @@ impl Builder<'_> {
         }
     }
 
-    /// The call is about to get into the IR: remembers what it can raise and checks that there is a
-    /// `try`.
+    /// The call is about to get into the IR: remembers what it can raise.
     pub fn note_faults(&mut self, target: VarId, kind: &InstrKind, span: Span) {
         let (mut name, mut faults) = self.faults_of(kind);
         if let Some(called) = self.message_of(kind) {
             // Nobody waits for the end of `spawn` with a clock.
             let is_spawn = matches!(kind, InstrKind::Spawn { .. });
             for miss in Misses::of(|miss| miss == Miss::Down || !is_spawn).iter() {
-                let leaves = self.passes(miss) && !self.catches(miss) && !is_silent(&called);
-                faults.push(match self.cx.miss_class(miss).filter(|_| leaves) {
-                    Some(class) => Fault::Only(class),
-                    None => Fault::Miss(miss),
+                faults.push(match is_silent(&called) {
+                    true => Fault::Miss(miss),
+                    false => self.miss_here(miss),
                 });
             }
             name = called;
@@ -741,9 +751,9 @@ impl Builder<'_> {
                 .push((target, error_list(raises.collect())));
         }
         let mut inside = Vec::new();
-        // There is no place for `try` before a call with `&`.
-        let mut is_free = true;
         if let Some(source) = kind.block() {
+            // What is passed after `&` has no place of its own here.
+            let mut is_free = true;
             let ready = self.f.ready.as_mut();
             match ready.filter(|ready| ready.source == *source) {
                 Some(ready) => {
@@ -761,86 +771,13 @@ impl Builder<'_> {
         if faults.is_empty() && inside.is_empty() {
             return;
         }
-        let is_sure = faults.iter().any(|fault| fault.is_sure());
-        if is_sure && let Some(why) = &self.f.no_try {
-            let names = self.cx.fault_names(&faults);
-            let message = format!("`{name}` can raise {names}, {why}");
-            self.type_error(span, message);
-            return;
-        }
-        let mut told = false;
-        if self.f.tries == 0 && is_sure {
-            told = true;
-            // `call_block` tells about the block itself.
-            let is_block = matches!(kind, InstrKind::CallBlock { .. })
-                || matches!(kind, InstrKind::Spread(spread)
-                    if matches!(spread.call, SpreadCall::Block { .. }));
-            if !is_block {
-                let names = self.cx.fault_names(&faults);
-                let advice = match kind {
-                    InstrKind::Gets { .. } if self.f.by_full_name => {
-                        "`try Kernel.gets` or `rescue` after it"
-                    }
-                    InstrKind::Gets { .. } => "`try gets` or `rescue` after it",
-                    _ => "`try` before the call or `rescue` after it",
-                };
-                let message = format!("`{name}` can raise {names}: write {advice}");
-                self.type_error(span, message);
-            }
-        } else if self.f.tries == 0
-            && !is_free
-            && inside.iter().any(|one| one.fault.is_sure() && !one.told)
-        {
-            told = true;
-            let inside: Vec<Fault> = inside.iter().map(|one| one.fault).collect();
-            let names = self.cx.fault_names(&inside);
-            let names = if names.is_empty() {
-                names
-            } else {
-                format!(" ({names})")
-            };
-            let called = self.called(kind).unwrap_or(name.clone());
-            let message = format!(
-                "an error from the block{names} interrupts `{called}` too, `try` is needed before \
-                 the call"
-            );
-            self.type_error(span, message);
-        }
         let own = faults.into_iter().map(|fault| Thrown {
             fault,
             span,
             name: Some(name.clone()),
             told: false,
         });
-        let new = own.chain(inside).map(|mut one| {
-            one.told |= told;
-            one
-        });
-        self.f.thrown.extend(new);
-    }
-
-    /// The name of the function with a block, also if it raises nothing itself.
-    fn called(&self, kind: &InstrKind) -> Option<Rc<str>> {
-        match kind {
-            InstrKind::Call { func, .. } if *func == Program::LOOP => Some("loop".into()),
-            InstrKind::Call { func, .. } => Some(self.cx.raises.get(func)?.name.clone()),
-            InstrKind::Method { name, .. } => Some(name.clone()),
-            InstrKind::Spread(spread) => match &spread.call {
-                SpreadCall::Function { name, .. } | SpreadCall::Method { name, .. } => {
-                    Some(name.clone())
-                }
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    /// Instructions of `code` stand where `try` cannot be written. `why` is the end of the error.
-    pub fn without_try<T>(&mut self, why: String, code: impl FnOnce(&mut Self) -> T) -> T {
-        let around = self.f.no_try.replace(why);
-        let result = code(self);
-        self.f.no_try = around;
-        result
+        self.f.thrown.extend(own.chain(inside));
     }
 
     /// `call.run` of a decorator that is checked without a method: it can raise anything.
@@ -871,6 +808,11 @@ impl Builder<'_> {
         let faults = faults.into_iter().filter(|fault| match fault {
             Fault::Only(id) => !self.cx.is_code_error(*id),
             _ => true,
+        });
+        // `raise e` asks for the same as the call the error came from.
+        let faults = faults.map(|fault| match fault {
+            Fault::Miss(miss) => self.miss_here(miss),
+            fault => fault,
         });
         let faults: Vec<Fault> = faults.collect();
         self.f.thrown.extend(faults.into_iter().map(|fault| Thrown {
@@ -985,12 +927,6 @@ impl Builder<'_> {
                 });
             }
         }
-        // `raise e` will raise it as any other error.
-        for one in &mut found {
-            if let Fault::Miss(miss) = one.fault {
-                one.fault = misses[miss as usize].map_or(Fault::Unknown, Fault::Only);
-            }
-        }
         found
     }
 
@@ -1024,20 +960,6 @@ impl Builder<'_> {
     /// Errors that were not caught go on.
     pub fn throw_again(&mut self, left: Vec<Thrown>) {
         self.f.thrown.extend(left);
-    }
-
-    /// Whether there is nothing to the right of `try` that could raise an error.
-    pub fn check_useless_try(&mut self, start: usize, told: usize, word: Span) {
-        // Without a `rescue` or `raises` the fall of an actor goes past any `try`.
-        let mut thrown = self.f.thrown[start..].iter();
-        let is_needed = thrown.any(|one| match one.fault {
-            Fault::Miss(miss) => self.catches(miss),
-            _ => true,
-        });
-        if !is_needed && self.told_now() == told && self.is_reachable() {
-            let message = "nothing here can raise an error, `try` is not needed";
-            self.type_error(word, message.into());
-        }
     }
 
     // Variables

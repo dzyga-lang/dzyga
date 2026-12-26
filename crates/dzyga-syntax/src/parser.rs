@@ -2015,7 +2015,7 @@ impl Parser<'_> {
                 self.arg_value()?;
                 let mut value = self.text(self.span_from(condition.span.start));
                 if value.contains('\n') {
-                    value = "try load(5) rescue false";
+                    value = "load(5) rescue false";
                 }
                 let message =
                     format!("put a condition with `rescue` in parentheses: `assert ({value})`");

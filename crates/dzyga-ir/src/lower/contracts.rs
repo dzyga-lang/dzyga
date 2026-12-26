@@ -189,7 +189,7 @@ impl Builder<'_> {
         self.value(&Expr { kind, span })
     }
 
-    /// `try call.run`
+    /// `call.run`
     pub fn run_method(&mut self, span: Span) -> VarId {
         let (in_lambda, of_test) = (false, false);
         self.add_local(CALL, LocalKind::Call { in_lambda, of_test });
@@ -204,8 +204,6 @@ impl Builder<'_> {
             args: Vec::new(),
             block: None,
         };
-        let value = Box::new(Expr { kind, span });
-        let kind = ExprKind::Try { word: span, value };
         self.value(&Expr { kind, span })
     }
 }

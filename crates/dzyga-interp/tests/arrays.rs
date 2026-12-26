@@ -190,7 +190,7 @@ def leave_from_block(items : Array(Int))
 end
 def pass(items : Array(Int), &block : Int -> nil)
   for n in items
-    try block.call(n)
+    block.call(n)
   end
 end
 items = [1, 2]

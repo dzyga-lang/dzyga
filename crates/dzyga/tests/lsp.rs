@@ -506,6 +506,24 @@ fn the_same_errors_as_check() {
 }
 
 #[test]
+fn internal_name_of_a_spin() {
+    let http = b"module Http\n  internal def secret : Int\n    1\n  end\nend\n";
+    let files: &[(&str, &[u8])] = &[
+        ("app/Spinfile", b"spin \"http\", path: \"../http\"\n"),
+        ("app/main.dzg", b"puts Http.secret\n"),
+        ("http/Spinfile", b""),
+        ("http/http.dzg", http),
+    ];
+    let path = save_project("lsp_internal", files).join("app/main.dzg");
+    let mut editor = Editor::new();
+    editor.open(&path, &read(&path));
+    let problems = editor.problems(&path);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let start = "error 0:5-16 `Http.secret` is `internal`";
+    assert!(problems[0].starts_with(start), "{problems:?}");
+}
+
+#[test]
 fn columns_after_other_letters() {
     let (mut editor, path) = one("lsp_columns", "puts \"є😀\" + 1\r\nputs 2 + \"a\"\r\n");
     let problems = editor.problems(&path);
@@ -1056,7 +1074,7 @@ LIMIT = 5
 puts LIMIT
 [\"a\"].each { |word| puts word }
 def run(&block : Int -> Int) : Int
-  try block.call(1)
+  block.call(1)
 end
 def size(text : String?) : Int
   return 0 unless text
@@ -1081,7 +1099,7 @@ end
         ("puts §LIMIT", "LIMIT : Int"),
         ("{ |§word| ", "word : String"),
         ("puts §word", "word : String"),
-        ("try §block.call", "block : Int -> Int"),
+        ("  §block.call", "block : Int -> Int"),
         ("unless §text", "text : String?"),
         ("  §text.size", "text : String"),
         // Not names.
@@ -1100,10 +1118,10 @@ end
 fn input() {
     let text = "\
 def ask : String? raises InputError
-  try gets
+  gets
 end
 begin
-  line = try ask
+  line = ask
   puts line
 rescue e : InputError
   puts e.message
@@ -1118,9 +1136,12 @@ end
     ] {
         assert_eq!(editor.code(&path, part), want, "{part}");
     }
-    let (mut editor, path) = one("lsp_input_without_try", "line = gets\nputs line\n");
+    let (mut editor, path) = one(
+        "lsp_input_not_named",
+        "def ask\n  line = gets\n  puts line\nend\n",
+    );
     let problems = editor.problems(&path);
-    assert!(problems[0].contains("`try gets`"), "{problems:?}");
+    assert!(problems[0].contains("`raises InputError`"), "{problems:?}");
     assert_eq!(editor.code(&path, "puts §line"), "line : String?");
 }
 
@@ -1144,11 +1165,11 @@ class Account
   end
 end
 account = Account.new(balance: 5)
-puts try account.deposit(5), account.balance
+puts account.deposit(5), account.balance
 ";
     let (mut editor, path) = one("lsp_comment", text);
     assert_eq!(
-        editor.hover(&path, "try account.§deposit"),
+        editor.hover(&path, "puts account.§deposit"),
         "```dzyga\nAccount.deposit(amount : Int) : Int\n```\n\nErrors: `Closed`\n\n\
          Puts money there.\n\nNever less than zero.\n\n\
          ```dzyga\naccount.deposit(5)  # => 10\n```"

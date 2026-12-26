@@ -240,7 +240,7 @@ fn single_actor() {
 
 #[test]
 fn two_answers() {
-    let code = "a = acc.async.withdraw(1)\nb = list.async.add(7)\nputs b.await\nputs try a.await";
+    let code = "a = acc.async.withdraw(1)\nb = list.async.add(7)\nputs b.await\nputs a.await";
     check(code, "1\n9\n");
 }
 
@@ -259,14 +259,14 @@ fn the_answer_is_a_copy() {
 
 #[test]
 fn error_of_the_program() {
-    let code = "f = acc.async.withdraw(50)\nputs \"sent\"\nbegin\n  try f.await\n\
+    let code = "f = acc.async.withdraw(50)\nputs \"sent\"\nbegin\n  f.await\n\
                 rescue e : NotEnoughMoney\n  puts e.need\nend\nputs acc.balance";
     check(code, "sent\n40\n10\n");
 }
 
 #[test]
 fn error_that_nobody_catches() {
-    let code = "f = acc.async.withdraw(50)\nputs try f.await";
+    let code = "f = acc.async.withdraw(50)\nputs f.await";
     check_stops(
         code,
         "",
@@ -277,11 +277,11 @@ fn error_that_nobody_catches() {
 
 #[test]
 fn broken_requires() {
-    let code = "f = acc.async.withdraw(-1)\nputs \"sent\"\nputs try f.await";
+    let code = "f = acc.async.withdraw(-1)\nputs \"sent\"\nputs f.await";
     let words = &["RequiresError: ", "sum > 0"];
     check_stops(code, "sent\n", "acc.async.withdraw(-1)", words);
     // It is not a fall of the actor.
-    let code = "f = acc.async.withdraw(-1)\nbegin\n  try f.await\nrescue ActorDown\n  puts 1\n\
+    let code = "f = acc.async.withdraw(-1)\nbegin\n  f.await\nrescue ActorDown\n  puts 1\n\
                 rescue RequiresError\n  puts 2\nrescue NotEnoughMoney\n  puts 3\nend";
     check(code, "2\n");
 }
@@ -332,7 +332,7 @@ fn fall_before_await() {
 
 #[test]
 fn fall_through_raises() {
-    let code = "def half(calc : Calc) : Int raises ActorDown\n  try calc.async.div(0).await\nend\n\
+    let code = "def half(calc : Calc) : Int raises ActorDown\n  calc.async.div(0).await\nend\n\
                 puts (half(calc) rescue 7)";
     check_log(code, "start\n7\n", &[DOWN]);
 }
@@ -545,7 +545,7 @@ fn exit_does_not_wait() {
 
 #[test]
 fn messages_go_before_gets() {
-    let source = format!("{ACTORS}acc.async.say(1)\nname = try gets\nputs name\n");
+    let source = format!("{ACTORS}acc.async.say(1)\nname = gets\nputs name\n");
     let ran = ran(&source, "Anya\n");
     assert_eq!((&*ran.out, ran.stop), ("start\n1\nAnya\n", None));
 }
@@ -605,8 +605,8 @@ fn futures_in_an_array() {
 
 #[test]
 fn written_type() {
-    let code = "def get(f : Future(Int)) : Int raises Error\n  try f.await\nend\n\
-                puts try get(list.async.add(5))\nputs try get(acc.async.withdraw(1))\n\
+    let code = "def get(f : Future(Int)) : Int raises Error\n  f.await\nend\n\
+                puts get(list.async.add(5))\nputs get(acc.async.withdraw(1))\n\
                 puts (get(calc.async.div(0)) rescue -1)";
     check_log(code, "1\n9\nstart\n-1\n", &[DOWN]);
 }

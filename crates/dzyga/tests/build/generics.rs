@@ -46,7 +46,7 @@ fn everything_together() {
 decorator loud
   around do |call|
     puts \"before\"
-    try call.run
+    call.run
   end
 end
 struct Pair(A, B)
@@ -423,7 +423,7 @@ fn not_supported_yet() {
         ),
         (
             "block",
-            "def f(x : T, &block : T -> T) : T forall T\n  try block.call(x)\nend\nputs f({1 => 2}) { |x| x }",
+            "def f(x : T, &block : T -> T) : T forall T\n  block.call(x)\nend\nputs f({1 => 2}) { |x| x }",
             "4:8",
         ),
         (

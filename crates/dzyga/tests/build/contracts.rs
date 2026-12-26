@@ -14,7 +14,7 @@ end
 decorator loud
   around do |call|
     puts \"before\"
-    try call.run
+    call.run
   end
 end
 @loud

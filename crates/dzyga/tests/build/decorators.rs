@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn decorators() {
     let shown = "decorator shown(n : Int = 3)\n  around do |call|\n    n += 1\n    puts n, call.name\n    \
-                 try call.run\n  end\nend\n";
+                 call.run\n  end\nend\n";
     let end = same(
         "decorators",
         &format!(
@@ -17,7 +17,7 @@ fn decorators() {
     assert_eq!(end, done("4\nadd\n3\n8\nmove\n4\nmove\n3\n"));
 
     let args =
-        "decorator shown\n  around do |call|\n    puts call.args\n    try call.run\n  end\nend\n";
+        "decorator shown\n  around do |call|\n    puts call.args\n    call.run\n  end\nend\n";
     check_errors(
         "decorator_args",
         &format!("{args}@shown\ndef f(x : Int) : Int\n  x\nend\nputs f(1)"),

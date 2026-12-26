@@ -324,9 +324,7 @@ impl Builder<'_> {
         self.end(End::Jump(inside));
         self.f.current = inside;
         let thrown = self.thrown_now();
-        self.f.tries += 1;
         let result = code(self);
-        self.f.tries -= 1;
         self.thrown_since(thrown);
         self.f.region = outer;
         let after = self.block();

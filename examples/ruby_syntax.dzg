@@ -20,7 +20,7 @@ pair = (2, 3)
 puts add(*pair)
 
 def each_name(*names : String, &block : String -> nil)
-  try names.each { |name| try block.call(name) }
+  names.each { |name| block.call(name) }
 end
 
 each_name("Anya", *items) { |name| puts name }
@@ -57,7 +57,7 @@ end
 
 # One rescue catches several errors.
 def report(id : Int)
-  puts try load(id)
+  puts load(id)
 rescue NotFound, Timeout
   puts "try later"
 rescue e : Error

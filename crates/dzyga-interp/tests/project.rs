@@ -551,7 +551,7 @@ fn broken_constant_stops_the_program() {
 #[test]
 fn error_from_a_constant_is_not_rescued() {
     let load = "error NotFound\n  message : String = \"empty\"\nend\n\
-                def load : Int raises NotFound\n  raise NotFound\nend\nB = try load()";
+                def load : Int raises NotFound\n  raise NotFound\nend\nB = load()";
     let expected = ("lib/b.dzg:5", "raise NotFound", "NotFound: empty");
     for a in [
         "A = B rescue 1",
@@ -565,14 +565,14 @@ fn error_from_a_constant_is_not_rescued() {
         check_stop(&files, expected.0, expected.1, expected.2);
     }
     // The value catches its own error itself.
-    let own = load.replace("try load()", "load() rescue 4");
+    let own = load.replace("load()", "load() rescue 4");
     check(&[("lib/b.dzg", &own), ("main.dzg", "puts B")], "4\n");
 }
 
 #[test]
 fn finally_around_a_broken_constant() {
     let a = "def f : Int\n  begin\n    B\n  finally\n    puts \"end\"\n  end\nend\nA = f()";
-    let b = "error Bad\nend\ndef g : Int raises Bad\n  raise Bad\nend\nB = try g()";
+    let b = "error Bad\nend\ndef g : Int raises Bad\n  raise Bad\nend\nB = g()";
     let (out, stop) = launch(&[("a.dzg", a), ("b.dzg", b), ("main.dzg", "")], "main.dzg");
     assert_eq!(out, "end\n");
     assert_eq!(stop.unwrap().0, "b.dzg:4");
@@ -771,7 +771,7 @@ fn files_refer_to_each_other_without_a_circle() {
 #[test]
 fn assert_raises_names_the_other_file() {
     let a = "error A\nend\nerror B\nend\ndef f raises B\n  raise B\nend";
-    let check = "assert_raises(A) { try f }";
+    let check = "assert_raises(A) { f }";
     let (_, stop) = launch(&[("lib/a.dzg", a), ("main.dzg", check)], "main.dzg");
     let expected = "assert_raises failed\n  expected: A\n  got:      B\n  line:     lib/a.dzg:6";
     assert_eq!(stop.unwrap().2, expected);

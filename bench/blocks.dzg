@@ -2,9 +2,9 @@
 
 def twist(items : borrow Array(Int), &block : Int -> Int) : Int
   total = 0
-  try items.each do |item|
+  items.each do |item|
     next if item % 3 == 0
-    total += try block.call(item)
+    total += block.call(item)
   end
   total
 end

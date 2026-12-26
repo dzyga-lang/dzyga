@@ -341,7 +341,7 @@ fn field_with_a_lambda_type() {
 
 #[test]
 fn block_in_a_field() {
-    let message = "a block cannot be saved, it can only be called, `try block.call(...)`, or \
+    let message = "a block cannot be saved, it can only be called, `block.call(...)`, or \
                    passed on, `&block`";
     check_error(&method("self.on_change = block"), "block", message);
     check_error(&method("on_change = block"), "block", message);

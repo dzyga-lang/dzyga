@@ -19,11 +19,11 @@ def find(id : Int) : String raises NotFound
 end
 def rename(id : Int, name : String) : String raises NotFound, Invalid
   raise Invalid.new(field: \"name\") if name == \"\"
-  user = try find(id)
+  user = find(id)
   \"#{user} -> #{name}\"
 end
 def report(id : Int, name : String)
-  puts try rename(id, name)
+  puts rename(id, name)
 rescue NotFound
   puts \"not found\"
 rescue e : Error
@@ -33,7 +33,7 @@ finally
 end
 def visit(id : Int) : String raises NotFound
   puts \"opened\"
-  return try find(id)
+  return find(id)
 finally
   puts \"closed\"
 end
@@ -93,7 +93,7 @@ fn runs_after_an_error_from_rescue() {
     shows(
         "begin
   begin
-    try find(7)
+    find(7)
   rescue e : NotFound
     puts \"catching\"
     raise e
@@ -109,14 +109,14 @@ end",
 
 #[test]
 fn runs_after_return() {
-    shows("puts try visit(2)", "opened\nclosed\nuser2\n");
+    shows("puts visit(2)", "opened\nclosed\nuser2\n");
     shows(
         "puts (visit(7) rescue \"nobody\")",
         "opened\nclosed\nnobody\n",
     );
     // `return` from `rescue`.
     shows(
-        "def f : Int\n  try find(7)\n  1\nrescue Error\n  return 2\nfinally\n  puts \"closed\"\nend\nputs f",
+        "def f : Int\n  find(7)\n  1\nrescue Error\n  return 2\nfinally\n  puts \"closed\"\nend\nputs f",
         "closed\n2\n",
     );
     // A function without a result.
@@ -225,7 +225,7 @@ fn value_of_finally_is_not_used() {
     shows("x = begin\n  1\nfinally\n  2\nend\nputs x", "1\n");
     shows("def f : Int\n  1\nfinally\n  2\nend\nputs f", "1\n");
     shows(
-        "x = begin\n  try find(7)\nrescue Error\n  3\nfinally\n  2\nend\nputs x",
+        "x = begin\n  find(7)\nrescue Error\n  3\nfinally\n  2\nend\nputs x",
         "3\n",
     );
     shows("x = begin\nfinally\n  2\nend\nputs x == nil", "true\n");
@@ -282,7 +282,7 @@ fn all_parts_change_outer_variables() {
         "count = 0
 begin
   count += 1
-  try find(7)
+  find(7)
 rescue NotFound
   count += 1
 finally
@@ -296,7 +296,7 @@ puts count",
 // Leaving through another function
 
 const CALLS_BLOCK: &str = "def f(&block : Int -> Int) : Int
-  try block.call(1)
+  block.call(1)
 finally
   puts \"closed\"
 end
@@ -305,7 +305,7 @@ end
 #[test]
 fn break_runs_finally_of_the_function() {
     shows(
-        &format!("{CALLS_BLOCK}x = try f do |n|\n  break 7\nend\nputs x"),
+        &format!("{CALLS_BLOCK}x = f do |n|\n  break 7\nend\nputs x"),
         "closed\n7\n",
     );
 }
@@ -316,7 +316,7 @@ fn return_runs_finally_of_every_call() {
         &format!(
             "{CALLS_BLOCK}def g : Int
   begin
-    try f do |n|
+    f do |n|
       return 5
     finally
       puts \"block\"
@@ -340,7 +340,7 @@ fn inner_finally_is_first() {
     let nested = |code: &str| {
         format!("begin\n  begin\n    {code}\n  finally\n    puts 1\n  end\nfinally\n  puts 2\nend")
     };
-    shows(&format!("{} rescue 0", nested("try find(7)")), "1\n2\n");
+    shows(&format!("{} rescue 0", nested("find(7)")), "1\n2\n");
     shows(&nested("puts 0"), "0\n1\n2\n");
     shows(
         &format!("def f : Int\n{}\n  1\nend\nputs f", nested("return 5")),
@@ -357,9 +357,9 @@ fn inner_finally_is_first() {
 #[test]
 fn last_call_is_first() {
     shows(
-        "def a\n  try b\nfinally\n  puts \"a\"\nend
-def b\n  try find(7)\nfinally\n  puts \"b\"\nend
-begin\n  try a\nrescue e : NotFound\n  puts e.id\nend",
+        "def a\n  b\nfinally\n  puts \"a\"\nend
+def b\n  find(7)\nfinally\n  puts \"b\"\nend
+begin\n  a\nrescue e : NotFound\n  puts e.id\nend",
         "b\na\n7\n",
     );
 }
@@ -369,7 +369,7 @@ begin\n  try a\nrescue e : NotFound\n  puts e.id\nend",
 #[test]
 fn return_replaces_an_error() {
     shows(
-        "def f : Int\n  try find(7)\n  1\nfinally\n  return 5\nend\nputs f",
+        "def f : Int\n  find(7)\n  1\nfinally\n  return 5\nend\nputs f",
         "5\n",
     );
 }
@@ -392,7 +392,7 @@ fn error_replaces_an_error() {
     shows(
         "begin
   begin
-    try find(7)
+    find(7)
   finally
     raise Invalid.new(field: \"a\")
   end
@@ -405,7 +405,7 @@ end",
     );
     // And the earlier `return`.
     shows(
-        "def f : Int\n  return 1\nfinally\n  try find(7)\nend\nputs (f() rescue 5)",
+        "def f : Int\n  return 1\nfinally\n  find(7)\nend\nputs (f() rescue 5)",
         "5\n",
     );
 }
@@ -413,13 +413,13 @@ end",
 #[test]
 fn break_and_next_replace_an_error() {
     shows(
-        "while true\n  begin\n    try find(7)\n  finally\n    break\n  end\nend\nputs \"next\"",
+        "while true\n  begin\n    find(7)\n  finally\n    break\n  end\nend\nputs \"next\"",
         "next\n",
     );
     shows(
         "for n in 1..2
   begin
-    try find(7)
+    find(7)
   finally
     puts n
     next
@@ -430,9 +430,9 @@ puts \"next\"",
         "1\n2\nnext\n",
     );
     shows(
-        "a = try [1, 2].map do |n|\n  (try find(7)).size\nfinally\n  next n * 2\nend
+        "a = [1, 2].map do |n|\n  find(7).size\nfinally\n  next n * 2\nend
 puts a
-b = try (1..).each do |n|\n  try find(7)\nfinally\n  break 9\nend
+b = (1..).each do |n|\n  find(7)\nfinally\n  break 9\nend
 puts b",
         "[2, 4]\n9\n",
     );
@@ -462,7 +462,7 @@ fn error_caught_in_finally_changes_nothing() {
         "def close\n  raise Invalid.new(field: \"a\")\nend
 begin
   begin
-    try find(7)
+    find(7)
   finally
     close() rescue nil
     begin
@@ -489,7 +489,7 @@ fn finally_in_finally() {
 finally
   while true
     begin
-      try find(7)
+      find(7)
     finally
       break
     end
@@ -571,7 +571,7 @@ fn panic_replaces_an_error() {
     stops(
         "begin
   begin
-    try find(7)
+    find(7)
   finally
     panic \"τέλος\"
   end
@@ -627,7 +627,7 @@ fn uncaught_error_runs_finally() {
     );
     // Until `finally` has ended, the error can change.
     stops(
-        "begin\n  try find(7)\nfinally\n  raise Invalid.new(field: \"a\")\nend",
+        "begin\n  find(7)\nfinally\n  raise Invalid.new(field: \"a\")\nend",
         "",
         "raise Invalid.new(field: \"a\")",
         "Invalid",
@@ -680,7 +680,7 @@ puts \"started\"
         shows(
             &format!(
                 "{}begin\n  {code}\n  puts \"next\"\nrescue NotFound\n  puts \"caught\"\nfinally\n  puts \"end\"\nend",
-                class("try find(7)")
+                class("find(7)")
             ),
             &format!("hash\nstarted\n{shown}caught\nend\n"),
         );
@@ -698,7 +698,7 @@ puts \"started\"
     shows(
         &format!(
             "{}puts Key.new(id: 2)\nputs keys.include?(Key.new(id: 1))",
-            class("try find(7)")
+            class("find(7)")
         ),
         "hash\nstarted\nto_s\nkey\nhash\n==\ntrue\n",
     );
@@ -709,7 +709,7 @@ puts \"started\"
 /// In `finally` the iterations started in the body have ended, and the outer ones still go on.
 #[test]
 fn collections_are_free_after_the_exit() {
-    for exit in ["return", "try find(7)", "panic \"τέλος\""] {
+    for exit in ["return", "find(7)", "panic \"τέλος\""] {
         let source = format!(
             "{START}def f(items : Array(Int))
   begin
@@ -727,7 +727,7 @@ f([1, 2]) rescue 0"
         );
         assert_eq!(execute(&source).0, "[1, 2, 5]\n", "{exit}");
     }
-    for exit in ["next", "break", "try find(7) rescue 0", "0"] {
+    for exit in ["next", "break", "find(7) rescue 0", "0"] {
         shows(
             &format!(
                 "items = [1, 2]
@@ -755,7 +755,7 @@ puts items"
 for a in items
   begin
     for b in items
-      try find(7)
+      find(7)
     end
   finally
     break
@@ -791,7 +791,7 @@ end",
 
 #[test]
 fn deep_recursion() {
-    for (bottom, last) in [("try find(7)", "7"), ("return", "0")] {
+    for (bottom, last) in [("find(7)", "7"), ("return", "0")] {
         shows(
             &format!(
                 "counter = Counter.new
@@ -803,7 +803,7 @@ finally
 end
 id = 0
 begin
-  try deep(5000, counter)
+  deep(5000, counter)
 rescue e : NotFound
   id = e.id
 end

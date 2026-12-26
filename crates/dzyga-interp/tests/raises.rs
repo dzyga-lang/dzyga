@@ -36,15 +36,15 @@ def any(n : Int) : Int raises Error
   n
 end
 def twice(n : Int, &block : Int -> Int) : Int
-  (try block.call(n)) + (try block.call(n + 1))
+  block.call(n) + block.call(n + 1)
 end
 def careful(n : Int, &block : Int -> Int) : Int
-  try block.call(n)
+  block.call(n)
 rescue A
   n
 end
 def only_b(n : Int, &block : Int -> Int raises B) : Int raises B
-  try block.call(n)
+  block.call(n)
 end
 class Parent
   def go(n : Int) : Int raises A, C
@@ -111,7 +111,7 @@ impl Writer {
         self.count
     }
 
-    /// Something that can raise, without `try`.
+    /// Something that can raise.
     fn call(&mut self) -> String {
         let n = format!("{} + {}", self.n, self.random.below(4));
         match self.random.below(24) {
@@ -152,15 +152,11 @@ impl Writer {
             }
             2..=4 => {
                 let call = self.call();
-                self.line(depth, &format!("{sum} += try {call}"));
+                self.line(depth, &format!("{sum} += {call}"));
             }
             5 => {
                 let (call, mark) = (self.call(), self.number());
-                let word = if rest == 0 { "" } else { "try " };
-                self.line(
-                    depth,
-                    &format!("{sum} += ({word}{call} rescue mark({mark}))"),
-                );
+                self.line(depth, &format!("{sum} += ({call} rescue mark({mark}))"));
             }
             6 | 7 => match self.error.clone() {
                 Some(e) => self.line(depth, &format!("raise {e} {sometimes}")),
@@ -181,7 +177,7 @@ impl Writer {
                     "only_b(3) do",
                 ];
                 let head = head[usize::try_from(self.random.below(4)).unwrap()];
-                self.line(depth, &format!("try {head}"));
+                self.line(depth, head);
                 self.inner(depth);
             }
             11 => {
@@ -197,7 +193,7 @@ impl Writer {
                 (self.n, self.sum) = around;
                 self.line(depth + 1, &format!("y{y}"));
                 self.line(depth, "}");
-                self.line(depth, &format!("{sum} += try g{f}.call({n} + 1)"));
+                self.line(depth, &format!("{sum} += g{f}.call({n} + 1)"));
             }
             _ => self.begin(depth),
         }
@@ -277,7 +273,7 @@ fn join(functions: &[Function]) -> (String, Vec<usize>) {
                 format!("f{i}({n})\n")
             } else {
                 format!(
-                    "begin\n  try f{i}({n})\nrescue e : Error\n  puts \"f{i} #{{e.message}}\"\nend\n"
+                    "begin\n  f{i}({n})\nrescue e : Error\n  puts \"f{i} #{{e.message}}\"\nend\n"
                 )
             };
         }
@@ -339,17 +335,12 @@ fn fix(
         if raises.contains("Error") {
             raises.retain(|name| name == "Error");
         }
-    } else if message.contains("`try` is not needed") {
-        assert_eq!(place, "try", "{message}\n{source}");
-        body.replace_range(at..at + "try ".len(), "");
     } else if message.contains("`rescue` is not needed") {
         let rescue = at + body[at..].find(" rescue mark(").unwrap();
         let found = mark(&body[rescue..]);
         let end = rescue + body[rescue..].find(')').unwrap() + 1;
         body.replace_range(rescue..end, "");
         return found;
-    } else if message.contains("`try` is needed") || message.contains("write `try` before") {
-        body.insert_str(at, "try ");
     } else if message.contains("this block can only raise") {
         // A block that raises too much gets another function.
         // Another error could have changed it already.
@@ -421,7 +412,6 @@ fn check_programs(first: u64) -> [u32; 3] {
                 }
                 // From the end, so the places of the others stay right.
                 errors.sort_by_key(|error| std::cmp::Reverse(error.span.start));
-                // A dynamic file may want a `try` that an ordinary one calls useless.
                 let program = without_types(&source).filter(|_| is_ready);
                 let out = program.map(|program| run(&program, &source).0);
                 for error in &errors {

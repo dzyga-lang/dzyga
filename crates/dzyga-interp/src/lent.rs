@@ -142,7 +142,7 @@ pub fn lend(
     let function = &program.functions[frame.func];
     let own = receiver.object();
     let own = own.and_then(|object| program.classes[object.class].method(name));
-    let place = (function.class, function.file);
+    let place = (function.class, function.file, &function.package);
     let method = own.or_else(|| extensions::find(program, receiver, name, place));
     let Some(method) = method.filter(|method| method.params.iter().any(is_lent)) else {
         return;

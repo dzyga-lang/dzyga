@@ -108,7 +108,7 @@ class Human < Player
   end
 
   def choose(board : Board) : Int raises WrongMove
-    line = try gets
+    line = gets
     raise WrongMove.new(message: "the input has ended") if line == nil
     number = line.strip.to_i
     raise WrongMove.new(message: "`#{line}` is not a number") if number == nil
@@ -186,7 +186,7 @@ class Game
     turn = crosses
     while board.outcome == :going_on
       begin
-        place = try turn.choose(board)
+        place = turn.choose(board)
         board.put(place, turn.mark)
         puts "#{turn.name}: #{place + 1}", board if !quiet
         turn = turn == crosses ? noughts : crosses

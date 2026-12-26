@@ -117,8 +117,6 @@ impl Builder<'_> {
         });
         let classes: Option<Vec<ClassId>> = classes.collect();
         let (error, _, _) = self.rescued(nothing, classes.clone(), place, span, |b| {
-            // A `try` before the check itself does not apply to the code in the block.
-            let tries = std::mem::take(&mut b.f.tries);
             b.f.loops.push(Loop {
                 after: nothing,
                 next: nothing,
@@ -127,7 +125,6 @@ impl Builder<'_> {
             });
             code(b);
             b.f.loops.pop();
-            b.f.tries = tries;
         });
         let known = self.flow_now();
         self.check_error(error, caught.iter().copied(), span, other);

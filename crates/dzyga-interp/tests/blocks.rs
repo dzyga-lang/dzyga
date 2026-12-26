@@ -6,7 +6,7 @@ use common::{check, check_dynamic, check_panic};
 const REPEAT: &str = "def repeat(times : Int, start : Int, &block : Int -> Int) : Int
   value = start
   for _ in 1..times
-    value = try block.call(value)
+    value = block.call(value)
   end
   value
 end
@@ -25,18 +25,18 @@ fn function_with_a_block() {
 #[test]
 fn block_without_result() {
     check(
-        "def f(&block : Int -> nil)\n  puts (try block.call(1)) == nil\nend\nf { |n| 5 }",
+        "def f(&block : Int -> nil)\n  puts block.call(1) == nil\nend\nf { |n| 5 }",
         "true\n",
     );
     check_dynamic(
-        "def f(&block)\n  puts [try block.call(1)]\nend\nf { |_| }",
+        "def f(&block)\n  puts [block.call(1)]\nend\nf { |_| }",
         "[nil]\n",
     );
 }
 
 #[test]
 fn block_without_type() {
-    let f = "def f(&block)\n  try block.call(1)\nend\n";
+    let f = "def f(&block)\n  block.call(1)\nend\n";
     check_dynamic(&format!("{f}f {{ |a| puts a }}"), "1\n");
     check_panic(
         &format!("{f}f {{ |a, b| a }}"),
@@ -48,7 +48,7 @@ fn block_without_type() {
 #[test]
 fn block_with_several_parameters() {
     check(
-        "def f(&block : (Int, Int) -> Int) : Int\n  try block.call(5, 3)\nend\n\
+        "def f(&block : (Int, Int) -> Int) : Int\n  block.call(5, 3)\nend\n\
          puts f { |a, b| a - b }",
         "2\n",
     );
@@ -56,7 +56,7 @@ fn block_with_several_parameters() {
 
 #[test]
 fn block_called_from_another_block() {
-    let call = "try items.each { |n| try block.call(n) }";
+    let call = "items.each { |n| block.call(n) }";
     let source = format!(
         "def f(items : Array(Int), &block : Int -> nil)\n  {call}\nend\n\
          total = 0\nf([1, 2]) {{ |n| total += n }}\nputs total"
@@ -118,8 +118,8 @@ puts f(2)";
 #[test]
 fn block_passed_down_the_recursion() {
     let source = "def f(depth : Int, &block : Int -> nil)
-  try block.call(depth)
-  try f(depth - 1) { |n| try block.call(n * 10) } if depth > 0
+  block.call(depth)
+  f(depth - 1) { |n| block.call(n * 10) } if depth > 0
 end
 f(2) { |n| puts n }";
     check(source, "2\n10\n0\n");
@@ -150,7 +150,7 @@ fn break_in_a_block() {
     );
     check(
         "def f(&block : Int -> nil)
-  try [1, 2].each { |n| try block.call(n) }
+  [1, 2].each { |n| block.call(n) }
   puts \"rest\"
 end
 x = f { |n| break n * 5 }
@@ -242,7 +242,7 @@ fn endless_recursion_through_blocks() {
     }
 }
 
-// `try` before a call with a block. `dzyga-ir` checks errors before the start.
+// Errors of a block. `dzyga-ir` checks them before the start.
 
 const FIND: &str = "error NotFound
   id : Int
@@ -255,27 +255,26 @@ end
 
 #[test]
 fn error_leaves_a_call_with_a_block() {
-    // There is `try`.
     check(
         &format!(
-            "{FIND}begin\n  puts try [1, 5].map {{ |id| try find(id) }}\n\
+            "{FIND}begin\n  puts [1, 5].map {{ |id| find(id) }}\n\
              rescue e : NotFound\n  puts e.id\nend"
         ),
         "5\n",
     );
     // `do ... end`.
     check(
-        &format!("{FIND}try [1, 2].each do |id|\n  puts try find(id)\nend"),
+        &format!("{FIND}[1, 2].each do |id|\n  puts find(id)\nend"),
         "user1\nuser2\n",
     );
     // `rescue` after the call.
     check(
-        &format!("{FIND}names = [1, 5].map {{ |id| try find(id) }} rescue []\nputs names"),
+        &format!("{FIND}names = [1, 5].map {{ |id| find(id) }} rescue []\nputs names"),
         "[]\n",
     );
     // `loop`.
     check(
-        &format!("{FIND}try loop do\n  puts try find(1)\n  break\nend"),
+        &format!("{FIND}loop do\n  puts find(1)\n  break\nend"),
         "user1\n",
     );
 }
@@ -289,11 +288,11 @@ fn rescue_in_a_block_may_miss_an_error() {
 end
 def load(id : Int) : String raises NotFound, Invalid
   raise Invalid.new if id == 0
-  try find(id)
+  find(id)
 end
 begin
   [5, 0].map do |id|
-    try load(id)
+    load(id)
   rescue NotFound
     puts \"no\"
   end
@@ -311,7 +310,7 @@ fn block_call_with_rescue() {
     check(
         &format!(
             "{FIND}def f(&block : Int -> Int) : Int\n  value = block.call(1) rescue 0\n  value\nend\n\
-             puts try f {{ |n| raise NotFound.new(id: n) }}"
+             puts f {{ |n| raise NotFound.new(id: n) }}"
         ),
         "0\n",
     );
@@ -375,18 +374,18 @@ fn method_name_for_own_functions() {
     check(&format!("{REPEAT}puts repeat(1, -5, &:abs)"), "5\n");
     check(&format!("{REPEAT}x = repeat 1, -5, &:abs\nputs x"), "5\n");
     check(
-        "def f(&block : Int -> nil)\n  try block.call(-5)\nend
-def g(&block : Int -> nil) : Int?\n  try block.call(-5)\nend
+        "def f(&block : Int -> nil)\n  block.call(-5)\nend
+def g(&block : Int -> nil) : Int?\n  block.call(-5)\nend
 f(&:abs)\nputs [g(&:abs)]",
         "[nil]\n",
     );
     let class = "class A
   n : Int
   def self.twice(&block : Int -> Int) : Int
-    try block.call(-2)
+    block.call(-2)
   end
   def own(&block : Int -> Int) : Int
-    try block.call(n)
+    block.call(n)
   end
 end
 ";
@@ -401,12 +400,12 @@ fn method_name_in_super_lambda_and_method() {
     check(
         "class A
   def f(&block : Int -> Int) : Int
-    try block.call(-5)
+    block.call(-5)
   end
 end
 class B < A
   def f(&block : Int -> Int) : Int
-    super(&:abs) + (try block.call(1))
+    super(&:abs) + block.call(1)
   end
 end
 puts B.new.f { |n| n * 10 }",

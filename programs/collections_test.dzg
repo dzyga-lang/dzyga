@@ -41,7 +41,7 @@ class Stack
   def each(&visit : Int -> nil)
     link = top
     while link
-      try visit.call(link.value)
+      visit.call(link.value)
       link = link.below
     end
   end
@@ -93,7 +93,7 @@ class Cache
     known = values.delete(key)
     if known == nil
       misses += 1
-      known = try count.call(key)
+      known = count.call(key)
     else
       hits += 1
     end
@@ -167,7 +167,7 @@ describe Stack do
   end
 
   it "does not give what it does not have" do
-    e = assert_raises(EmptyCollection) { try stack.pop }
+    e = assert_raises(EmptyCollection) { stack.pop }
     assert e.message == "the stack is empty"
   end
 
@@ -177,8 +177,8 @@ describe Stack do
     end
 
     it "gives the last one first" do
-      assert try stack.pop == 3
-      assert try stack.pop == 2
+      assert stack.pop == 3
+      assert stack.pop == 2
       assert stack.size == 1
     end
 
@@ -204,17 +204,17 @@ describe Ring do
 
   it "keeps the order in a circle" do
     for n in 1..10
-      try ring.push(n)
-      try ring.push(-n)
-      assert try ring.shift == n
-      assert try ring.shift == -n
+      ring.push(n)
+      ring.push(-n)
+      assert ring.shift == n
+      assert ring.shift == -n
     end
     assert ring.to_a == []
   end
 
   it "does not take too much" do
     (1..3).each { |n| ring.push!(n) }
-    e = assert_raises(Full) { try ring.push(4) }
+    e = assert_raises(Full) { ring.push(4) }
     assert e.limit == 3
     assert ring.to_a == [1, 2, 3]
   end

@@ -96,28 +96,30 @@ fn giving(code: &str) -> String {
 fn result_is_dynamic_even_with_a_type() {
     check_error(
         ADD,
-        "x : Int = try add(1, 2)",
-        "try add(1, 2)",
+        "x : Int = add(1, 2)",
+        "add(1, 2)",
         &["`Int`", "`Dynamic`", ".as(Int)"],
     );
-    check(ADD, "x = (try add(1, 2)).as(Int)\nputs x + 1", "4\n");
-    check_error(ADD, "(try title).size", "title", &["`Dynamic`", ".as("]);
+    check(ADD, "x = add(1, 2).as(Int)\nputs x + 1", "4\n");
+    check_error(ADD, "title.size", "title", &["`Dynamic`", ".as("]);
 }
 
 #[test]
-fn call_needs_try() {
-    check_error(ADD, "puts add(1, 2)", "add(1, 2)", &["`try`"]);
+fn call_can_raise_any_error() {
+    check(ADD, "puts add(1, 2), add(1, 2)", "3\n3\n");
     check_error(
         ADD,
-        "def f\n  puts try add(1, 2)\nend\nf",
+        "def f\n  puts add(1, 2)\nend\nf",
         "add(1, 2)",
         &["`raises Error`"],
     );
-    check(
+    check_error(
         ADD,
-        "def f raises Error\n  puts try add(1, 2)\nend\ntry f",
-        "3\n",
+        "def f\n  puts add(1, 2)\nend\nf",
+        "add(1, 2)",
+        &["`raises Error`"],
     );
+    check(ADD, "def f raises Error\n  puts add(1, 2)\nend\nf", "3\n");
 }
 
 #[test]
@@ -127,35 +129,26 @@ fn objects() {
                def [](n) : Int\n    n\n  end\nend\nstruct Pair\n  a : Int\n  b : Int\nend";
     check(
         lib,
-        "user : User = try User.new(name: \"Anya\")\nputs user.name",
+        "user : User = User.new(name: \"Anya\")\nputs user.name",
         "Anya\n",
     );
-    check_error(
-        lib,
-        "User.new(name: \"Anya\")",
-        "User.new(name: \"Anya\")",
-        &["`try`"],
-    );
-    check_error(
-        lib,
-        "puts Pair.new(a: 1, b: 2)",
-        "Pair.new(a: 1, b: 2)",
-        &["`try`"],
-    );
+    check(lib, "puts User.new(name: \"Anya\").name", "Anya\n");
+    let words = &["`raises Error`"];
+    let inside = |code: &str| format!("def f\n  {code}\nend");
+    let user = "User.new(name: \"Anya\")";
+    check_error(lib, &inside(user), user, words);
+    let pair = "Pair.new(a: 1, b: 2)";
+    check_error(lib, &inside(pair), pair, words);
     // The parent runs its code too.
     let child = "class Admin < User\nend\n";
-    check_error(
-        lib,
-        &format!("{child}Admin.new(name: \"Anya\")"),
-        "Admin.new(name: \"Anya\")",
-        &["`try`"],
-    );
+    let admin = "Admin.new(name: \"Anya\")";
+    check_error(lib, &format!("{child}{}", inside(admin)), admin, words);
     check(
         lib,
-        &format!("{child}admin = try Admin.new(name: \"Anya\")\nputs admin.name"),
+        &format!("{child}admin = Admin.new(name: \"Anya\")\nputs admin.name"),
         "Anya\n",
     );
-    let user = "user = try User.new(name: \"Anya\")\n";
+    let user = "user = User.new(name: \"Anya\")\n";
     check_error(
         lib,
         &format!("{user}user.name.size"),
@@ -163,8 +156,8 @@ fn objects() {
         &["Dynamic", ".as("],
     );
     check(lib, &format!("{user}puts user.name.as(String).size"), "4\n");
-    check(lib, &format!("{user}puts (try user[3]).as(Int) + 1"), "4\n");
-    check(lib, "puts (try User.make).as(User).name", "Ira\n");
+    check(lib, &format!("{user}puts (user[3]).as(Int) + 1"), "4\n");
+    check(lib, "puts User.make.as(User).name", "Ira\n");
 }
 
 #[test]
@@ -206,7 +199,7 @@ fn arguments_are_counted_before_the_run() {
         ("add(1, 2, 3)", "extra argument"),
         ("add(1, 2, c: 2)", "`c`"),
     ] {
-        let End::Errors(errors) = launch(ADD, &format!("puts 1\ntry {call}")) else {
+        let End::Errors(errors) = launch(ADD, &format!("puts 1\n{call}")) else {
             panic!("{call}");
         };
         assert!(errors[0].1.contains(part), "{errors:?}");
@@ -242,7 +235,7 @@ fn what_dynamic_cannot() {
         "x..5",
         "puts x.to_s",
     ] {
-        let code = format!("x = try add(1, 2)\n{code}");
+        let code = format!("x = add(1, 2)\n{code}");
         let end = launch(ADD, &code);
         let is_right = matches!(&end, End::Errors(errors)
             if errors.len() == 1 && errors[0].0 == "x" && errors[0].1.contains(".as("));
@@ -257,7 +250,7 @@ fn what_dynamic_cannot() {
 fn what_dynamic_can() {
     check(
         ADD,
-        "x = try add(1, 2)\nputs x\nputs \"sum: #{x}\"\nputs x == nil, x != nil\nputs [x]\n\
+        "x = add(1, 2)\nputs x\nputs \"sum: #{x}\"\nputs x == nil, x != nil\nputs [x]\n\
          ready = true\ny = ready ? x : 5\nputs y\nputs (x, 1)\n\
          def pass(x : Dynamic) : Dynamic\n  x\nend\nputs pass(x)",
         "3\nsum: 3\nfalse\ntrue\n[3]\n3\n(3, 1)\n3\n",
@@ -289,16 +282,12 @@ fn own_dynamic_type() {
 #[test]
 fn arguments_of_dynamic_functions() {
     let lib = "# dynamic\ndef half(x : Float) : Float\n  x / 2\nend\ndef twice(&block)\n  \
-               try block.call(1)\n  try block.call(2)\nend\ndef add(a, b) : Dynamic\n  a\nend";
-    check(lib, "puts try half(3)", "1.5\n");
-    check(lib, "try add([], 1)\ntry add([1], \"a\")", "");
-    check(
-        lib,
-        "f = ->(n : Int) { puts n\n  n }\ntry twice(&f)",
-        "1\n2\n",
-    );
-    check_error(lib, "try twice { |n| puts n + 1 }", "n", &["Dynamic"]);
-    check(lib, "try twice { |n| puts n.as(Int) + 1 }", "2\n3\n");
+               block.call(1)\n  block.call(2)\nend\ndef add(a, b) : Dynamic\n  a\nend";
+    check(lib, "puts half(3)", "1.5\n");
+    check(lib, "add([], 1)\nadd([1], \"a\")", "");
+    check(lib, "f = ->(n : Int) { puts n\n  n }\ntwice(&f)", "1\n2\n");
+    check_error(lib, "twice { |n| puts n + 1 }", "n", &["Dynamic"]);
+    check(lib, "twice { |n| puts n.as(Int) + 1 }", "2\n3\n");
 }
 
 // `.as`
@@ -324,7 +313,7 @@ fn wrong_types() {
     ] {
         let lib = format!("{}\nclass Base\nend", giving(value));
         let main = format!(
-            "class User\nend\nclass Admin < User\nend\nx = try value\nputs 1\ny = x.as({ty})\nputs y"
+            "class User\nend\nclass Admin < User\nend\nx = value\nputs 1\ny = x.as({ty})\nputs y"
         );
         check_panic(&lib, &main, "1\n", &format!("x.as({ty})"), &parts);
     }
@@ -344,7 +333,7 @@ fn right_types() {
 
 #[test]
 fn lambda_there_and_back() {
-    let start = "f = ->(s : String) { s.size }\nx = try give(f)\n";
+    let start = "f = ->(s : String) { s.size }\nx = give(f)\n";
     check_panic(
         ADD,
         &format!("{start}y = x.as(Int -> Int)"),
@@ -357,8 +346,7 @@ fn lambda_there_and_back() {
         &format!("{start}puts x.as(String -> Int).call(\"abc\")"),
         "3\n",
     );
-    let raising =
-        "error Lost\nend\nf = ->(n : Int) { raise Lost if n > 1\n  n }\nx = try give(f)\n";
+    let raising = "error Lost\nend\nf = ->(n : Int) { raise Lost if n > 1\n  n }\nx = give(f)\n";
     check_panic(
         ADD,
         &format!("{raising}y = x.as(Int -> Int)"),
@@ -368,7 +356,7 @@ fn lambda_there_and_back() {
     );
     check(
         ADD,
-        &format!("{raising}y = x.as(Int -> Int raises Lost)\nputs try y.call(1)"),
+        &format!("{raising}y = x.as(Int -> Int raises Lost)\nputs y.call(1)"),
         "1\n",
     );
 }
@@ -376,7 +364,7 @@ fn lambda_there_and_back() {
 #[test]
 fn where_as_can_be() {
     check_error(ADD, "x = 5\nx.as(Int)", "x", &["`x` is already `Int`"]);
-    check_error(ADD, "x = try add(1, 2)\nx.as(Nope)", "Nope", &["`Nope`"]);
+    check_error(ADD, "x = add(1, 2)\nx.as(Nope)", "Nope", &["`Nope`"]);
     check_error(
         ADD,
         "def f(x : Dynamic, y : T) forall T\n  x.as(T)\nend\nf(1, 2)",
@@ -464,7 +452,7 @@ fn variant_copy_and_child() {
 #[test]
 fn lambda_in_a_built_in_method() {
     let lib = "# dynamic\ndef run(f) : Dynamic\n  [\"a\"].map(&f)\nend";
-    let main = "f = ->(n : Int) { n + 1 }\nputs try run(f)";
+    let main = "f = ->(n : Int) { n + 1 }\nputs run(f)";
     check_panic(lib, main, "", "[\"a\"].map(&f)", &["Int", "String"]);
 }
 
@@ -482,7 +470,7 @@ fn nothing_is_checked_inside_dynamic_files() {
 const ANIMAL: &str = "class Animal\n  def name : String\n    \"animal\"\n  end\nend\n\
                       error NotFound\nend\ndef show(pet : Animal)\n  puts \"show\"\n  \
                       puts pet.name\nend\n\
-                      def repeat(n : Int, &block : Int -> Int) : Int\n  try block.call(n)\nend";
+                      def repeat(n : Int, &block : Int -> Int) : Int\n  block.call(n)\nend";
 
 #[test]
 fn result_of_a_child() {
@@ -540,7 +528,7 @@ fn unexpected_error() {
 fn error_of_a_block() {
     check(
         ANIMAL,
-        "# dynamic\nbegin\n  try repeat(1) { |x| raise NotFound }\nrescue NotFound\n  puts 5\nend",
+        "# dynamic\nbegin\n  repeat(1) { |x| raise NotFound }\nrescue NotFound\n  puts 5\nend",
         "5\n",
     );
 }
@@ -555,12 +543,12 @@ fn lambda_after_as() {
         ("Int -> Int", "[1].map(&g)"),
         ("Int -> Bool", "[1].select(&g)"),
     ] {
-        let bad = format!("g = (try bad).as({ty})\nputs {code}");
+        let bad = format!("g = (bad).as({ty})\nputs {code}");
         check_panic(lib, &bad, "", code, &["got String \"BAD\""]);
-        let loud = format!("g = (try loud).as({ty})\nputs {code}");
+        let loud = format!("g = (loud).as({ty})\nputs {code}");
         check_panic(lib, &loud, "", code, &["`Lost`"]);
     }
-    let caught = "g = (try loud).as(Int -> Int raises Lost)\nbegin\n  puts try g.call(1)\n\
+    let caught = "g = loud.as(Int -> Int raises Lost)\nbegin\n  puts g.call(1)\n\
                   rescue Lost\n  puts 7\nend";
     check(lib, caught, "7\n");
 }
@@ -573,8 +561,8 @@ fn heir_of_an_error() {
                def loud : Dynamic\n  ->(n) { raise Lost }\nend\n\
                def wrong : Dynamic\n  ->(n) { raise Other }\nend";
     let show = "def show(e : Failed)\n  puts e\nend\n";
-    check(lib, &format!("{show}show((try lost).as(Failed))"), "Lost\n");
-    let code = "(try other).as(Failed)";
+    check(lib, &format!("{show}show((lost).as(Failed))"), "Lost\n");
+    let code = "other.as(Failed)";
     check_panic(
         lib,
         &format!("{show}show({code})"),
@@ -584,7 +572,7 @@ fn heir_of_an_error() {
     );
     let call = |name: &str| {
         format!(
-            "g = (try {name}).as(Int -> Int raises Failed)\nbegin\n  puts try g.call(1)\n\
+            "g = ({name}).as(Int -> Int raises Failed)\nbegin\n  puts g.call(1)\n\
              rescue e : Failed\n  puts e\nend"
         )
     };
@@ -595,8 +583,8 @@ fn heir_of_an_error() {
 /// The errors of an ordinary block go through a dynamic function.
 #[test]
 fn error_of_an_ordinary_block() {
-    let lib = "# dynamic\ndef twice(&block) : Dynamic\n  try block.call(1)\nend";
-    let main = "error Mine\nend\nbegin\n  try twice { |n| raise Mine }\nrescue Mine\n  puts 1\nend";
+    let lib = "# dynamic\ndef twice(&block) : Dynamic\n  block.call(1)\nend";
+    let main = "error Mine\nend\nbegin\n  twice { |n| raise Mine }\nrescue Mine\n  puts 1\nend";
     check(lib, main, "1\n");
 }
 
@@ -612,7 +600,7 @@ const USER: &str = "# dynamic\nerror Invalid\nend\nclass User\n  name : String =
 fn implicit_calls_need_no_try() {
     check(
         USER,
-        "user = try User.new\nother = try User.new\nputs user\nputs \"#{user}\"\n\
+        "user = User.new\nother = User.new\nputs user\nputs \"#{user}\"\n\
          if user == other\n  puts 1\nend\nputs user < other\nputs user.to_s.size\nuser[0] = 1\n\
          names = {user => 1}\nputs names[other]\nuser.name = \"a\"\nputs user.hash == 1",
         "user\nuser\n1\nfalse\n4\n1\ntrue\n",
@@ -623,7 +611,7 @@ fn implicit_calls_need_no_try() {
 fn implicit_calls_can_only_panic() {
     check_panic(
         USER,
-        "user = try User.new\nuser.name = \"bad\"",
+        "user = User.new\nuser.name = \"bad\"",
         "",
         "user.name",
         &["Invalid"],
@@ -656,7 +644,7 @@ fn implicit_calls_can_only_panic() {
         };
         let lib =
             format!("# dynamic\nerror Bad\nend\nclass User\n  def {method}\n  end{hash}\nend");
-        let main = format!("user = try User.new\n{code}");
+        let main = format!("user = User.new\n{code}");
         check_panic(&lib, &main, "", code.trim_start_matches("x = "), &parts);
     }
 }
@@ -784,17 +772,17 @@ fn wrong_value_never_gets_into_ordinary_code() {
         ),
         (
             "block",
-            "def f(&block : Int -> Int)\n  puts try block.call(1)\nend",
+            "def f(&block : Int -> Int)\n  puts block.call(1)\nend",
             "f { |n| \"BAD\" }",
         ),
         (
             "block passed further",
-            "def f(&block : Int -> Int) raises Error\n  puts try [1].map(&block)\nend",
+            "def f(&block : Int -> Int) raises Error\n  puts [1].map(&block)\nend",
             "f { |n| \"BAD\" }",
         ),
         (
             "next in a block",
-            "def f(&block : Int -> Int)\n  puts try block.call(1)\nend",
+            "def f(&block : Int -> Int)\n  puts block.call(1)\nend",
             "f { |n| next \"BAD\" }",
         ),
         (
@@ -831,12 +819,12 @@ fn wrong_value_never_gets_into_ordinary_code() {
 /// The same, but `break` and a constant give the value to an ordinary file only through `.as`.
 #[test]
 fn values_that_ordinary_code_takes_itself() {
-    let lib = "# dynamic\nLIMIT : Int = \"BAD\"\ndef give(&block) : Int\n  try block.call(1)\n  \"BAD\"\n\
+    let lib = "# dynamic\nLIMIT : Int = \"BAD\"\ndef give(&block) : Int\n  block.call(1)\n  \"BAD\"\n\
                end\nclass Box\n  value : Int = \"BAD\"\nend";
     for value in [
         "LIMIT",
-        "(try give { |x| x })",
-        "(try Box.new).value",
+        "(give { |x| x })",
+        "Box.new.value",
         "Box.new!.value",
     ] {
         let place = format!("{value}.as(Int)");
@@ -847,7 +835,7 @@ fn values_that_ordinary_code_takes_itself() {
         assert_eq!(output, "1\n", "{main}");
         assert!(message.contains("expected Int, got String"), "{message}");
     }
-    check(lib, "puts (try give { |x| break 5 }).as(Int) + 1", "6\n");
+    check(lib, "puts (give { |x| break 5 }).as(Int) + 1", "6\n");
 }
 
 // `borrow`
@@ -1082,7 +1070,7 @@ fn a_dynamic_file_gives_one_value_twice() {
 #[track_caller]
 fn check_given(types: &str, value: &str, code: &str, place: &str, parts: &[&str]) {
     let lib = format!("# dynamic\ndef hit(x) : Dynamic\n  {code}\nend");
-    let main = format!("{types}\nx = {value}\ntry hit(x)");
+    let main = format!("{types}\nx = {value}\nhit(x)");
     if place.is_empty() {
         let End::Output(_, None) = launch(&lib, &main) else {
             panic!("{code}: {:?}", launch(&lib, &main));
@@ -1106,7 +1094,7 @@ fn array_remembers_its_type() {
     // The array stays the same.
     check(
         "# dynamic\nerror E\nend\ndef hit(x) : Dynamic\n  x << 5\n  x[0] = 7\n  x\nend",
-        "items = [1, 2]\nsame = (try hit(items)).as(Array(Int))\nputs items\nputs same.sum",
+        "items = [1, 2]\nsame = hit(items).as(Array(Int))\nputs items\nputs same.sum",
         "[7, 2, 5]\n14\n",
     );
     check_given(
@@ -1412,13 +1400,13 @@ fn every_method_gives_a_marked_collection() {
         if ordinary.is_empty() {
             continue;
         }
-        let main = format!("x = {value}\ny = x.{call}\nputs (try give(y)).as({ordinary}) == y");
+        let main = format!("x = {value}\ny = x.{call}\nputs (give(y)).as({ordinary}) == y");
         check(ADD, &main, "true\n");
         if dynamic.is_empty() {
             continue;
         }
         let lib = format!("# dynamic\ndef hit(x) : Dynamic\n  x.{call}\nend");
-        let main = format!("x = {value}\ny = (try hit(x)).as({dynamic})\nputs 1");
+        let main = format!("x = {value}\ny = (hit(x)).as({dynamic})\nputs 1");
         check(&lib, &main, "1\n");
     }
 }
@@ -1427,7 +1415,7 @@ fn every_method_gives_a_marked_collection() {
 fn dynamic_bag(items: &str) -> String {
     format!(
         "# dynamic\nclass Bag\n  include Enumerable(Int)\n  def each(&block : Int -> nil)\n    \
-         try {items}.each {{ |n| try block.call(n) }}\n    nil\n  end\nend"
+         {items}.each {{ |n| block.call(n) }}\n    nil\n  end\nend"
     )
 }
 
@@ -1435,12 +1423,12 @@ fn dynamic_bag(items: &str) -> String {
 fn library_methods_of_a_dynamic_class() {
     check(
         &dynamic_bag("[3, 1]"),
-        "bag = try Bag.new
-items : Array(Int) = try bag.sort
+        "bag = Bag.new
+items : Array(Int) = bag.sort
 items << 5
-puts items, try bag.map { |n| n + 1 }, try bag.partition { |n| n > 1 }
-puts try bag.group_by { |n| n > 1 }, (try bag.max)
-try bag.each_slice(1) { |part| puts part }",
+puts items, bag.map { |n| n + 1 }, bag.partition { |n| n > 1 }
+puts bag.group_by { |n| n > 1 }, bag.max
+bag.each_slice(1) { |part| puts part }",
         "[1, 3, 5]\n[4, 2]\n([3], [1])\n{true => [3], false => [1]}\n3\n[3]\n[1]\n",
     );
 }
@@ -1463,7 +1451,7 @@ fn wrong_element_from_a_dynamic_class() {
             "argument `n`",
         ),
     ] {
-        let main = format!("bag = try Bag.new\ntry {call}");
+        let main = format!("bag = Bag.new\n{call}");
         check_panic(&lib, &main, "", call, &[place, wrong]);
     }
 }
@@ -1473,7 +1461,7 @@ fn library_methods_in_a_dynamic_file() {
     let lib = "class Bag
   include Enumerable(Int)
   def each(&block : Int -> nil)
-    try [3, 1].each { |n| try block.call(n) }
+    [3, 1].each { |n| block.call(n) }
   end
 end";
     let main = "# dynamic
@@ -1510,7 +1498,7 @@ fn call_by_name_in_a_condition() {
     let main = |name: &str| {
         format!(
             "class A\n  def push_it : Bool\n    puts 1\n    true\n  end\nend\n\
-             x = case 5\nin _ if (try {name}([1]) rescue false).as(Bool) then 1\nin _ then 2\nend\n\
+             x = case 5\nin _ if ({name}([1]) rescue false).as(Bool) then 1\nin _ then 2\nend\n\
              puts x"
         )
     };
@@ -1536,7 +1524,11 @@ fn own_array_of_a_dynamic_file() {
         "# dynamic\na = [1]\na << \"x\"\nputs a\nx : Array(Int) = [1]\nx << \"x\"\nputs x",
         "[1, \"x\"]\n[1, \"x\"]\n",
     );
-    check(&giving("[1]"), "x = try value\nputs (try same(x, [1]))\ndef same(a : Dynamic, b : Array(Int)) : Bool\n  a.to(Array(Int)) == b\nend".replace("try same", "same").as_str(), "true\n");
+    check(
+        &giving("[1]"),
+        "x = value\nputs same(x, [1])\ndef same(a : Dynamic, b : Array(Int)) : Bool\n  a.to(Array(Int)) == b\nend",
+        "true\n",
+    );
     check(
         "X = [1]",
         "# dynamic\nputs X == [1], [1] == X",
@@ -1566,7 +1558,7 @@ fn collection_from_a_dynamic_file() {
 
 #[test]
 fn collection_there_and_back() {
-    let start = "items = [1, 2]\nx = try give(items)\n";
+    let start = "items = [1, 2]\nx = give(items)\n";
     let main = format!("{start}y = x.as(Array(Int))\nputs y.sum");
     check(ADD, &main, "3\n");
     let main = format!("{start}y = x.as(Array(String))\nputs y");
@@ -1576,7 +1568,7 @@ fn collection_there_and_back() {
         ("{1 => \"a\"}", "Hash(Int, String)"),
         ("Set[1]", "Set(Int)"),
     ] {
-        let main = format!("x = {value}\ny = (try give(x)).as({ty})\nputs y == x");
+        let main = format!("x = {value}\ny = (give(x)).as({ty})\nputs y == x");
         check(ADD, &main, "true\n");
     }
 }
@@ -1647,7 +1639,7 @@ fn to_in_an_ordinary_file() {
     let main = "items : Array(Dynamic) = [1]\nids : Array(Int) = [1]\nputs items.to(Array(Int)).sum\n\
                 x = ids.to(Array(Int))";
     check_error("", main, "ids", &["`.to`", "Dynamic"]);
-    let main = main.replace("x = ids.to(Array(Int))", "puts (try give(5)).to(Int) + 1");
+    let main = main.replace("x = ids.to(Array(Int))", "puts give(5).to(Int) + 1");
     check(ADD, &main, "1\n6\n");
     let own = "class Money\n  def to(name : String) : String\n    name\n  end\nend\n\
                puts Money.new.to(\"USD\")";
@@ -1753,20 +1745,20 @@ fn struct_and_variant_there_and_back() {
         ("Stack(Int).new", "Stack(Int)", "Stack(String)"),
         ("Names.new", "Stack(String)", "Stack(Int)"),
     ] {
-        let main = |ty| format!("{TYPES}\nx = try give({value})\ny = x.as({ty})\nputs 1");
+        let main = |ty| format!("{TYPES}\nx = give({value})\ny = x.as({ty})\nputs 1");
         check(ADD, &main(right), "1\n");
         check_panic(ADD, &main(wrong), "", &format!("x.as({wrong})"), &[wrong]);
     }
     let main = format!(
         "{TYPES}\nx = Pair(Int, String).new(left: 1, right: \"a\").with(left: 2)\n\
-         puts (try give(x)).as(Pair(Int, String)).left"
+         puts (give(x)).as(Pair(Int, String)).left"
     );
     check(ADD, &main, "2\n");
 }
 
 const GENERIC: &str = "def add(items : Array(T), item : T) forall T\n  items << item\nend\n\
                        def convert(items : Array(T), &block : T -> U) : Array(U) forall T, U\n  \
-                       result : Array(U) = []\n  try items.each { |item| result << (try block.call(item)) }\n  \
+                       result : Array(U) = []\n  items.each { |item| result << block.call(item) }\n  \
                        result\nend\n\
                        def twice(items : Array(T)) : Array(Array(T)) forall T\n  \
                        make = ->() { [items, items] }\n  make.call\nend\n\
@@ -1787,7 +1779,7 @@ fn forall_from_a_dynamic_file() {
         &["expected Int", "String"],
     );
     // Nobody knows what `U` is, so the array takes everything.
-    let main = "# dynamic\nx = try convert(NUMBERS) { |n| \"a\" }\nx << 5\nputs x\n\
+    let main = "# dynamic\nx = convert(NUMBERS) { |n| \"a\" }\nx << 5\nputs x\n\
                 y = twice(NUMBERS)\ny[0] << \"a\"";
     check_panic(&lib, main, "[\"a\", 5]\n", "y[0] << \"a\"", &["Array(Int)"]);
     let main = "# dynamic\nz = first(Option(Int).some(1))\nz << \"a\"";
@@ -1855,7 +1847,7 @@ fn dynamic_shape(value: &str) -> String {
 #[test]
 fn mixin_in_a_dynamic_class() {
     for name in ["Room", "Square"] {
-        let main = format!("{SHAPE}puts show(try {name}.new)");
+        let main = format!("{SHAPE}puts show({name}.new)");
         check(&dynamic_shape("5"), &main, "20\n");
         // The mixin is promised `Int`, so its code is right, and the result is checked in it.
         let end = launch(&dynamic_shape("\"a\""), &main);
@@ -1873,8 +1865,8 @@ fn mixin_in_a_dynamic_class() {
 fn dynamic_mixin_in_an_ordinary_class() {
     let lib = "# dynamic\nmixin Counted\n  count : Int = 0\n  def add(n) : Int\n    count += n\n    \
                count\n  end\nend";
-    let main = "class Room\n  include Counted\nend\nroom = try Room.new\ntry room.add(2)\n\
-                puts (try room.add(3)).as(Int) + 1, room";
+    let main = "class Room\n  include Counted\nend\nroom = Room.new\nroom.add(2)\n\
+                puts room.add(3).as(Int) + 1, room";
     check(lib, main, "6\nRoom(count: 5)\n");
 }
 
@@ -1882,9 +1874,9 @@ fn dynamic_mixin_in_an_ordinary_class() {
 fn value_of_a_dynamic_file_has_a_mixin() {
     let lib = "# dynamic\ndef same(x) : Dynamic\n  x\nend";
     let room = "class Room\n  include Shape\n  area : Int = 2\nend\n";
-    let main = format!("{SHAPE}{room}puts (try same(Room.new)).as(Shape).twice");
+    let main = format!("{SHAPE}{room}puts (same(Room.new)).as(Shape).twice");
     check(lib, &main, "4\n");
-    let end = launch(lib, &format!("{SHAPE}{room}(try same(5)).as(Shape)"));
+    let end = launch(lib, &format!("{SHAPE}{room}(same(5)).as(Shape)"));
     let End::Output(_, Some((_, message))) = end else {
         panic!("{end:?}");
     };
@@ -1937,12 +1929,12 @@ fn key_of_an_actor() {
 fn ordinary_code_calls_a_dynamic_actor() {
     let lib = "# dynamic\nactor A\n  def good : Int\n    1\n  end\n  def bad : Int\n    \"x\"\n  \
                end\nend\n";
-    check(lib, "a = try A.spawn\nputs try a.good", "1\n");
+    check(lib, "a = A.spawn\nputs a.good", "1\n");
     check_panic(
         lib,
-        "a = try A.spawn\nx = (try a.bad).as(Int)",
+        "a = A.spawn\nx = a.bad.as(Int)",
         "",
-        "(try a.bad).as(Int)",
+        "a.bad.as(Int)",
         &["Int", "String"],
     );
 }
@@ -1961,7 +1953,7 @@ fn wrong_argument_of_a_message_without_waiting() {
 fn futures_go_through_the_boundary() {
     let main = "# dynamic\na = Counter.spawn\nx = a.async.add(2)\nputs x.await, a.async.all.await";
     check(COUNTER, main, "2\n[2]\n");
-    let get = "def get(f : Future(Int)) : Int raises Error\n  try f.await\nend\n";
+    let get = "def get(f : Future(Int)) : Int raises Error\n  f.await\nend\n";
     let lib = format!("{COUNTER}{get}");
     let main = "# dynamic\na = Counter.spawn\nputs get(a.async.add(2))\nputs get(a.async.all)";
     check_panic(&lib, main, "2\n", "f.await", &["`all`", "Int"]);
@@ -1971,11 +1963,10 @@ fn futures_go_through_the_boundary() {
 fn ordinary_code_waits_for_a_dynamic_actor() {
     let lib = "# dynamic\nactor A\n  def good : Int\n    1\n  end\n  def bad : Int\n    \"x\"\n  \
                end\n  def fail(x : Int) : Int\n    raise Bad if x == 1\n    x\n  end\nend\nerror Bad\nend\n";
-    let main =
-        "a = try A.spawn\nputs try a.async.good.await\nputs (a.async.fail(1).await rescue 5)";
+    let main = "a = A.spawn\nputs a.async.good.await\nputs (a.async.fail(1).await rescue 5)";
     check(lib, main, "1\n5\n");
-    let main = "a = try A.spawn\nf = a.async.bad\nputs (try f.await).as(Int)";
-    check_panic(lib, main, "", "(try f.await).as(Int)", &["Int", "String"]);
+    let main = "a = A.spawn\nf = a.async.bad\nputs f.await.as(Int)";
+    check_panic(lib, main, "", "f.await.as(Int)", &["Int", "String"]);
 }
 
 /// The code of a default value sees the arguments before the method does, or there is no such code.
@@ -2070,12 +2061,17 @@ class User
   end
 end
 ";
-    check(user, "puts try User.new(\"a\")", "User(name: \"a\")\n");
-    check_error(user, "User.new(\"a\")", "User.new(\"a\")", &["`try`"]);
+    check(user, "puts User.new(\"a\")", "User(name: \"a\")\n");
+    check_error(
+        user,
+        "def f\n  User.new(\"a\")\nend",
+        "User.new(\"a\")",
+        &["`raises Error`"],
+    );
     check(
         user,
-        "class Admin < User\n  level : Int\nend\nputs try Admin.new(\"a\", level: 5)
-begin\n  try Admin.new(\"bad\", level: 5)\nrescue e : Error\n  puts e.message\nend",
+        "class Admin < User\n  level : Int\nend\nputs Admin.new(\"a\", level: 5)
+begin\n  Admin.new(\"bad\", level: 5)\nrescue e : Error\n  puts e.message\nend",
         "Admin(name: \"a\", level: 5)\nBad\n",
     );
 }
@@ -2096,7 +2092,7 @@ def admin(level) : Dynamic
   Admin.new(1, level: level)
 end
 ";
-    let main = format!("{OWN_NEW}puts try admin(5)\nputs try admin(0)");
+    let main = format!("{OWN_NEW}puts admin(5)\nputs admin(0)");
     let End::Output(out, Some((_, message))) = launch(admin, &main) else {
         panic!("{:?}", launch(admin, &main));
     };
@@ -2137,9 +2133,9 @@ fn wrong_argument_of_a_message_is_not_a_fall() {
 fn fall_of_an_actor_goes_through_the_boundary() {
     let main = "calc = Calc.spawn\nputs (calc.div(0) rescue 7)\nputs calc.div(5)";
     check(CALC, &format!("# dynamic\n{main}"), "7\n2\n");
-    let main = "calc = try Calc.spawn\nputs (calc.div(0) rescue 7)\nputs try calc.div(5)";
+    let main = "calc = Calc.spawn\nputs (calc.div(0) rescue 7)\nputs calc.div(5)";
     check(&format!("# dynamic\n{CALC}"), main, "7\n2\n");
-    let half = "def half(calc : Calc) : Int raises ActorDown\n  try calc.div(0)\nend\n";
+    let half = "def half(calc : Calc) : Int raises ActorDown\n  calc.div(0)\nend\n";
     let main = "puts (half(Calc.spawn) rescue 7)";
     check(&format!("# dynamic\n{CALC}{half}"), main, "7\n");
     check(

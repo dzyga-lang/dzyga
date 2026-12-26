@@ -42,12 +42,12 @@ const NOTHING: [&str; 2] = ["expected: NotFound", "got:      no error"];
 #[test]
 fn gives_the_error() {
     check_with_errors(
-        "e = assert_raises(NotFound) { try find(8) }\nputs e.id\nputs e.message",
+        "e = assert_raises(NotFound) { find(8) }\nputs e.id\nputs e.message",
         "8\nNotFound\n",
     );
     check_with_errors("assert_raises(NotFound) { find(8) }\nputs \"end\"", "end\n");
     check_with_errors(
-        "def f : Int\n  assert_raises(NotFound) { try find(9) }.id\nend\nputs f",
+        "def f : Int\n  assert_raises(NotFound) { find(9) }.id\nend\nputs f",
         "9\n",
     );
 }
@@ -55,7 +55,7 @@ fn gives_the_error() {
 #[test]
 fn rest_of_the_block_is_skipped() {
     check_with_errors(
-        "assert_raises(NotFound) do\n  puts \"start\"\n  try find(8)\n  puts \"next\"\nend\n\
+        "assert_raises(NotFound) do\n  puts \"start\"\n  find(8)\n  puts \"next\"\nend\n\
          puts \"end\"",
         "start\nend\n",
     );
@@ -64,14 +64,14 @@ fn rest_of_the_block_is_skipped() {
 #[test]
 fn several_types() {
     for types in ["NotFound, Timeout", "Timeout, NotFound", "NotFound, Error"] {
-        let source = format!("puts assert_raises({types}) {{ try load }}.message");
+        let source = format!("puts assert_raises({types}) {{ load }}.message");
         check_with_errors(&source, "no connection\n");
     }
 }
 
 #[test]
 fn any_error() {
-    check_with_errors("puts assert_raises(Error) { try find(8) }.id", "8\n");
+    check_with_errors("puts assert_raises(Error) { find(8) }.id", "8\n");
 }
 
 #[test]
@@ -86,8 +86,8 @@ fn error_from_a_module() {
         "1\n",
     );
     check_failed(
-        &format!("{shop}assert_raises(Shop::NotFound) {{ try find(8) }}"),
-        "assert_raises(Shop::NotFound) { try find(8) }",
+        &format!("{shop}assert_raises(Shop::NotFound) {{ find(8) }}"),
+        "assert_raises(Shop::NotFound) { find(8) }",
         &[
             "expected: Shop::NotFound",
             "got:      NotFound",
@@ -100,7 +100,7 @@ fn error_from_a_module() {
 #[test]
 fn inside_an_expression() {
     check_with_errors(
-        "assert assert_raises(NotFound) { try find(8) }.id == 8\n\
+        "assert assert_raises(NotFound) { find(8) }.id == 8\n\
          puts [assert_raises(NotFound) { find(9) }.id, 1]",
         "[9, 1]\n",
     );
@@ -109,10 +109,10 @@ fn inside_an_expression() {
 #[test]
 fn through_functions_and_blocks() {
     check_with_errors(
-        "items = [1, 8, 9]\nshow = ->(id : Int) { puts try find(id) }\n\
-         assert_raises(NotFound) do\n  try items.each { |id| try show.call(id) }\nend\n\
+        "items = [1, 8, 9]\nshow = ->(id : Int) { puts find(id) }\n\
+         assert_raises(NotFound) do\n  items.each { |id| show.call(id) }\nend\n\
          items << 5\n\
-         assert_raises(NotFound) do\n  for id in items\n    try find(id)\n  end\nend\n\
+         assert_raises(NotFound) do\n  for id in items\n    find(id)\n  end\nend\n\
          items << 6\nputs items",
         "user1\n[1, 8, 9, 5, 6]\n",
     );
@@ -173,7 +173,7 @@ fn nothing_was_raised() {
 
 #[test]
 fn another_error() {
-    let call = "assert_raises(NotFound, Shop) { try load }";
+    let call = "assert_raises(NotFound, Shop) { load }";
     check_failed(
         &format!("error Shop\nend\n{call}"),
         call,
@@ -188,7 +188,7 @@ fn another_error() {
 
 #[test]
 fn rescue_does_not_catch_it() {
-    let call = "assert_raises(NotFound) { try load }";
+    let call = "assert_raises(NotFound) { load }";
     check_failed(
         &format!(
             "begin\n  {call}\nrescue Error\n  puts \"caught\"\nfinally\n  puts \"closed\"\nend"
@@ -261,7 +261,7 @@ fn next_ends_the_block() {
     }
     // The value after `next` is computed inside the check.
     check_with_errors(
-        "assert_raises(NotFound) do\n  next try find(8)\nend\nputs 1",
+        "assert_raises(NotFound) do\n  next find(8)\nend\nputs 1",
         "1\n",
     );
     let call = "assert_raises(NotFound) do\n  begin\n    next\n  finally\n    puts 2\n  end\nend";
@@ -279,12 +279,12 @@ fn leaving_what_is_inside() {
     );
 }
 
-// `try`
+// Blocks
 
 #[test]
 fn inside_another_block() {
     check_with_errors(
-        "[8, 9].each { |id| assert_raises(NotFound) { try find(id) } }\nputs 1",
+        "[8, 9].each { |id| assert_raises(NotFound) { find(id) } }\nputs 1",
         "1\n",
     );
 }
@@ -293,7 +293,7 @@ fn inside_another_block() {
 fn block_call_in_the_check() {
     check_with_errors(
         "def check(&block : () -> nil) : Int\n  \
-         assert_raises(NotFound) { try block.call }.id\nend\nputs try check { try find(8) }",
+         assert_raises(NotFound) { block.call }.id\nend\nputs check { find(8) }",
         "8\n",
     );
 }

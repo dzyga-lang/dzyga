@@ -75,6 +75,10 @@ impl Context {
         let unsupported = [
             (method.private, "`private def self.new`"),
             (
+                self.internal_at(method.span).map(|_| method.span),
+                "`internal def self.new`",
+            ),
+            (
                 def.decorators.first().map(|_| method.span),
                 "a decorator of `def self.new`",
             ),
@@ -134,7 +138,7 @@ impl Context {
     }
 }
 
-/// `super(...)` or `try super(...)`
+/// `super(...)`
 fn is_super(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Super { .. } => true,

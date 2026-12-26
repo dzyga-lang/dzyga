@@ -100,7 +100,7 @@ const LOGGED: &str = "
 decorator logged
   around do |call|
     puts \"-> #{call.name}\"
-    result = try call.run
+    result = call.run
     puts \"<- #{call.name}\"
     result
   end
@@ -113,7 +113,7 @@ decorator counted
   around do |call|
     count += 1
     puts count
-    try call.run
+    call.run
   end
 end
 ";
@@ -126,7 +126,7 @@ decorator retry(times : Int)
     attempt = 1
     while true
       begin
-        return try call.run
+        return call.run
       rescue e : Error
         raise e if attempt >= times
         puts attempt
@@ -190,7 +190,7 @@ fn decorator_from_another_file() {
 fn errors_in_the_text_of_a_decorator() {
     // Once, although the decorator stands before two methods.
     let twice = "@bad\ndef f : Int\n  1\nend\n@bad\ndef g : Int\n  1\nend";
-    let bad = around("bad", "    x : Int = \"a\"\n    try call.run");
+    let bad = around("bad", "    x : Int = \"a\"\n    call.run");
     check_error(&format!("{bad}{twice}"), "\"a\"", &["expected `Int`"]);
     check_error(&around("bad", "    foo"), "foo", &["unknown name"]);
     check_error(
@@ -291,19 +291,19 @@ fn recursion() {
 
 #[test]
 fn run_three_times() {
-    let thrice = around("thrice", "try call.run\ntry call.run\ntry call.run");
+    let thrice = around("thrice", "call.run\ncall.run\ncall.run");
     let class = "class A\n  n : Int = 0\n  @thrice\n  def add\n    n += 1\n  end\nend\n";
     check(&format!("{thrice}{class}a = A.new\na.add\nputs a.n"), "3\n");
 }
 
 #[test]
 fn name_and_arguments() {
-    let shown = around("shown", "puts call.name, call.args\ntry call.run");
+    let shown = around("shown", "puts call.name, call.args\ncall.run");
     check(
         &format!("{shown}@shown\ndef add(a : Int, b : Int = 2) : Int\n  a + b\nend\nputs add(1)"),
         "add\n[1, 2]\n3\n",
     );
-    let many = "@shown\ndef many(*all : Int, last : String = \"z\", &block : () -> nil)\n  try block.call\nend\n";
+    let many = "@shown\ndef many(*all : Int, last : String = \"z\", &block : () -> nil)\n  block.call\nend\n";
     check(
         &format!("{shown}{many}many(1, 2) {{ puts 7 }}\nmany(*[3])  {{ puts 8 }}"),
         "many\n[[1, 2], \"z\"]\n7\nmany\n[[3], \"z\"]\n8\n",
@@ -323,16 +323,17 @@ fn name_and_arguments() {
 }
 
 #[test]
-fn no_try() {
-    let words = ["`try` is needed", "`try call.run`"];
-    check_error(
-        &around("a", "result = call.run\nresult"),
-        "call.run",
-        &words,
-    );
+fn run_with_and_without_try() {
+    for run in ["call.run", "call.run"] {
+        let body = format!("result = {run}\nputs \"after\"\nresult");
+        check(
+            &format!("{}@a\ndef f : Int\n  1\nend\nputs f", around("a", &body)),
+            "after\n1\n",
+        );
+    }
     check(
         &format!(
-            "{}error No\nend\n@zero\ndef f : Int raises No\n  raise No.new\nend\nputs try f",
+            "{}error No\nend\n@zero\ndef f : Int raises No\n  raise No.new\nend\nputs f",
             around("zero", "call.run rescue 0")
         ),
         "0\n",
@@ -341,7 +342,7 @@ fn no_try() {
 
 #[test]
 fn call_is_not_a_value() {
-    let words = ["only `try call.run`, `call.name` and `call.args`"];
+    let words = ["only `call.run`, `call.name` and `call.args`"];
     for body in [
         "saved = call\nsaved",
         "puts(call)",
@@ -354,21 +355,20 @@ fn call_is_not_a_value() {
         check_error(&around("a", body), "call", &words);
     }
     check_error(
-        &around("a", "f = ->() { try call.run }\nputs 1"),
+        &around("a", "f = ->() { call.run }\nputs 1"),
         "call",
         &["not allowed inside a lambda"],
     );
-    check_error(&around("a", "try call.run(5)"), "call", &["no arguments"]);
-    check_error(&around("a", "try call.run!"), "call", &["`!`"]);
-    check_error(&around("a", "try call?.run"), "call", &["always exists"]);
+    check_error(&around("a", "call.run(5)"), "call", &["no arguments"]);
+    check_error(&around("a", "call.run!"), "call", &["`!`"]);
+    check_error(&around("a", "call?.run"), "call", &["always exists"]);
 }
 
 #[test]
 fn block_of_the_method() {
-    let logged = "decorator logged\n  around do |call|\n    puts \"in\"\n    try call.run\n    puts \
+    let logged = "decorator logged\n  around do |call|\n    puts \"in\"\n    call.run\n    puts \
                   \"no\"\n  finally\n    puts \"finally\"\n  end\nend\n";
-    let each =
-        "@logged\ndef both(&block : Int -> nil)\n  try block.call(1)\n  try block.call(2)\nend\n";
+    let each = "@logged\ndef both(&block : Int -> nil)\n  block.call(1)\n  block.call(2)\nend\n";
     check(
         &format!("{logged}{each}puts both {{ |n| break 5 }}"),
         "in\nfinally\n5\n",
@@ -381,11 +381,9 @@ fn block_of_the_method() {
 
 #[test]
 fn error_of_the_method_is_caught() {
-    let zero = around("zero", "try call.run\nrescue e : Error\n0");
+    let zero = around("zero", "call.run\nrescue e : Error\n0");
     check(
-        &format!(
-            "{zero}error No\nend\n@zero\ndef f : Int raises No\n  raise No.new\nend\nputs try f"
-        ),
+        &format!("{zero}error No\nend\n@zero\ndef f : Int raises No\n  raise No.new\nend\nputs f"),
         "0\n",
     );
 }
@@ -425,7 +423,7 @@ fn errors_must_be_in_the_signature() {
 #[test]
 fn arguments_of_a_decorator() {
     let shown = "decorator shown(times : Int, name : String = \"x\")\n  around do |call|\n    times \
-                 += 1\n    puts times, name\n    try call.run\n  end\nend\nMAX = 3\n";
+                 += 1\n    puts times, name\n    call.run\n  end\nend\nMAX = 3\n";
     for args in ["times: 3", "3", "times: MAX"] {
         check(
             &format!("{shown}@shown({args})\ndef f\nend\nf\nf"),
@@ -463,8 +461,8 @@ fn wrong_arguments_of_a_decorator() {
 fn return_from_a_loop() {
     let load = "class A\n  left : Int = 2\n  @retry(times: 3)\n  def load : Int raises NotFound\n    \
                 if left > 0\n      left -= 1\n      raise NotFound.new\n    end\n    9\n  end\nend\n";
-    check(&format!("{RETRY}{load}puts try A.new.load"), "1\n2\n9\n");
-    let block = around("a", "try [1].each { |n| return try call.run }\n7");
+    check(&format!("{RETRY}{load}puts A.new.load"), "1\n2\n9\n");
+    let block = around("a", "[1].each { |n| return call.run }\n7");
     check(&format!("{block}@a\ndef f : Int\n  5\nend\nputs f"), "5\n");
 }
 
@@ -473,7 +471,7 @@ fn method_without_a_result() {
     check(
         &format!(
             "{RETRY}@retry(times: 3)\ndef save(text : String) raises NotFound\n  puts text\nend\n\
-             puts try save(\"a\")"
+             puts save(\"a\")"
         ),
         "a\n\n",
     );
@@ -481,7 +479,7 @@ fn method_without_a_result() {
 
 #[test]
 fn another_result() {
-    let wrapped = around("wrapped", "\"[#{try call.run}]\"");
+    let wrapped = around("wrapped", "\"[#{call.run}]\"");
     check(
         &format!("{wrapped}@wrapped\ndef f : String\n  \"a\"\nend\nputs f"),
         "[a]\n",
@@ -502,12 +500,7 @@ fn another_result() {
 
 #[test]
 fn order() {
-    let named = |name: &str| {
-        around(
-            name,
-            &format!("puts \"{name}\"\ntry call.run\nputs \"{name}\""),
-        )
-    };
+    let named = |name: &str| around(name, &format!("puts \"{name}\"\ncall.run\nputs \"{name}\""));
     let both = named("outer") + &named("inner");
     check(
         &format!("{both}@outer\n@inner\ndef f\nend\nf"),
@@ -615,7 +608,7 @@ fn types_with_parameters() {
 
 #[test]
 fn dynamic_decorator_of_an_ordinary_method() {
-    let wrong = format!("# dynamic\n{}", around("wrong", "try call.run\n\"text\""));
+    let wrong = format!("# dynamic\n{}", around("wrong", "call.run\n\"text\""));
     let main = "@wrong\ndef f : Int\n  1\nend\nputs f";
     let End::Output(_, Some((code, message))) = launch(&[&wrong], main) else {
         panic!("it must stop");
@@ -623,7 +616,7 @@ fn dynamic_decorator_of_an_ordinary_method() {
     assert_eq!(code, "f");
     assert!(message.contains("expected Int, got String"), "{message}");
 
-    let right = format!("# dynamic\n{}", around("right", "x = try call.run\nx + 1"));
+    let right = format!("# dynamic\n{}", around("right", "x = call.run\nx + 1"));
     check_files(
         &[&right],
         "@right\ndef f : Int\n  1\nend\nputs f + 1",
@@ -637,7 +630,7 @@ fn ordinary_decorator_of_a_dynamic_method() {
                  Int) : Int\n    x\n  end\nend";
     check_files(
         &[LOGGED, class],
-        "a = try A.new\nputs try a.go(1), try a.typed(2)",
+        "a = A.new\nputs a.go(1), a.typed(2)",
         "-> go\n<- go\n-> typed\n<- typed\n1\n2\n",
     );
 }
@@ -691,7 +684,7 @@ fn hidden_in_an_object() {
 #[test]
 fn field_below_around_and_in_a_lambda() {
     let decorator = "decorator a\n  around do |call|\n    add = ->() { total += 1 }\n    add.call()\n    \
-                     names << call.name\n    puts total, names\n    try call.run\n  end\n  total : Int \
+                     names << call.name\n    puts total, names\n    call.run\n  end\n  total : Int \
                      = 0\n  names : Array(String) = []\nend\n";
     check(
         &format!("{decorator}class A\n  @a\n  def f\n  end\nend\na = A.new\na.f\na.f"),
@@ -703,7 +696,7 @@ fn field_below_around_and_in_a_lambda() {
 fn field_that_can_be_nil() {
     let kept = |body: &str| {
         format!(
-            "decorator kept\n  last : Int? = nil\n  around do |call|\n{body}\n    last = 5\n    try call.run\n  end\nend\n"
+            "decorator kept\n  last : Int? = nil\n  around do |call|\n{body}\n    last = 5\n    call.run\n  end\nend\n"
         )
     };
     check_error(

@@ -313,7 +313,7 @@ class Order
     puts status
   end
   def run(&block : Int -> nil)
-    try block.call(1)
+    block.call(1)
   end
   def apply(change : Int -> Int) : Int
     change.call(1)
@@ -492,7 +492,7 @@ fn results_of_the_wrong_type() {
 fn numbers_through_a_dot() {
     let class = "class Calc\n  def half(x : Float) : Float\n    x / 2\n  end\n  \
                  def first(items : Array(Float)) : Float\n    items.first!\n  end\n  \
-                 def run(&block : Int -> Float) : Float\n    try block.call(0)\n  end\nend\n\
+                 def run(&block : Int -> Float) : Float\n    block.call(0)\n  end\nend\n\
                  calc = Calc.new\n";
     for (i, (code, ordinary, dynamic)) in [
         ("calc.half(3)", "1.5\n", "1.5\n"),

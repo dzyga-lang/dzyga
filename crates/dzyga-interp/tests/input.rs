@@ -125,7 +125,7 @@ fn exit_without_an_argument() {
 #[test]
 fn lines() {
     with_input(
-        "for _ in 1..4\n  puts [try gets]\nend",
+        "for _ in 1..4\n  puts [gets]\nend",
         "Anya\n\n  42 \r\nend",
         "[\"Anya\"]\n[\"\"]\n[\"  42 \"]\n[\"end\"]\n",
     );
@@ -134,39 +134,35 @@ fn lines() {
 /// Only `\n` and `\r\n` end a line.
 #[test]
 fn only_the_line_break_is_removed() {
-    with_input("puts [try gets()]", "a\r\r\n", "[\"a\\r\"]\n");
-    with_input("puts [try gets]", "a\r", "[\"a\\r\"]\n");
-    with_input("puts [try gets, try gets]", "\r\n", "[\"\", nil]\n");
-    with_input(
-        "puts [try gets, try gets]",
-        "éé\nτέλος",
-        "[\"éé\", \"τέλος\"]\n",
-    );
+    with_input("puts [gets()]", "a\r\r\n", "[\"a\\r\"]\n");
+    with_input("puts [gets]", "a\r", "[\"a\\r\"]\n");
+    with_input("puts [gets, gets]", "\r\n", "[\"\", nil]\n");
+    with_input("puts [gets, gets]", "éé\nτέλος", "[\"éé\", \"τέλος\"]\n");
 }
 
 #[test]
 fn number_from_the_input() {
-    with_input("puts try gets?.to_i", "42\n", "42\n");
-    with_input("puts try gets?.to_i ?? 5", "", "5\n");
+    with_input("puts gets?.to_i", "42\n", "42\n");
+    with_input("puts gets?.to_i ?? 5", "", "5\n");
 }
 
 #[test]
 fn arguments_are_not_files() {
-    let result = execute_with("puts try gets", &["data.txt"], "Anya".as_bytes());
+    let result = execute_with("puts gets", &["data.txt"], "Anya".as_bytes());
     assert_eq!(result, ("Anya\n".to_string(), None));
 }
 
 #[test]
 fn empty_input() {
-    check("puts [try gets]\nputs [try gets]", "[nil]\n[nil]\n");
+    check("puts [gets]\nputs [gets]", "[nil]\n[nil]\n");
 }
 
 #[test]
 fn loop_until_the_end() {
     with_input(
         "count = 0
-try loop do
-  line = try gets
+loop do
+  line = gets
   break if line == nil
   count += 1
 end
@@ -189,14 +185,14 @@ fn with_a_bang() {
 fn from_functions_blocks_and_values() {
     with_input(
         "def ask : String? raises InputError
-  try gets
+  gets
 end
-f = ->() { try gets }
+f = ->() { gets }
 class A
   lazy line : String? = gets rescue nil
 end
 a = A.new
-puts try ask, try f.call, a.line, a.line, try [1].map { |n| try gets }",
+puts ask, f.call, a.line, a.line, [1].map { |n| gets }",
         "1\n2\n3\n4\n",
         "1\n2\n3\n3\n[\"4\"]\n",
     );
@@ -219,8 +215,8 @@ fn end_of_input_is_final() {
         (vec![&b"a"[..], b"b\nc", b"\n"], "[\"ab\", \"c\"]\n"),
     ] {
         let source = match parts.len() {
-            3 if parts[1].is_empty() => "puts [try gets, try gets, try gets]",
-            _ => "puts [try gets, try gets]",
+            3 if parts[1].is_empty() => "puts [gets, gets, gets]",
+            _ => "puts [gets, gets]",
         };
         let mut out = Vec::new();
         let stop = launch_in(source, &[], &mut Terminal(parts), &mut out, &mut io::sink());
@@ -233,7 +229,7 @@ fn end_of_input_is_final() {
 
 #[test]
 fn not_utf8() {
-    let (out, error) = execute_with("puts try gets\nx = try gets", &[], b"a\nb\xFF\nc\n");
+    let (out, error) = execute_with("puts gets\nx = gets", &[], b"a\nb\xFF\nc\n");
     assert_eq!(out, "a\n");
     let message = "InputError: the input line is not UTF-8 text";
     assert_eq!(error, Some(("gets", message.into())));
@@ -255,7 +251,7 @@ fn caught() {
     with_bytes(
         "for _ in 1..3
   begin
-    puts try gets
+    puts gets
   rescue e : InputError
     puts e.message
   end
@@ -273,8 +269,8 @@ end",
 #[test]
 fn caught_around_blocks_and_actors() {
     with_bytes(
-        "begin\n  puts try [1, 2].map { |n| try gets }\nrescue InputError\n  puts \"bad\"\nend\n\
-         puts try gets",
+        "begin\n  puts [1, 2].map { |n| gets }\nrescue InputError\n  puts \"bad\"\nend\n\
+         puts gets",
         b"a\n\xFF\nb\n",
         "bad\nb\n",
     );
@@ -283,7 +279,7 @@ fn caught_around_blocks_and_actors() {
   count : Int = 0
   def read : String? raises InputError
     self.count += 1
-    try gets
+    gets
   end
   def count : Int
     count
@@ -291,11 +287,11 @@ fn caught_around_blocks_and_actors() {
 end
 reader = Reader.spawn
 begin
-  puts try reader.read
+  puts reader.read
 rescue InputError
   puts \"bad\"
 end
-puts try reader.read
+puts reader.read
 puts reader.count",
         b"\xFF\na\n",
         "bad\na\n2\n",
@@ -311,7 +307,7 @@ fn parallel_map() {
         "[\"a\", \"bad\", \"b\"]\n",
     );
     with_bytes(
-        "puts (try [1, 2].parallel_map(limit: 1) { |n| try gets }) rescue \"bad\"",
+        "puts ([1, 2].parallel_map(limit: 1) { |n| gets }) rescue \"bad\"",
         b"a\n\xFF\n",
         "",
     );
@@ -323,45 +319,51 @@ fn in_a_timer() {
     let code =
         |line: &str| format!("actor A\n  after 0.seconds do\n    puts {line}\n  end\nend\nA.spawn");
     with_bytes(&code("(gets rescue \"bad\")"), b"\xFF\n", "bad\n");
-    with_bytes(&code("try gets"), b"\xFF\na\n", "a\n");
+    with_bytes(&code("gets"), b"\xFF\na\n", "a\n");
 }
 
 // `try`
 
 #[test]
-fn without_try() {
-    let words = ["`InputError`", "`try gets`"];
-    wrong("line = gets", "gets", &words);
-    wrong("puts gets ?? \"a\"", "gets", &words);
-    wrong("puts gets?.to_i", "gets", &words);
-    wrong("f = ->() { gets }", "gets", &words);
-    wrong("try 5\nx = 1", "try", &[]);
+fn error_of_gets_is_not_named() {
+    let words = ["`gets` can raise", "`raises InputError`", "`f`"];
+    for body in [
+        "line = gets",
+        "puts gets ?? \"a\"",
+        "puts gets?.to_i",
+        "5\n  x = gets",
+    ] {
+        wrong(&format!("def f\n  {body}\nend"), "gets", &words);
+    }
 }
 
 #[test]
-fn with_try() {
+fn gets_where_errors_are_allowed() {
     for source in [
-        "line = try gets",
+        "line = gets",
+        "puts gets?.to_i",
+        "f = ->() { gets }",
         "line = gets rescue nil",
-        "puts try [gets, gets]",
-        "puts \"#{try gets}\"",
-        "while try gets\nend",
-        "begin\n  puts try gets\nrescue Error\nend",
-        "e = assert_raises(InputError) { try gets }",
+        "puts [gets, gets]",
+        "puts \"#{gets}\"",
+        "while gets\nend",
+        "begin\n  puts gets\nrescue Error\nend",
+        "e = assert_raises(InputError) { gets }",
     ] {
-        assert_eq!(lower(&parse(source).unwrap()).type_errors, [], "{source}");
+        let lowered = lower(&parse(source).unwrap());
+        assert_eq!(lowered.type_errors, [], "{source}");
     }
 }
 
 #[test]
 fn in_a_function() {
     wrong(
-        "def ask : String?\n  try gets\nend",
+        "def ask : String?\n  gets\nend",
         "gets",
         &["`raises InputError`"],
     );
     with_bytes(
-        "def ask : String? raises InputError\n  try gets\nend\nputs try ask",
+        "def ask : String? raises InputError\n  gets\nend\nputs ask",
         b"a",
         "a\n",
     );
@@ -372,7 +374,7 @@ fn in_a_field() {
     for field in ["lazy line", "line"] {
         let class =
             |value: &str| format!("class A\n  {field} : String? = {value}\nend\nputs A.new.line");
-        wrong(&class("try gets"), "gets", &["`InputError`"]);
+        wrong(&class("gets"), "gets", &["`InputError`"]);
         with_bytes(&class("gets rescue nil"), b"a", "a\n");
     }
 }
@@ -405,13 +407,13 @@ fn heir() {
         "error Empty < InputError
 end
 def ask : String? raises InputError
-  line = try gets
+  line = gets
   raise Empty.new if line == \"\"
   line
 end
 for _ in 1..3
   begin
-    puts try ask
+    puts ask
   rescue e : InputError
     puts e.message
   end
@@ -424,13 +426,13 @@ end",
 #[test]
 fn own_error() {
     wrong(
-        "error InputError\nend\nbegin\n  puts try gets\nrescue InputError\n  puts 1\nend",
+        "error InputError\nend\nbegin\n  puts gets\nrescue InputError\n  puts 1\nend",
         "rescue InputError",
         &["cannot come from here"],
     );
     // The language still raises its own error.
     with_bytes(
-        "error InputError\nend\nbegin\n  puts try gets\nrescue e : Error\n  puts e.message\nend",
+        "error InputError\nend\nbegin\n  puts gets\nrescue e : Error\n  puts e.message\nend",
         b"\xFF",
         "the input line is not UTF-8 text\n",
     );
@@ -445,13 +447,7 @@ fn failed_read() {
         }
     }
     let mut out = Vec::new();
-    let stop = launch_in(
-        "puts 1\ntry gets",
-        &[],
-        &mut Broken,
-        &mut out,
-        &mut io::sink(),
-    );
+    let stop = launch_in("puts 1\ngets", &[], &mut Broken, &mut out, &mut io::sink());
     let Some(Stop::Raised(error)) = stop else {
         panic!("a failure of input is an `InputError`");
     };
@@ -475,7 +471,7 @@ fn read_after_a_failure() {
             Ok(2)
         }
     }
-    let source = "puts (gets rescue \"bad\")\nputs try gets";
+    let source = "puts (gets rescue \"bad\")\nputs gets";
     let mut out = Vec::new();
     let input = &mut Once(false);
     let stop = launch_in(source, &[], input, &mut out, &mut io::sink());
@@ -503,7 +499,7 @@ impl Write for Flushes {
 #[test]
 fn ready_input_does_not_flush_every_line() {
     let input = "123\n".repeat(1000);
-    let source = "line = try gets\nwhile line\n  puts line\n  line = try gets\nend";
+    let source = "line = gets\nwhile line\n  puts line\n  line = gets\nend";
     let mut out = Flushes::default();
     let stop = launch_in(
         source,
@@ -544,7 +540,7 @@ fn closed_output_before_reading() {
         }
     }
     let stop = launch_in(
-        "puts 1\ntry gets",
+        "puts 1\ngets",
         &[],
         &mut io::empty(),
         &mut Closed,
@@ -555,7 +551,7 @@ fn closed_output_before_reading() {
 
 #[test]
 fn exit_between_lines() {
-    let source = "puts try gets\nexit 3\nputs try gets";
+    let source = "puts gets\nexit 3\nputs gets";
     let (out, stop) = launch_with(source, &[], b"a\nb\n");
     assert_eq!(out, "a\n");
     assert!(matches!(stop, Some(Stop::Exit { code: 3, .. })), "{stop:?}");
