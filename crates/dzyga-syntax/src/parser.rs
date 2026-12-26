@@ -28,6 +28,7 @@ mod singles;
 mod supervisors;
 mod tables;
 pub mod timers;
+mod type_names;
 mod wrappers;
 
 use wrappers::Inside;
@@ -87,7 +88,7 @@ const ONLY_CAPITAL: &str = "only a name with a capital letter can come after `::
 const BORROW_IN_A_CALL: &str = "`borrow` is not written in a call, only in the type of a \
                                 parameter. Pass the array itself";
 
-const INTERNAL: &str = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum`, \
+const INTERNAL: &str = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum`, `type`, \
                         `actor` and `def`, directly in a file, a module or a type and never with `private`, \
                         and before `macro` and `decorator` directly in a file or a module";
 const ACTOR_NAME: &str = "the name of an actor starts with a capital letter: `actor Account`";
@@ -775,6 +776,7 @@ impl Parser<'_> {
                 | ExprKind::Factory(_)
                 | ExprKind::Config(_)
                 | ExprKind::Table(_)
+                | ExprKind::TypeName(_)
                 | ExprKind::Supervisor(_)
         );
         if self.in_stop {
@@ -912,12 +914,16 @@ impl Parser<'_> {
         ) || self.is_error(self.pos)
             || self.is_actor(self.pos)
             || self.single(self.pos).is_some()
+            || self.is_type_name(self.pos)
     }
 
     /// `class`, `struct`, `enum`, `module`, `mixin`, `actor` or `error`.
     fn type_declaration(&mut self) -> Parsed<Expr> {
         if let Some(single) = self.single(self.pos) {
             return self.single_actor(single);
+        }
+        if self.is_type_name(self.pos) {
+            return self.type_name();
         }
         match self.peek() {
             Some(TokenKind::Keyword(Keyword::Class)) => self.class(ClassKind::Class),
@@ -1822,7 +1828,7 @@ impl Parser<'_> {
             start,
             ExprKind::Assign {
                 target,
-                ty,
+                ty: ty.map(Box::new),
                 op,
                 value,
             },
@@ -1853,6 +1859,7 @@ impl Parser<'_> {
                             | Keyword::Mixin
                     )
                 ) || self.is_actor(self.pos + 1)
+                    || self.is_type_name(self.pos + 1)
                     || self.at_rust(self.pos + 1)
                     || self.single(self.pos + 1).is_some()
                     || (*kind == TokenKind::Keyword(Keyword::Macro)
@@ -3118,7 +3125,7 @@ impl Parser<'_> {
             Some(TokenKind::Name(name)) if ruby_hint(name).is_some() => self.ruby_word(self.span()),
             _ => fail(
                 self.span(),
-                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared`, `macro`, `decorator` and modules",
+                "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `type`, `config`, `shared`, `macro`, `decorator` and modules",
             ),
         }
     }
@@ -4959,15 +4966,15 @@ impl Parser<'_> {
         }
         let message = match kind {
             ClassKind::Class => {
-                "directly in a class there can only be fields, `def`, `include`, constants, classes, structs, actors, `enum` and `error`"
+                "directly in a class there can only be fields, `def`, `include`, constants, classes, structs, actors, `enum`, `error` and `type`"
             }
             ClassKind::Struct => {
-                "directly in a struct there can only be fields, `def`, `include`, constants, classes, structs, actors, `enum` and `error`"
+                "directly in a struct there can only be fields, `def`, `include`, constants, classes, structs, actors, `enum`, `error` and `type`"
             }
             ClassKind::Error => "`error` can only have fields, for example `id : Int`",
             ClassKind::Mixin => IN_MIXIN,
             ClassKind::Actor => {
-                "directly in an actor there can only be fields, `def`, constants, classes, structs, actors, `enum` and `error`"
+                "directly in an actor there can only be fields, `def`, constants, classes, structs, actors, `enum`, `error` and `type`"
             }
         };
         fail(self.span(), message)
@@ -5348,6 +5355,7 @@ impl Parser<'_> {
         Type {
             kind,
             span: self.span_from(start),
+            named: None,
         }
     }
 
@@ -7635,6 +7643,7 @@ fn stub_types(title: String, params: &[Param], place: Span) -> StubTypes {
             args,
         },
         span: place,
+        named: None,
     };
     let expr = |kind: ExprKind| Expr { kind, span: place };
     let class = |name: String, fields: Vec<Field>, methods: Vec<Method>| Class {

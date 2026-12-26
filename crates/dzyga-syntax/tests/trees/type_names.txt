@@ -1,0 +1,30 @@
+struct Row
+  name : String
+  price : Int
+end
+type Rows = Hash(String, Array(Row))
+type Pairs(T) = Array(tuple(T, T))
+type Rule = fn(Row) -> [Bool]
+module Shop
+  struct Order(value : Int)
+  end
+  class Client
+    name : String
+    writable orders : Orders = []
+    type Orders = Array(Order)
+  end
+end
+type Client = Shop::Client
+def total(rows : Rows) : Int { $rows.values().flat_map() {|list| $list }.map() &:price.sum() }
+def pick(rows : Rows, rule : Rule) : Array(String) { $rows.values().flat_map() {|list| $list }.select() {|row| $rule.call($row) }.map() &:name }
+def firsts(pairs : Pairs(T)) : Array(T) forall T { $pairs.map() {|(a, b)| $a } }
+menu : Rows = hash{<"drinks"> => [Row.new(name: <"tea">, price: 30)]}
+more : Hash(String, Array(Row)) = hash{<"food"> => [Row.new(name: <"soup">, price: 90)]}
+puts(total($menu), total($more))
+puts(pick($more, ->(row : Row) { ($row.price() > 50) }))
+points : Pairs(Int) = [tuple(1, 2), tuple(3, 4)]
+puts(firsts($points))
+client = Client.new(name: <"Anya">)
+orders : Client::Orders = [Shop::Order.new(5)]
+$client.orders() = $orders
+puts($client.name(), $client.orders())

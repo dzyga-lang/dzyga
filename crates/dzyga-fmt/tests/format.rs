@@ -593,3 +593,14 @@ fn rust_def() {
         "module A\n  rust def f(a : Int) : Int\n  internal rust def g\n  def h\n    1\n  end\nend\n",
     );
 }
+
+#[test]
+fn second_names_of_types() {
+    check(
+        "type  Rows=Array( Int )\ninternal   type Pairs( T )=Array((T,T))\nmodule A\n\
+         type Act=Int->Int\nend\ntype=5\n",
+        "type Rows = Array(Int)\ninternal type Pairs(T) = Array((T, T))\nmodule A\n  \
+         type Act = Int -> Int\nend\ntype = 5\n",
+    );
+    check_same("type Rows =\n  Array(Int)\nputs 1\n");
+}

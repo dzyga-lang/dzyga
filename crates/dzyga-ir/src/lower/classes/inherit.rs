@@ -21,17 +21,7 @@ impl Context {
     /// Completes the class descriptions with what they get from their parents. We go without
     /// recursion: a chain of classes in a file may be of any length.
     pub fn inherit(&mut self, items: &[Item], next_id: &mut FuncId) {
-        let classes = items.iter().filter_map(|item| match item {
-            Item::Class(_, class) | Item::OwnClass(class) => Some(*class),
-            Item::Group(_, group) => Some(&group.class),
-            Item::Def(..)
-            | Item::Enum(..)
-            | Item::Const(..)
-            | Item::Table(..)
-            | Item::Supervisor(..)
-            | Item::Test(..)
-            | Item::Setup(_) => None,
-        });
+        let classes = items.iter().filter_map(Item::class_text);
         let old = self.old_classes.clone();
         let first_new = old.len();
         let mut classes: Vec<&Class> = old.iter().map(Rc::as_ref).chain(classes).collect();
@@ -136,7 +126,7 @@ impl Context {
     /// Finds the parent of each class. `Err` if the parent is wrong: the error is already recorded.
     /// For `Admin::Item` the parent of `Admin` may be needed first. For classes before `first_new`
     /// it is already known.
-    fn find_parents(
+    pub fn find_parents(
         &mut self,
         classes: &[&Class],
         first_new: usize,

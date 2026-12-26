@@ -700,3 +700,39 @@ fn struct_of_one_value() {
         "OrderId.value : Int\n\nFile:     a.dzg:2\n",
     );
 }
+
+#[test]
+fn second_names_of_types() {
+    let source = "# How many of each.\ntype Rows = Hash(String, Int)\n# Two and two.\n\
+                  type Pairs(T) = Array((T, T))\n# A shop.\nmodule Shop\n  type Prices = Array(Int)\n\
+                  end\n# All of [Rows].\ndef total(rows : Rows) : Int\n  rows.size\nend\n";
+    let folder = save("type_names", &[("a.dzg", source)]);
+    check_doc(
+        &folder,
+        "Rows",
+        "type Rows = Hash(String, Int)\n\nHow many of each.\n\nFile:     a.dzg:2\n",
+    );
+    check_doc(
+        &folder,
+        "Pairs",
+        "type Pairs(T) = Array((T, T))\n\nTwo and two.\n\nFile:     a.dzg:4\n",
+    );
+    check_doc(
+        &folder,
+        "Shop::Prices",
+        "type Shop::Prices = Array(Int)\n\nFile:     a.dzg:7\n",
+    );
+    let (code, out, _) = dzyga(&folder, &["doc", "--json"], "");
+    assert_eq!(code, Some(0));
+    let part = "{\"name\":\"Rows\",\"kind\":\"type\",\"in\":null,\"signature\":\"type Rows = Hash(String, Int)\"";
+    assert!(out.contains(part), "{out}");
+    let (code, out, _) = dzyga(&folder, &["check", "--docs"], "");
+    assert_eq!(
+        (code, &*out),
+        (Some(1), "a.dzg:7: Shop::Prices has no description\n")
+    );
+    let (code, ..) = dzyga(&folder, &["doc", "--html", "-o", "site"], "");
+    assert_eq!(code, Some(0));
+    let page = std::fs::read_to_string(folder.join("site/index.html")).unwrap();
+    assert!(page.contains("type Rows = Hash(String, Int)"), "{page}");
+}

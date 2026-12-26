@@ -170,6 +170,14 @@ fn expr(e: &Expr) -> String {
         }
         ExprKind::Extend(extend) => show_extend(extend),
         ExprKind::Patch(patch) => show_patch(patch),
+        ExprKind::TypeName(named) => {
+            let params: Vec<&str> = named.params.iter().map(|one| one.name.as_str()).collect();
+            let params = match params.is_empty() {
+                true => String::new(),
+                false => format!("({})", params.join(", ")),
+            };
+            format!("type {}{params} = {}", named.name, ty(&named.ty))
+        }
         ExprKind::Use(name) => format!("use {}", name.path.join("::")),
         ExprKind::Decorator(decorator) => show_decorator(decorator),
         ExprKind::Stub(stub) => {
@@ -3257,7 +3265,7 @@ fn module_inside_a_module() {
 
 #[test]
 fn errors_in_modules() {
-    let only = "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared`, `macro`, `decorator` and modules";
+    let only = "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `type`, `config`, `shared`, `macro`, `decorator` and modules";
     let cases = [
         (
             "module shop\nend",
@@ -3939,7 +3947,7 @@ fn size_of_nodes() {
     assert_eq!(size_of::<Expr>(), 112);
     assert_eq!(size_of::<Pattern>(), 128);
     assert_eq!(size_of::<Arg>(), 136);
-    assert_eq!(size_of::<Param>(), 248);
+    assert_eq!(size_of::<Param>(), 264);
     assert_eq!(size_of::<BlockArg>(), 32);
 }
 
@@ -4089,7 +4097,7 @@ fn name_of_a_field_in_a_branch() {
     }
 }
 
-const EXAMPLES: [&str; 59] = [
+const EXAMPLES: [&str; 60] = [
     "actors",
     "hello",
     "variables",
@@ -4117,6 +4125,7 @@ const EXAMPLES: [&str; 59] = [
     "numbers",
     "structs",
     "struct_of_one",
+    "type_names",
     "arrays",
     "script",
     "tests",
@@ -6217,7 +6226,7 @@ fn internal() {
     check_internal(body, &["A.a", "A.b", "A::C"]);
     check_internal("extend Int\n  internal def a\n  end\nend", &["Int.a"]);
 
-    let only = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum`, \
+    let only = "`internal` is only written before `class`, `struct`, `module`, `mixin`, `enum`, `type`, \
                 `actor` and `def`, directly in a file, a module or a type and never with `private`";
     for (source, place) in [
         ("class A\n  internal private def a\n  end\nend", "2:3"),
@@ -6849,5 +6858,36 @@ fn places_of_patches() {
                 .contains("`patch` is only allowed directly in a file"),
             "{found:?}"
         );
+    }
+}
+
+#[test]
+fn second_names_of_types() {
+    check(
+        "type Rows = Array(Int)\ninternal type Pairs(T) =\n  Array((T, T))",
+        "type Rows = Array(Int); type Pairs(T) = Array(tuple(T, T))",
+    );
+    check("type = 5\ntype", "type = 5; $type");
+    for (source, expected) in [
+        ("type Rows", ""),
+        (
+            "type rows = Array(Int)",
+            "1:6 the name of a type starts with a capital letter",
+        ),
+        (
+            "type Id = Int | String",
+            "1:15 a value of several types is an `enum`",
+        ),
+        (
+            "def f\n  type Rows = Array(Int)\nend",
+            "2:3 `type` inside other code",
+        ),
+    ] {
+        if expected.is_empty() {
+            assert!(parse(source).is_ok(), "{source}");
+        } else {
+            let error = error(source);
+            assert!(error.starts_with(expected), "{source}: {error}");
+        }
     }
 }

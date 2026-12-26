@@ -1527,3 +1527,20 @@ fn override_of_a_marked_method() {
     check_edit(lib, "# methods", "def b : Int\n    2\n  end", "done");
     check_edit(lib, "# methods", "def a : Int\n    2\n  end", "again");
 }
+
+#[test]
+fn second_names_of_types() {
+    let lib = "type Rows = Array(Int)\ndef total(rows : Rows) : Int\n  rows.size\nend\n\
+               class Shop\n  rows : Rows = []\nend\n";
+    check_edit(lib, "rows.size", "rows.size + 1", "done");
+    check_edit(
+        lib,
+        "type Rows = Array(Int)",
+        "type Rows = Array(String)",
+        "again",
+    );
+    let full = lib
+        .replace("type Rows = Array(Int)\n", "")
+        .replace(": Rows", ": Array(Int)");
+    check_edit(&full, "Array(Int) = []", "Array(String) = []", "again");
+}

@@ -164,6 +164,7 @@ impl Builder<'_> {
             Some(Named::Module(_)) => "a module",
             Some(Named::Table(_)) => "a shared table",
             Some(Named::Root) => "a supervisor",
+            Some(Named::TypeName(_)) => "a second name of a type",
             None => match path_names(value).as_deref() {
                 Some(["Error"]) => "any error, not a specific one",
                 Some([name]) if BUILTIN_TYPES.contains(name) => "a built-in type",

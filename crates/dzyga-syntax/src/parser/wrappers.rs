@@ -198,6 +198,7 @@ pub(super) fn named(param: &TypeParam) -> Type {
             args: Vec::new(),
         },
         span: param.span,
+        named: None,
     }
 }
 

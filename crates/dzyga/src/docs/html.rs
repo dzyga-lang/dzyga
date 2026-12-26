@@ -29,6 +29,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "module", "class", "struct", "actor", "mixin", "enum", "error",
         ],
     ),
+    ("Second names of types", &["type"]),
     ("Variants", &["variant"]),
     ("Fields", &["field"]),
     ("Constants", &["constant"]),

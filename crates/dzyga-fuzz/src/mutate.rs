@@ -65,6 +65,7 @@ const EXTRA: &[&str] = &[
     "child A",
     "pool A, size: 2",
     "shared",
+    "type",
     "Table(String, Int)",
     "requires",
     "ensures",

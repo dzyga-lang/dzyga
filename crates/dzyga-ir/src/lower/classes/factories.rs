@@ -152,6 +152,7 @@ impl Context {
             Ok(Named::Root) => {
                 format!("`factory` is for a class or a struct, and `{name}` is a supervisor")
             }
+            Ok(Named::TypeName(id)) => self.not_a_name(id),
             Err(Missing::Error(message)) => message,
             Err(Missing::Told | Missing::Parent(_)) => return None,
         };

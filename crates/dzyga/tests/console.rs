@@ -1080,3 +1080,20 @@ fn struct_of_one_value() {
         &["(console 1):1:1: `struct Box(T)` needs fields"],
     );
 }
+
+#[test]
+fn second_names_of_types() {
+    check(
+        "type Rows = Array(Int)\na : Rows = [1]\ntype Rows = Array(String)\n\
+         b : Rows = [\"a\"]\na\ntype Table = Rows\nJSON.parse(\"[\\\"b\\\"]\", Table)\n",
+        "=> [1]\n=> [\"a\"]\n=> [1]\n=> [\"b\"]\n",
+    );
+    check_errors(
+        "type Rows = Array(Rwo)\ntype Rows = Array(Int)\nx : Rows = 5\n",
+        "",
+        &[
+            "(console 1):1:19: there is no type `Rwo`",
+            "(console 3):1:12: expected `Rows`, that is `Array(Int)`, but this is `Int`",
+        ],
+    );
+}
