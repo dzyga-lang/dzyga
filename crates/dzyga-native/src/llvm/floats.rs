@@ -41,7 +41,8 @@ pub fn float(value: f64) -> String {
 impl Code<'_, '_> {
     pub fn load_float(&mut self, id: VarId) -> String {
         let value = self.load(id);
-        if self.ty(id) == Ty::Int {
+        // The value of `Int?` too.
+        if self.module.bare(self.ty(id)) == Ty::Int {
             return self.value(&format!("sitofp i64 {value} to double"));
         }
         value

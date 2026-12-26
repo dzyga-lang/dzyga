@@ -604,6 +604,56 @@ fn no_block() {
     }
 }
 
+/// The sum of no elements of type `Float`, and `sum` of a subclass is not lost.
+#[test]
+fn sum_of_floats() {
+    let bag = "class Bag
+  include Enumerable(Float)
+  def each(&block : Float -> nil)
+    nil
+  end
+  def total : Float
+    sum
+  end
+  def text : String
+    sum.to_s
+  end
+end
+class Own < Bag
+  def sum : Float
+    -0.0
+  end
+end
+class Super < Bag
+  def sum : Float
+    super - 1
+  end
+end
+";
+    for (class, expected) in [("Bag", "0.0"), ("Own", "-0.0"), ("Super", "-1.0")] {
+        let code = format!(
+            "{bag}def show(bag : Bag)\n  puts bag.sum, bag.sum.to_s\nend\nbag = {class}.new\n\
+             puts bag.sum, bag.sum.to_s, bag.total, bag.text\nshow(bag)"
+        );
+        check(&code, &format!("{expected}\n").repeat(6));
+    }
+    let pile = "class Pile(T)
+  include Enumerable(T)
+  private items : Array(T) = []
+  def add(item : T)
+    items << item
+  end
+  def each(&block : T -> nil)
+    try items.each { |item| try block.call(item) }
+  end
+end
+pile = Pile(Float).new
+puts pile.sum, pile.sum.to_s
+pile.add(1.5)
+puts pile.sum, pile.sum.to_s";
+    check(pile, "0.0\n0.0\n1.5\n1.5\n");
+}
+
 // `!`, `send` and `respond_to?`
 
 #[test]

@@ -101,6 +101,17 @@ fn sum_of_an_empty_array_of_floats() {
     check_dynamic(code, "0\n");
     ordinary("x : Array(Int) = []\nputs x.sum", "0\n");
     ordinary("x : Array(Float) = [1.5, 2]\nputs x.sum", "3.5\n");
+    // A method of the sum.
+    let code = "x : Array(Float) = []\ny : Set(Float) = Set[]\nz : Array(Float)? = x\n\
+                puts x.sum.round, y.sum.abs, z?.sum.round, (4..3).map { |n| 0.75 }.sum.round";
+    ordinary(code, "0\n0.0\n0\n0\n");
+}
+
+#[test]
+fn sum_of_no_floats_with_a_splat() {
+    let code = "x : Array(Float) = []\nputs x.sum(*[]), x.sum(*[]).to_s";
+    ordinary(code, "0.0\n0.0\n");
+    check_dynamic(code, "0\n0\n");
 }
 
 #[test]
