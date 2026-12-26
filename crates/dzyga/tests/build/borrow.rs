@@ -284,7 +284,7 @@ end
 def pour(from : borrow Array(Int), to : borrow mut Array(Int), &block : Int -> nil) : nil
   puts \"body\"
   to << from[0]
-  try block.call(to.size)
+  block.call(to.size)
 end
 struct Pen
   n : Int = 0
@@ -300,7 +300,7 @@ end
 def f(x : Array(Int), y : Array(Int), &block : Int -> nil) : nil
   puts \"start\"
   {call}
-  try block.call(x.size)
+  block.call(x.size)
 end
 a = [1]
 c = [1]
@@ -369,7 +369,7 @@ struct Point
   end
 end
 def f(a : Array(Point), b : Array(Point), &block : Int -> nil) : nil
-  try block.call(a[0].go(b, 3))
+  block.call(a[0].go(b, 3))
 end
 points = [Point.new(x: 1)]
 f(points, points) {{ |n| puts n }}
@@ -390,5 +390,5 @@ fn an_element_cannot_grow_its_array() {
     // The array would move to another place, and `self` would stay in the old one.
     let source = element("all << Point.new\n    x += 5\n    x", "borrow mut");
     let expected = "not supported yet: a method of an element that gets its array `points`";
-    check_errors("borrow_grow", &source, &[("11:18", expected)]);
+    check_errors("borrow_grow", &source, &[("11:14", expected)]);
 }

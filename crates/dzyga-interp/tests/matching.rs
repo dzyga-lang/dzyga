@@ -77,7 +77,7 @@ a = A.new(name: \"Anya\")\nputs a.greet(0), a.greet(1)",
             "8\n",
         ),
         (
-            "def run(n : Int, &block : Int -> Int) : Int\n  in 0 then 0\n  in x then try block.call(x)\nend
+            "def run(n : Int, &block : Int -> Int) : Int\n  in 0 then 0\n  in x then block.call(x)\nend
 puts run(3) { |v| v + 1 }",
             "4\n",
         ),

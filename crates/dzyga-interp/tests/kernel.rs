@@ -114,7 +114,7 @@ fn input() {
     wrong("def f\n  Kernel.puts gets\nend", "gets", &words);
     for source in [
         "puts [Kernel.gets]",
-        "puts [try Kernel.gets]",
+        "puts [Kernel.gets]",
         "puts [(Kernel.gets rescue nil)]",
         "puts [Kernel.gets!]",
     ] {
@@ -306,7 +306,7 @@ fn method_and_result() {
     wrong(source, "exit", &["calls itself", "`Kernel.exit`"]);
     let source = "class A\n  def gets : String\n    line = gets\n    line\n  end\nend";
     wrong(source, "gets", &["calls itself", "`Kernel.gets`"]);
-    let source = "module A\n  def gets : String? raises InputError\n    try gets\n  end\nend";
+    let source = "module A\n  def gets : String? raises InputError\n    gets\n  end\nend";
     wrong(source, "gets", &["calls itself", "`Kernel.gets`"]);
 }
 

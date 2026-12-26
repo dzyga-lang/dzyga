@@ -35,7 +35,7 @@ def sort_by(items : Array(T), &key : T -> Int) : Array(T) forall T
   for i in 1...sorted.size
     item = sorted[i]
     place = i
-    while place > 0 && (try key.call(sorted[place - 1])) > (try key.call(item))
+    while place > 0 && key.call(sorted[place - 1]) > key.call(item)
       sorted[place] = sorted[place - 1]
       place -= 1
     end
@@ -279,11 +279,11 @@ company = Company.new
 company.hire(anna, boris, vera, gleb, dina, egor)
 
 MONTH = 130
-try gleb.work(MONTH, 100)
-try gleb.work(MONTH, 80)
+gleb.work(MONTH, 100)
+gleb.work(MONTH, 80)
 gleb.work(MONTH, 1000) rescue puts("nobody can work 1000 hours")
 begin
-  try gleb.work(MONTH, -8)
+  gleb.work(MONTH, -8)
 rescue e : InvalidHours
   puts e.message
 end

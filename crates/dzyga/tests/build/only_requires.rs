@@ -92,7 +92,7 @@ end
 decorator loud
   around do |call|
     puts \"before\"
-    try call.run
+    call.run
   end
 end
 @loud
@@ -272,7 +272,7 @@ fn only_build_has_it() {
 #[test]
 fn function_with_a_block() {
     let source = "def half(n : Int, &block : Int -> Int) : Int\n  requires n > 0\n  \
-                  ensures result > 1\n  try block.call(n / 2)\nend\n\
+                  ensures result > 1\n  block.call(n / 2)\nend\n\
                   puts half(2) { |x| x }\nputs half(0) { |x| x }";
     let folder = save("only_requires_block", source);
     let (code, output, errors) = only_requires(&folder);

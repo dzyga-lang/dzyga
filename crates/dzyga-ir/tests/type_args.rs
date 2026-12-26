@@ -20,10 +20,10 @@ def pick(type : Type(T), a : T) : T forall T
   a
 end
 def load(text : String, type : Type(T)) : T raises JsonError forall T
-  try JSON.parse(text, type)
+  JSON.parse(text, type)
 end
 def through(text : String, type : Type(T)) : T raises JsonError forall T
-  try load(text, type)
+  load(text, type)
 end
 ";
 
@@ -226,7 +226,7 @@ fn json_only_in_a_subclass() {
     let read = "  def read(text : String, type : Type(T)) : T? raises JsonError forall T\n";
     let code = format!(
         "class Base\n{read}    nil\n  end\nend\nclass Child < Base\n{read}    \
-         try JSON.parse(text, type)\n  end\nend\nb : Base = Child.new\n"
+         JSON.parse(text, type)\n  end\nend\nb : Base = Child.new\n"
     );
     fine(&format!("{code}b.read!(\"\", User)"));
     let words: &[&str] = &["`Point` has no JSON"];
@@ -240,6 +240,6 @@ fn json_only_in_a_subclass() {
 #[test]
 fn json_without_a_type() {
     let code = "def l(text : String, one : T) : Array(T) raises JsonError forall T\n  \
-                try JSON.parse(text, Array(T))\nend";
+                JSON.parse(text, Array(T))\nend";
     wrong(code, &[("T", &["`T`", "add a parameter `type : Type(T)`"])]);
 }

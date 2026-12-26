@@ -5,13 +5,13 @@ def execute(list : TodoList, line : String)
   command, *rest = words(line)
   argument = join(rest, " ")
   case command
-    in "add"    then puts "added #{(try list.add(argument)).id}"
+    in "add"    then puts "added #{list.add(argument).id}"
     in "done"
-      again = try list.finish(argument)
+      again = list.finish(argument)
       puts again == nil ? "done" : "done, next time is #{again.due}"
-    in "delete" then puts "deleted \"#{(try list.delete(argument)).title}\""
+    in "delete" then puts "deleted \"#{list.delete(argument).title}\""
     in "today"
-      try list.move_to(argument)
+      list.move_to(argument)
       puts "today is #{list.today.weekday} #{list.today}, late: #{late(list)}"
     in "list" | "history"
       tasks = command == "history" ? list.done : list.open(after(argument, "\#"))
@@ -31,10 +31,10 @@ def late(list : TodoList) : Int
   list.open.select { |task| task.late?(list.today) }.size
 end
 
-list = TodoList.new(today: try Date.parse("2026-12-24"))
+list = TodoList.new(today: Date.parse("2026-12-24"))
 while true
   # workaround: no `while line = gets`
-  line = try gets
+  line = gets
   break if line == nil
   next if line.strip == ""
   puts "> #{line}"

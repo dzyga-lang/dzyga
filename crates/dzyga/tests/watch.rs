@@ -281,7 +281,7 @@ fn endless_loop() {
 
 #[test]
 fn program_that_waits_for_input() {
-    let watch = Watch::one("waits_for_input", "puts \"a\"\nputs try gets");
+    let watch = Watch::one("waits_for_input", "puts \"a\"\nputs gets");
     watch.out.expect(&["a"]);
     watch.save("a.dzg", "puts \"b\"");
     watch.expect_run("a.dzg", "b");
@@ -322,7 +322,7 @@ fn long_output_is_kept() {
 
 #[test]
 fn error_while_the_program_works() {
-    let text = "puts \"Name?\"\nputs \"old: #{try gets}\"";
+    let text = "puts \"Name?\"\nputs \"old: #{gets}\"";
     let mut watch = Watch::one("error_while_works", text);
     watch.out.expect(&["Name?"]);
     watch.save("a.dzg", "puts \"new\"\nputs nmae");
@@ -473,7 +473,7 @@ fn killed_program() {
 
 #[test]
 fn input_from_a_file() {
-    let files = [("a.dzg", "puts try gets"), ("in.txt", "0\n1\n2\n")];
+    let files = [("a.dzg", "puts gets"), ("in.txt", "0\n1\n2\n")];
     // The second time the first two characters were read before the command.
     for (name, read, expected) in [("input_file", 0, "0"), ("input_rest", 2, "1")] {
         let folder = save_files(name, &files);
@@ -493,7 +493,7 @@ fn input_from_a_file() {
 /// A stopped program has managed to read something too.
 #[test]
 fn input_from_a_file_after_a_stop() {
-    let files = [("a.dzg", "puts try gets\nloop { }"), ("in.txt", "1\n2\n")];
+    let files = [("a.dzg", "puts gets\nloop { }"), ("in.txt", "1\n2\n")];
     let folder = save_files("input_stop", &files);
     let input = File::open(folder.join("in.txt")).unwrap();
     let watch = Watch::start_in(folder, &["a.dzg"], input.into());
@@ -506,7 +506,7 @@ fn input_from_a_file_after_a_stop() {
 
 #[test]
 fn input_from_a_pipe() {
-    let mut watch = Watch::one("input_pipe", "puts try gets");
+    let mut watch = Watch::one("input_pipe", "puts gets");
     let mut input = watch.input.take().unwrap();
     input.write_all(b"1\n").unwrap();
     watch.out.expect(&["1"]);
@@ -540,7 +540,7 @@ fn ctrl_c() {
             "ctrl_c_loop",
             "puts \"a\"\nbegin\n  loop { }\nfinally\n  puts \"closed\"\nend",
         ),
-        ("ctrl_c_gets", "puts \"a\"\ntry gets"),
+        ("ctrl_c_gets", "puts \"a\"\ngets"),
         (
             "ctrl_c_actor",
             "actor A\n  def on_stop\n    puts \"stop\"\n  end\nend\nA.spawn\nputs \"a\"\nloop { }",
@@ -878,8 +878,8 @@ fn file_for_a_macro_appeared() {
 /// Reads lines and prints each one after `greeting` from another file.
 const GREETER: &str = "n = 0
 puts \"ready\"
-try loop do
-  line = try gets
+loop do
+  line = gets
   break if !line
   n += 1
   puts \"#{n} #{greeting(line)}\"
@@ -1044,7 +1044,7 @@ fn changes_that_start_the_program_again() {
 /// The file for a macro changes while the program waits.
 #[test]
 fn file_for_a_macro_while_the_program_works() {
-    let program = format!("{COUNTRIES}try gets\n");
+    let program = format!("{COUNTRIES}gets\n");
     let files = [("a.dzg", program.as_str()), ("countries.txt", "ua\n")];
     let watch = Watch::start("macro_file_works", &files, &["a.dzg"]);
     watch.out.expect(&["1"]);
@@ -1152,7 +1152,7 @@ fn long_path_of_the_temporary_folder() {
 #[cfg(unix)]
 #[test]
 fn no_files_are_left() {
-    let folder = save_files("no_files", &[("a.dzg", "puts 1\ntry gets\n")]);
+    let folder = save_files("no_files", &[("a.dzg", "puts 1\ngets\n")]);
     let temp = folder.join("temp");
     fs::create_dir(&temp).unwrap();
     let mut command = command(&folder, &["a.dzg"]);

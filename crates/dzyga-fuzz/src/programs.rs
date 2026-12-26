@@ -135,8 +135,8 @@ def grade(n : Int) : String
 end
 
 def twice(n : Int, &block : Int -> Int) : Int
-  first = try block.call(n)
-  try block.call(first)
+  first = block.call(n)
+  block.call(first)
 end
 
 def leave(limit : Int) : Int
@@ -338,7 +338,7 @@ impl Gen<'_> {
     /// A statement that can raise an error.
     fn risky(&mut self) {
         let (name, n) = (self.name("v"), self.expr(&Ty::Int, 1));
-        self.line(&format!("{name} = try risky({n} % 14 - 2)"));
+        self.line(&format!("{name} = risky({n} % 14 - 2)"));
         let (ty, fixed) = (Ty::Int, false);
         self.vars.push(Var { name, ty, fixed });
     }
@@ -628,8 +628,7 @@ impl Gen<'_> {
         // An error in the block interrupts the method too.
         let outside = self.raises;
         self.raises &= self.rng.percent(50);
-        let word = if self.raises { "try " } else { "" };
-        self.line(&format!("{name} = {word}{items}.{method} do |{param}|"));
+        self.line(&format!("{name} = {items}.{method} do |{param}|"));
         let visible = self.vars.len();
         self.vars.push(Var {
             name: param,
@@ -667,7 +666,7 @@ impl Gen<'_> {
         self.inside(2);
         self.raises = outside;
         let n = self.expr(&Ty::Int, 1);
-        self.line(&format!("  try risky({n} % 14 - 2)"));
+        self.line(&format!("  risky({n} % 14 - 2)"));
         match self.rng.below(3) {
             0 => {
                 self.line(&format!("rescue {error} : Small"));

@@ -2,7 +2,7 @@ numbers = [5, 2, 8, 1]
 puts($numbers.map() {|n| ($n * 10) }.sum())
 puts($numbers.select() {|n| ($n > 1) }.size())
 $numbers.sort().each() {|n| puts($n) }
-def repeat(times : Int, start : Int, &block : fn(Int) -> [Int]) : Int { value = $start; for _ in (1..$times) { $value = (try $block.call($value)) }; $value }
+def repeat(times : Int, start : Int, &block : fn(Int) -> [Int]) : Int { value = $start; for _ in (1..$times) { $value = $block.call($value) }; $value }
 puts(repeat(3, 1) {|x| ($x * 2) })
 total = 0
 $numbers.each() {|n| $total += $n }

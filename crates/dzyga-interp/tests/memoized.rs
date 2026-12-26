@@ -106,7 +106,7 @@ fn memoized(head: &str, body: &str) -> String {
     format!("@memoized\ndef {head}\n  puts \"computing\"\n  {body}\nend\n")
 }
 
-const LOGGED: &str = "decorator logged\n  around do |call|\n    puts \"log\"\n    try call.run\n  \
+const LOGGED: &str = "decorator logged\n  around do |call|\n    puts \"log\"\n    call.run\n  \
                       end\nend\n";
 
 // The result is remembered

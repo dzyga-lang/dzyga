@@ -21,7 +21,7 @@ fn not_supported_yet() {
         ("exit 1", "1:1", "`exit`"),
         ("puts ARGS", "1:6", "`ARGS`"),
         ("f = ->(x) { 1 }", "1:5", "a lambda"),
-        ("puts try gets()", "1:10", "`gets`"),
+        ("puts gets()", "1:6", "`gets`"),
         ("puts dbg(1)", "1:6", "`dbg`"),
         ("Log.info(\"a\")", "1:1", "`Log`"),
         ("puts JSON.parse!(\"1\", Int)", "1:6", "`JSON`"),
@@ -51,7 +51,7 @@ fn not_supported_yet() {
 #[test]
 fn errors_and_objects_are_not_supported() {
     let source = "error Wrong\nend\ndef f : Int raises Wrong\n  raise Wrong.new\nend\n\
-                  begin\n  puts try f()\nrescue e : Wrong\n  puts 1\nend";
+                  begin\n  puts f()\nrescue e : Wrong\n  puts 1\nend";
     let folder = save("raise", source);
     let (code, _, errors) = dzyga(&folder, &["build", "a.dzg"]);
     assert_eq!(code, Some(1), "{errors}");
@@ -156,24 +156,24 @@ fn new_of_a_class_is_one_error() {
 #[test]
 fn place_of_error_handling() {
     for (i, (source, place)) in [
-        ("puts 1\nbegin\n  try l\nrescue Error\nend", "2:1"),
-        ("puts 1\nbegin\n  try l\nrescue Error\n  puts 2\nend", "2:1"),
+        ("puts 1\nbegin\n  l\nrescue Error\nend", "2:1"),
+        ("puts 1\nbegin\n  l\nrescue Error\n  puts 2\nend", "2:1"),
         ("puts 1\nbegin\nfinally\nend", "2:1"),
         ("puts 1\nbegin\nfinally\n  puts 2\nend", "2:1"),
-        ("puts 1\nbegin\n  puts try l\nrescue Error\nend", "2:1"),
+        ("puts 1\nbegin\n  puts l\nrescue Error\nend", "2:1"),
         (
-            "puts 1\nif true\n  begin\n    try l\n  rescue Error\n  end\nend",
+            "puts 1\nif true\n  begin\n    l\n  rescue Error\n  end\nend",
             "3:3",
         ),
         (
-            "puts 1\nbegin\n  begin\n    try l\n  rescue Error\n  end\nfinally\nend",
+            "puts 1\nbegin\n  begin\n    l\n  rescue Error\n  end\nfinally\nend",
             "2:1",
         ),
         // The body of a function has no `begin`.
-        ("def f\n  try l\nrescue Error\nend\nputs 1\nf", "2:3"),
+        ("def f\n  l\nrescue Error\nend\nputs 1\nf", "2:3"),
         ("def f\nfinally\n  puts 2\nend\nputs 1\nf", "2:1"),
         (
-            "def f : Int raises Error\n  5\nend\nputs 1\nx = try f rescue 3",
+            "def f : Int raises Error\n  5\nend\nputs 1\nx = f rescue 3",
             "5:5",
         ),
     ]
@@ -232,15 +232,15 @@ fn dynamic_file_of_a_project() {
         let folder = save_project(&format!("build_mixed_{name}"), &files);
         dzyga(&folder, &["build", "main.dzg"])
     };
-    let unused = "def f raises Error\n  puts try add(1, 2)\nend\nputs 1";
+    let unused = "def f raises Error\n  puts add(1, 2)\nend\nputs 1";
     assert_eq!(build("unused", lib, unused), done(""));
     for (i, (main, place)) in [
-        ("puts 1\nputs try add(1, 2)", "2:10"),
-        ("def f raises Error\n  try add(1, 2)\nend\ntry f", "2:7"),
-        ("p = try Pair.new(a: 1)", "1:9"),
+        ("puts 1\nputs add(1, 2)", "2:6"),
+        ("def f raises Error\n  add(1, 2)\nend\nf", "2:3"),
+        ("p = Pair.new(a: 1)", "1:5"),
         ("c = Color.red", "1:5"),
-        ("u = try User.new", "1:9"),
-        ("u = try User.make", "1:9"),
+        ("u = User.new", "1:5"),
+        ("u = User.make", "1:5"),
     ]
     .into_iter()
     .enumerate()

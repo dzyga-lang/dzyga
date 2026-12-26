@@ -1138,7 +1138,7 @@ LIMIT = 5
 puts LIMIT
 [\"a\"].each { |word| puts word }
 def run(&block : Int -> Int) : Int
-  try block.call(1)
+  block.call(1)
 end
 def size(text : String?) : Int
   return 0 unless text
@@ -1163,7 +1163,7 @@ end
         ("puts §LIMIT", "LIMIT : Int"),
         ("{ |§word| ", "word : String"),
         ("puts §word", "word : String"),
-        ("try §block.call", "block : Int -> Int"),
+        ("  §block.call", "block : Int -> Int"),
         ("unless §text", "text : String?"),
         ("  §text.size", "text : String"),
         // Not names.
@@ -1182,10 +1182,10 @@ end
 fn input() {
     let text = "\
 def ask : String? raises InputError
-  try gets
+  gets
 end
 begin
-  line = try ask
+  line = ask
   puts line
 rescue e : InputError
   puts e.message
@@ -1229,11 +1229,11 @@ class Account
   end
 end
 account = Account.new(balance: 5)
-puts try account.deposit(5), account.balance
+puts account.deposit(5), account.balance
 ";
     let (mut editor, path) = one("lsp_comment", text);
     assert_eq!(
-        editor.hover(&path, "try account.§deposit"),
+        editor.hover(&path, "puts account.§deposit"),
         "```dzyga\nAccount.deposit(amount : Int) : Int\n```\n\nErrors: `Closed`\n\n\
          Puts money there.\n\nNever less than zero.\n\n\
          ```dzyga\naccount.deposit(5)  # => 10\n```"

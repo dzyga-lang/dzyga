@@ -122,11 +122,11 @@ class LogParser
     time, method, path, status, duration, *rest = padded(split(text, " "))
     raise error("not enough fields") if duration == ""
     Request.new(
-      time: try valid_time(time),
-      method: try method_of(method),
+      time: valid_time(time),
+      method: method_of(method),
       path: split(path, "?")[0],
       status: status.to_i ?? raise error("wrong status `#{status}`"),
-      duration: try milliseconds(duration),
+      duration: milliseconds(duration),
       user: user(rest),
     )
   end
@@ -187,7 +187,7 @@ end
 def group(requests : Array(Request), &key : Request -> String) : Hash(String, Array(Request))
   groups : Hash(String, Array(Request)) = {}
   for request in requests
-    name = try key.call(request)
+    name = key.call(request)
     items = groups[name] ?? []
     items << request
     groups[name] = items
@@ -220,10 +220,10 @@ errors : Array(String) = []
 
 while true
   # workaround: no `while line = gets`
-  line = try gets
+  line = gets
   break if line == nil
   begin
-    request = try parser.parse(line)
+    request = parser.parse(line)
     requests << request if request
   rescue e : BadLine
     errors << e.message

@@ -153,11 +153,27 @@ fn rescue_by_name() {
     check(&calc(code), &"Calc is down: division by zero\n".repeat(3));
 }
 
+/// It goes up like the first time: to a `rescue` above, or it stops the one who waits.
+#[test]
+fn raise_again() {
+    let half = "def half(calc : Calc) : Int\n  calc.div(0)\nrescue e : ActorDown\n  puts \"half\"\n  \
+                raise e\nend\n";
+    let caught = "begin\n  half(calc)\nrescue ActorDown\n  puts \"caught\"\nend";
+    check(&format!("{CALC}{half}{caught}"), "half\ncaught\n");
+    let source = format!("{CALC}{half}half(calc)");
+    check_stops(
+        &source,
+        "half\n",
+        "10 / n",
+        &["ActorDown", "division by zero"],
+    );
+}
+
 #[test]
 fn rescue_of_another_error() {
     let source = "error NotFound\nend\nactor A\n  def get(n : Int) : Int raises NotFound\n    \
                   raise NotFound if n == 1\n    10 / n\n  end\nend\na = A.spawn\nbegin\n  \
-                  try a.get(0)\nrescue NotFound\n  puts 1\nend";
+                  a.get(0)\nrescue NotFound\n  puts 1\nend";
     check_stops(
         source,
         "",
@@ -173,7 +189,7 @@ fn rescue_of_another_error() {
 fn block_is_a_part_of_the_function() {
     let code = "begin\n  [0, 5].each { |n| puts calc.div(n) }\nrescue ActorDown\n  puts 1\nend";
     check(&calc(code), "1\n");
-    let twice = "def twice(&block : (Int) -> Int) : Int\n  try block.call(1) + block.call(0)\nend\n\
+    let twice = "def twice(&block : (Int) -> Int) : Int\n  block.call(1) + block.call(0)\nend\n\
                  x = twice { |n| calc.div(n) } rescue 7\nputs x";
     check(&calc(twice), "7\n");
 }
@@ -274,7 +290,7 @@ fn circle() {
 
 // `raises`
 
-const HALF: &str = "def half(calc : Calc) : Int raises ActorDown\n  try calc.div(0)\nend\n";
+const HALF: &str = "def half(calc : Calc) : Int raises ActorDown\n  calc.div(0)\nend\n";
 
 #[test]
 fn through_a_function() {
@@ -287,14 +303,14 @@ fn through_a_function() {
 #[test]
 fn through_a_lambda() {
     let code = "def run(f : () -> Int raises ActorDown) : Int\n  f.call rescue 7\nend\n\
-                puts run(->() { try calc.div(0) })";
+                puts run(->() { calc.div(0) })";
     check(&calc(code), "7\n");
 }
 
 #[test]
 fn through_a_method_of_an_actor() {
     let source = "actor Desk\n  calc : Calc\n  n : Int = 1\n  \
-                  def total : Int raises ActorDown\n    self.n = 5\n    try calc.div(0)\n  end\n  \
+                  def total : Int raises ActorDown\n    self.n = 5\n    calc.div(0)\n  end\n  \
                   def n : Int\n    n\n  end\nend\ndesk = Desk.spawn(calc:)\n\
                   x = desk.total rescue 0\nputs x, desk.n";
     let ran = ran(&calc(source));
@@ -304,7 +320,7 @@ fn through_a_method_of_an_actor() {
 
 #[test]
 fn nobody_caught_it() {
-    let source = calc(&format!("{HALF}puts try half(calc)"));
+    let source = calc(&format!("{HALF}puts half(calc)"));
     let program = lower(&parse(&source).unwrap()).checked().unwrap();
     let env = Env {
         settings: &dzyga_interp::Settings::default(),
@@ -399,8 +415,8 @@ fn order() {
 
 #[test]
 fn finally_cancels_the_error() {
-    let code = "def go(loud : Loud) : Int raises ActorDown\n  begin\n    try loud.div(0)\n  \
-                finally\n    return 5\n  end\nend\nputs try go(loud)";
+    let code = "def go(loud : Loud) : Int raises ActorDown\n  begin\n    loud.div(0)\n  \
+                finally\n    return 5\n  end\nend\nputs go(loud)";
     check(&format!("{LOUD}{code}"), "start\nstart\n5\n");
 }
 
@@ -451,7 +467,7 @@ fn invariant_is_checked_after_on_start() {
 #[test]
 fn error_in_on_start() {
     let source = "error NotFound\nend\ndef load(n : Int) : Int raises NotFound\n  \
-                  raise NotFound if n == 1\n  n\nend\nactor A\n  def on_start\n    try load(1)\n  \
+                  raise NotFound if n == 1\n  n\nend\nactor A\n  def on_start\n    load(1)\n  \
                   end\nend\nA.spawn";
     let ran = ran(source);
     let (_, message) = ran.stop.unwrap();
@@ -808,7 +824,7 @@ fn own_log_changes_nothing() {
 fn error_from_a_message_that_breaks_an_invariant() {
     let source = "error Bad\nend\nactor A\n  invariant n > 0\n  n : Int = 1\n  \
                   def go raises Bad\n    self.n = -1\n    raise Bad\n  end\nend\na = A.spawn\n\
-                  begin\n  try a.go\nrescue Bad\n  puts 1\nend";
+                  begin\n  a.go\nrescue Bad\n  puts 1\nend";
     check_stops(
         source,
         "",
@@ -836,7 +852,7 @@ fn assert_raises_gets_the_fall() {
     assert_eq!(found, [Vec::<String>::new()]);
     let source = "error NotFound\nend\nactor A\n  def go(n : Int) : Int raises NotFound\n    \
                   raise NotFound if n == 1\n    10 / n\n  end\nend\ntest \"a\" do\n  \
-                  a = A.spawn\n  assert_raises(NotFound) { try a.go(0) }\nend\n";
+                  a = A.spawn\n  assert_raises(NotFound) { a.go(0) }\nend\n";
     let (found, _) = failures(source);
     let [failed] = &found[..] else {
         panic!("{found:?}");

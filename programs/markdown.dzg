@@ -134,7 +134,7 @@ class InlineParser
       return nil
     end
     position += mark.size
-    try build.call(items)
+    build.call(items)
   end
 
   def until(mark : String) : String?
@@ -256,7 +256,7 @@ class BlockParser
   def take(&change : String -> String?) : Array(String)
     result : Array(String) = []
     while position < lines.size
-      text = try change.call(current)
+      text = change.call(current)
       break if text == nil
       result << text
       position += 1

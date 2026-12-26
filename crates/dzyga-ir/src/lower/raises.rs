@@ -642,6 +642,14 @@ impl Builder<'_> {
         self.outer.first().unwrap_or(&self.f).passes.has(miss)
     }
 
+    /// An error about an actor that comes from this place: a usual one if the function has it in
+    /// `raises` and nobody catches it here.
+    fn miss_here(&self, miss: Miss) -> Fault {
+        let leaves = self.passes(miss) && !self.catches(miss);
+        let class = self.cx.miss_class(miss).filter(|_| leaves);
+        class.map_or(Fault::Miss(miss), Fault::Only)
+    }
+
     fn function_faults(&self, func: FuncId) -> Option<(Rc<str>, Vec<Fault>)> {
         let raises = self.cx.raises.get(&func)?;
         let faults = if !raises.is_dynamic || self.is_dynamic {
@@ -722,10 +730,9 @@ impl Builder<'_> {
             // Nobody waits for the end of `spawn` with a clock.
             let is_spawn = matches!(kind, InstrKind::Spawn { .. });
             for miss in Misses::of(|miss| miss == Miss::Down || !is_spawn).iter() {
-                let leaves = self.passes(miss) && !self.catches(miss) && !is_silent(&called);
-                faults.push(match self.cx.miss_class(miss).filter(|_| leaves) {
-                    Some(class) => Fault::Only(class),
-                    None => Fault::Miss(miss),
+                faults.push(match is_silent(&called) {
+                    true => Fault::Miss(miss),
+                    false => self.miss_here(miss),
                 });
             }
             name = called;
@@ -801,6 +808,11 @@ impl Builder<'_> {
         let faults = faults.into_iter().filter(|fault| match fault {
             Fault::Only(id) => !self.cx.is_code_error(*id),
             _ => true,
+        });
+        // `raise e` asks for the same as the call the error came from.
+        let faults = faults.map(|fault| match fault {
+            Fault::Miss(miss) => self.miss_here(miss),
+            fault => fault,
         });
         let faults: Vec<Fault> = faults.collect();
         self.f.thrown.extend(faults.into_iter().map(|fault| Thrown {
@@ -913,12 +925,6 @@ impl Builder<'_> {
                     name: None,
                     told: false,
                 });
-            }
-        }
-        // `raise e` will raise it as any other error.
-        for one in &mut found {
-            if let Fault::Miss(miss) = one.fault {
-                one.fault = misses[miss as usize].map_or(Fault::Unknown, Fault::Only);
             }
         }
         found

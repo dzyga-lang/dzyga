@@ -67,7 +67,7 @@ def sort_by(items : Array(T), &key : T -> Int) : Array(T) forall T
   for i in 1...sorted.size
     item = sorted[i]
     place = i
-    while place > 0 && (try key.call(sorted[place - 1])) > (try key.call(item))
+    while place > 0 && key.call(sorted[place - 1]) > key.call(item)
       sorted[place] = sorted[place - 1]
       place -= 1
     end
@@ -183,12 +183,12 @@ struct Table
 end
 
 def load(text : String) : (Array(Sale), Array(String)) raises CsvError
-  header, *rows = try Csv.parse(text)
+  header, *rows = Csv.parse(text)
   table = Table.new(header:, rows:)
   sales : Array(Sale) = []
   problems : Array(String) = []
   (0...rows.size).each do |i|
-    sales << (try sale(table, i))
+    sales << sale(table, i)
   rescue e : CsvError
     problems << e.message
   end
@@ -196,12 +196,12 @@ def load(text : String) : (Array(Sale), Array(String)) raises CsvError
 end
 
 def sale(table : Table, row : Int) : Sale raises CsvError
-  name = try table.read(row, "region")
-  price = try table.read(row, "price")
+  name = table.read(row, "region")
+  price = table.read(row, "price")
   Sale.new(
-    product: (try table.read(row, "product")).strip,
+    product: table.read(row, "product").strip,
     region: region(name) ?? raise CsvError.new(row: row + 2, problem: "unknown region #{name}"),
-    count: (try table.read(row, "count")).to_i ?? raise CsvError.new(row: row + 2, problem: "wrong count"),
+    count: table.read(row, "count").to_i ?? raise CsvError.new(row: row + 2, problem: "wrong count"),
     price: price.to_f ?? raise CsvError.new(row: row + 2, problem: "wrong price #{price}"),
   )
 end
@@ -217,7 +217,7 @@ end
 def totals(sales : Array(Sale), &key : Sale -> String) : Hash(String, Float)
   result : Hash(String, Float) = {}
   for sale in sales
-    name = try key.call(sale)
+    name = key.call(sale)
     result[name] = (result[name] ?? 0.0) + sale.total
   end
   result
@@ -248,7 +248,7 @@ DATA = """
   Salt,east,20,0.35
   """
 
-sales, problems = try load(DATA)
+sales, problems = load(DATA)
 puts "Sales: #{sales.size}"
 problems.each { |problem| puts "  skipped #{problem}" }
 
@@ -272,12 +272,12 @@ end
 
 lines = sales.map { |sale| Csv.line([sale.product, "#{sale.count}"]) }
 puts join(lines, "\n")
-again = try Csv.parse(join(lines, "\n"))
+again = Csv.parse(join(lines, "\n"))
 puts again.map { |row| row[0] } == sales.map(&:product)
 
 for bad in ["a,\"b", "a\n\"b\"c", "a\nb\nc\"d", "", "x,y\n1,2"]
   begin
-    rows = try Csv.parse(bad)
+    rows = Csv.parse(bad)
     puts "#{rows}"
   rescue e : CsvError
     puts "error in #{e.message}"

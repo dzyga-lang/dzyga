@@ -75,7 +75,7 @@ fn stops_from_another_start() {
         "a.dzg:2:3: ZeroDivisionError: division by zero\n  1 / x\n  ^^^^^",
     );
     check_stop(
-        "error Lost\n  message : String = \"no\"\nend\ndef f raises Lost\n  raise Lost\nend\ntry f",
+        "error Lost\n  message : String = \"no\"\nend\ndef f raises Lost\n  raise Lost\nend\nf",
         "a.dzg:5:3: Lost: no\n  raise Lost\n  ^^^^^^^^^^",
     );
 }

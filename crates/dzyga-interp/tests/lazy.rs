@@ -452,7 +452,7 @@ end
 fn error_from_the_value() {
     let source = format!(
         "{FIND}class A
-  lazy user : String = try find(7)
+  lazy user : String = find(7)
 end
 begin
   A.new.user
@@ -472,7 +472,7 @@ end"
     // `rescue Error` outside gets it with the new name.
     let source = format!(
         "{FIND}class A
-  lazy user : String = try find(7)
+  lazy user : String = find(7)
 end
 puts (A.new.user rescue \"guest\")"
     );
@@ -521,7 +521,7 @@ fn read_again_after_an_error() {
   lazy total : String = begin
     tries << 1
     if tries.size == 1
-      try find(1)
+      find(1)
     else
       \"second\"
     end

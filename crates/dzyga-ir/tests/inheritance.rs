@@ -40,7 +40,7 @@ fn dog(code: &str) -> String {
     times
   end
   def each(&block : Int -> nil)
-    try block.call(1)
+    block.call(1)
   end
   private def secret : Int
     1

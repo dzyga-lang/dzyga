@@ -99,7 +99,7 @@ fn check_panic(main: &str, output: &str, code: &str, words: &[&str]) {
 /// Every line of `texts` goes to `JSON.parse` with this type. Prints the value or the message.
 fn reading(declared: &str, ty: &str, texts: &[&str]) -> String {
     let mut source = format!(
-        "{declared}def go(text : String)\n  puts try JSON.parse(text, {ty})\n\
+        "{declared}def go(text : String)\n  puts JSON.parse(text, {ty})\n\
          rescue e : JsonError\n  puts \"error: #{{e.message}}\"\nend\n"
     );
     for text in texts {
@@ -241,7 +241,7 @@ fn string() {
     // There are other control characters only in a text from outside.
     check(
         &reading("", "String", &[r#""\u0001\u001f\r\b/\/\u007f""#])
-            .replace("puts try", "x = try")
+            .replace("puts JSON", "x = JSON")
             .replace("rescue e", "  puts x.to_json\nrescue e"),
         "\"\\u0001\\u001f\\r\\u0008//\u{7f}\"\n",
     );
@@ -323,7 +323,7 @@ fn longest_nesting() {
     let good = [nodes(500)];
     let source = reading(node, "Node", &[&good[0], &nodes(501)]);
     let source = source
-        .replace("puts try", "x = try")
+        .replace("puts JSON", "x = JSON")
         .replace("rescue e", "  puts x.to_json == text\nrescue e");
     check(
         &source,
@@ -478,7 +478,7 @@ fn with_dynamic_files() {
     };
     assert!(out.starts_with("{\"a\" => [[1]]}"), "{out}{message}");
     // `new` of such a type can raise any error, and so can `JSON.parse`.
-    let main = "def go(text : String)\n  puts try JSON.parse(text, Loose)\nrescue e : JsonError\n  \
+    let main = "def go(text : String)\n  puts JSON.parse(text, Loose)\nrescue e : JsonError\n  \
                 puts \"json\"\nrescue e : Error\n  puts \"other\"\nend\n\
                 go(\"{\\\"b\\\": 2}\")\ngo(\"{\\\"b\\\": 0}\")\ngo(\"{}\")";
     check_files(&[dynamic], main, "Loose(a: 1, b: 2)\nother\njson\n");
@@ -632,8 +632,8 @@ fn bang_and_try() {
     );
     check(
         "x = JSON.parse(\"[\", Int) rescue 2\nputs x\n\
-         def f(text : String) : Int raises JsonError\n  try JSON.parse(text, Int)\nend\nputs f!(\"1\")\n\
-         e = assert_raises(JsonError) { try f(\"a\") }\nputs e.message",
+         def f(text : String) : Int raises JsonError\n  JSON.parse(text, Int)\nend\nputs f!(\"1\")\n\
+         e = assert_raises(JsonError) { f(\"a\") }\nputs e.message",
         "2\n1\nline 1, column 1: expected a value, found `a`\n",
     );
 }
@@ -734,12 +734,12 @@ fn own_names() {
     );
     // The language still raises its own error.
     check(
-        "error JsonError\nend\nbegin\n  puts try JSON.parse(\"[\", Int)\nrescue e : Error\n  \
+        "error JsonError\nend\nbegin\n  puts JSON.parse(\"[\", Int)\nrescue e : Error\n  \
          puts e.message\nend",
         "line 1, column 2: expected a value, the text ends here\n",
     );
     check_error(
-        "error JsonError\nend\nbegin\n  puts try JSON.parse(\"[\", Int)\nrescue e : JsonError\n  \
+        "error JsonError\nend\nbegin\n  puts JSON.parse(\"[\", Int)\nrescue e : JsonError\n  \
          puts e\nend",
         "rescue e : JsonError",
         &["cannot come from here"],
@@ -753,13 +753,13 @@ class User
   id : Int
 end
 def load(text : String, type : Type(T)) : T raises JsonError forall T
-  try JSON.parse(text, type)
+  JSON.parse(text, type)
 end
 def through(text : String, type : Type(T)) : T raises JsonError forall T
-  try load(text, type)
+  load(text, type)
 end
 def load_all(text : String, type : Type(T)) : Array(T) raises JsonError forall T
-  try JSON.parse(text, Array(T))
+  JSON.parse(text, Array(T))
 end
 def pick(type : Type(T), a : T) : T forall T
   a
@@ -783,8 +783,8 @@ fn own_parse_takes_a_type() {
 fn type_argument_in_blocks_and_lambdas() {
     let main = format!(
         "{TYPED}def many(text : String, type : Type(T)) : Array(T) raises JsonError forall T\n  \
-         result : Array(T) = []\n  try [1, 2].each {{ |x| result << (try JSON.parse(text, type)) }}\n  \
-         read = ->() {{ try JSON.parse(text, T) }}\n  result << (try read.call)\n  result\nend\n\
+         result : Array(T) = []\n  [1, 2].each {{ |x| result << (JSON.parse(text, type)) }}\n  \
+         read = ->() {{ JSON.parse(text, T) }}\n  result << (read.call)\n  result\nend\n\
          puts many!(\"7\", Int), many!(\"1\", Float)"
     );
     check(&main, "[7, 7, 7]\n[1.0, 1.0, 1.0]\n");
@@ -793,7 +793,7 @@ fn type_argument_in_blocks_and_lambdas() {
 /// `super` gives the type to the method of the parent.
 #[test]
 fn super_passes_the_type() {
-    let read = "def read(text : String, type : Type(T)) : T raises JsonError forall T\n    try";
+    let read = "def read(text : String, type : Type(T)) : T raises JsonError forall T\n   ";
     let main = format!(
         "class A\n  {read} JSON.parse(text, type)\n  end\nend\n\
          class B < A\n  {read} super\n  end\nend\n\
@@ -807,7 +807,7 @@ fn super_passes_the_type() {
 #[test]
 fn wrong_text_for_a_type_argument() {
     let main = format!(
-        "{TYPED}begin\n  try load(\"{{\\\"id\\\": \\\"x\\\"}}\", User)\n\
+        "{TYPED}begin\n  load(\"{{\\\"id\\\": \\\"x\\\"}}\", User)\n\
          rescue e : JsonError\n  puts e.message\nend"
     );
     check(&main, "id: expected Int, got a string\n");

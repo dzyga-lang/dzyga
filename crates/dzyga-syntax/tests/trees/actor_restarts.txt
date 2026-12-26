@@ -10,7 +10,7 @@ puts($printer.print(10, 2), $printer.pages())
 puts(($printer.print(3, 0) rescue (-1)))
 puts($printer.pages())
 begin { $printer.print(3, 0) } rescue $e : ActorDown { puts($e.message()) }
-def twice(printer : Printer) : Int raises ActorDown { (try ($printer.print(1, 0) + $printer.print(2, 0))) }
+def twice(printer : Printer) : Int raises ActorDown { ($printer.print(1, 0) + $printer.print(2, 0)) }
 puts((twice($printer) rescue 0))
 actor Office
   own : Printer? = nil

@@ -52,14 +52,14 @@ fn new_arrays_have_one_owner() {
     let source = r##"
 def evens(items : borrow Array(Int), &block : Int -> Bool) : Array(Int)
   result : Array(Int) = []
-  try items.each { |x| result << x if try block.call(x) }
+  items.each { |x| result << x if block.call(x) }
   result
 end
 def firsts(items : borrow Array(Int), n : Int, &block : Int -> Int) : Array(Int)
   result : Array(Int) = []
   return result if n == 0
-  try items.each do |x|
-    result << (try block.call(x))
+  items.each do |x|
+    result << block.call(x)
     return result if result.size == n
   end
   result
@@ -100,7 +100,7 @@ fn simple_program_with_methods() {
     let source = r##"
 def repeat(times : Int, &block : Int -> nil) : nil
   for i in 0...times
-    try block.call(i)
+    block.call(i)
   end
 end
 

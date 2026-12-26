@@ -137,7 +137,7 @@ end
 class User
   name : String
   def self.new(id : Int) : User raises Down
-    loaded = try fetch(id)
+    loaded = fetch(id)
     puts \"super\"
     super(name: loaded)
   end
@@ -146,7 +146,8 @@ end
 
 #[test]
 fn error_before_super() {
-    let code = "begin\n  puts try User.new(2)\n  puts try User.new(1)\nrescue e : Down\n  puts \"down\"\nend";
+    let code =
+        "begin\n  puts User.new(2)\n  puts User.new(1)\nrescue e : Down\n  puts \"down\"\nend";
     prints(DOWN, code, "super\nUser(name: \"user 2\")\ndown\n");
 }
 
@@ -375,18 +376,18 @@ fn error_of_the_parent() {
 end
 class Owner < User
   def self.new(id : Int) : Owner raises Down
-    try super(id)
+    super(id)
   end
 end
 begin
-  puts try Admin.new(2, level: 5)
-  puts try Owner.new(2)
-  puts try Admin.new(1, level: 5)
+  puts Admin.new(2, level: 5)
+  puts Owner.new(2)
+  puts Admin.new(1, level: 5)
 rescue e : Down
   puts \"down\"
 end
 begin
-  try Owner.new(1)
+  Owner.new(1)
 rescue e : Down
   puts \"down\"
 end",
@@ -475,14 +476,14 @@ end
 ";
     prints(
         class,
-        "puts A.new!(-1)\nputs try B.new(-1, m: 4)\nputs B.new!(*[-1])",
+        "puts A.new!(-1)\nputs B.new(-1, m: 4)\nputs B.new!(*[-1])",
         "A(n: 1)\nB(n: 1, m: 4)\nB(n: 1, m: 3)\n",
     );
     for call in ["A.new!(-2)", "B.new!(-2)"] {
         let words = ["contract of `A` is broken: `invariant n > 0`"];
         stops(&format!("{class}{call}"), "", call, &words);
     }
-    let source = format!("{class}try B.new(-2)");
+    let source = format!("{class}B.new(-2)");
     stops(&source, "", "B.new(-2)", &["invariant n > 0"]);
 }
 

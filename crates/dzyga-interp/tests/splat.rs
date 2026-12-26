@@ -24,7 +24,7 @@ def join(*parts : String, mark : String = \"-\") : String
   \"#{parts}#{mark}\"
 end
 def each_name(*names : String, &block : String -> nil)
-  try names.each { |name| try block.call(name) }
+  names.each { |name| block.call(name) }
 end
 class Calc
   def add(a : Int, b : Int) : Int
@@ -221,9 +221,9 @@ class A\n  def to_s : String\n    \"own\"\n  end\nend\nputs(*[A.new, nil, [\"a\"
 fn splat_in_a_lambda_and_a_block() {
     shows(
         "f = ->(a : Int, b : Int) { a + b }\nputs f.call(*[1, 2]), f.call(1, *[2])
-def pass(pair : (Int, Int), &block : (Int, Int) -> Int) : Int\n  try block.call(*pair)\nend
+def pass(pair : (Int, Int), &block : (Int, Int) -> Int) : Int\n  block.call(*pair)\nend
 puts pass((3, 4)) { |a, b| a * b }, pass((3, 4), &f)
-def half(&block : (Float, Float) -> Float) : Float\n  try block.call(*[1.5], 1)\nend
+def half(&block : (Float, Float) -> Float) : Float\n  block.call(*[1.5], 1)\nend
 puts half { |a, b| b }, half(&->(a, b) { b })",
         "3\n3\n12\n7\n1.0\n1.0\n",
     );
@@ -254,7 +254,7 @@ puts find!(*[7])",
 fn errors_from_a_call_with_a_splat() {
     shows(
         "error Lost\nend\ndef find(*ids : Int) : Int raises Lost\n  raise Lost\nend
-n = try find(*[1]) rescue 5\nputs n\neach_name(*[\"a\", \"b\"]) { |name|\n  puts name\n  break\n}",
+n = find(*[1]) rescue 5\nputs n\neach_name(*[\"a\", \"b\"]) { |name|\n  puts name\n  break\n}",
         "5\na\n",
     );
 }

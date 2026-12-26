@@ -58,7 +58,7 @@ class PatternParser
   groups : Int = 0
 
   def parse : Pattern raises PatternError
-    result = try choice
+    result = choice
     raise error("extra )") if position < source.size
     result
   end
@@ -66,9 +66,9 @@ class PatternParser
   private
 
   def choice : Pattern raises PatternError
-    options = [try sequence]
+    options = [sequence]
     while accept("|")
-      options << (try sequence)
+      options << sequence
     end
     options.size == 1 ? options[0] : Pattern.choice(options)
   end
@@ -76,13 +76,13 @@ class PatternParser
   def sequence : Pattern raises PatternError
     items : Array(Pattern) = []
     while peek != nil && peek != "|" && peek != ")"
-      items << (try repeated)
+      items << repeated
     end
     items.size == 1 ? items[0] : Pattern.sequence(items)
   end
 
   def repeated : Pattern raises PatternError
-    item = try single
+    item = single
     case peek
       in "*"
         position += 1
@@ -98,17 +98,17 @@ class PatternParser
   end
 
   def single : Pattern raises PatternError
-    char = try take
+    char = take
     case char
       in "."  then Pattern.any
       in "^"  then Pattern.line_start
       in "$"  then Pattern.line_end
-      in "["  then try set
-      in "\\" then escaped(try take)
+      in "["  then set
+      in "\\" then escaped(take)
       in "("
         groups += 1
         number = groups
-        inside = try choice
+        inside = choice
         raise error("a ) is missing") if !accept(")")
         Pattern.group(number, inside)
       in "*" | "+" | "?" then raise error("nothing to repeat")
@@ -129,11 +129,11 @@ class PatternParser
     inverted = accept("^")
     ranges : Array((String, String)) = []
     while !accept("]")
-      from = try take
+      from = take
       to = from
       if peek == "-" && position + 1 < source.size && source[position + 1] != "]"
         position += 1
-        to = try take
+        to = take
         raise error("the range #{from}-#{to} is upside down") if from > to
       end
       ranges << (from, to)
@@ -188,7 +188,7 @@ class Regex
   private groups : Hash(Int, (Int, Int)) = {}
 
   def self.compile(source : String) : Regex raises PatternError
-    new(source:, pattern: try PatternParser.new(source: chars(source)).parse)
+    new(source:, pattern: PatternParser.new(source: chars(source)).parse)
   end
 
   def search(text : String, from : Int = 0) : Match?
@@ -223,7 +223,7 @@ class Regex
     position = 0
     for match in scan(text)
       parts << join(letters[position...match.start], "")
-      parts << (try change.call(match))
+      parts << change.call(match)
       position = match.finish
     end
     parts << join(letters[position..], "")
@@ -289,7 +289,7 @@ class Regex
 end
 
 def check(source : String, *texts : String)
-  regex = try Regex.compile(source)
+  regex = Regex.compile(source)
   results = texts.map { |text| "\"#{text}\" #{regex.match?(text) ? "yes" : "no"}" }
   puts "/#{source}/ #{join(results, ", ")}"
 rescue e : PatternError
@@ -311,13 +311,13 @@ check("*a", "a")
 check("[z-a]", "a")
 check("[ab", "a")
 
-date = try Regex.compile("(\\d+)-(\\d+)(-(\\d+))?")
+date = Regex.compile("(\\d+)-(\\d+)(-(\\d+))?")
 text = "from 2026-12-24 to 2027-01, not 5-"
 date.scan(text).each do |match|
   puts "#{match}: #{match[1]}, #{match[2]}, #{match[4] ?? "no day"}"
 end
 puts date.replace(text) { |match| "#{match[2]}/#{match[1]}" }
 
-word = try Regex.compile("\\w+")
+word = Regex.compile("\\w+")
 puts word.scan("Hello, big  world_1!").map { |match| match[0] }
-puts (try Regex.compile("x*")).scan("axxb").map(&:to_s)
+puts Regex.compile("x*").scan("axxb").map(&:to_s)

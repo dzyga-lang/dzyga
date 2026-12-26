@@ -14,28 +14,28 @@ def find(id : Int) : String raises NotFound
   "user#{id}"
 end
 
-# try: the error goes to whoever called title.
+# An error of find goes to whoever called title, so title names it in raises.
 def title(id : Int) : String raises NotFound
-  name = try find(id)
+  name = find(id)
   "Name: #{name}"
 end
 
-puts try title(1)
+puts title(1)
 
-# rescue on the same line gives a value instead of the error, try is not needed.
+# rescue on the same line gives a value instead of the error.
 # We use a variable: puts title(5) rescue "guest" is (puts title(5)) rescue "guest".
 guest = title(5) rescue "guest"
 puts guest
 
 begin
-  puts try title(7)
+  puts title(7)
 rescue e : NotFound
   puts "could not find #{e.id}: #{e.message}"
 end
 
 # begin returns a value. If the error itself is not needed, we leave out the name.
 found = begin
-  try find(8)
+  find(8)
 rescue NotFound
   "nobody"
 end
@@ -43,13 +43,13 @@ puts found
 
 def rename(id : Int, name : String) : String raises NotFound, Invalid
   raise Invalid.new(field: "name") if name == ""
-  user = try find(id)
+  user = find(id)
   "#{user} -> #{name}"
 end
 
 # rescue are checked from top to bottom, finally always runs and runs last.
 def report(id : Int, name : String)
-  puts try rename(id, name)
+  puts rename(id, name)
 rescue NotFound
   puts "not found"
 rescue e : Error
@@ -65,29 +65,29 @@ report(1, "")
 # finally also runs after return.
 def visit(id : Int) : String raises NotFound
   puts "opened"
-  return try find(id)
+  return find(id)
 finally
   puts "closed"
 end
 
-puts try visit(2)
+puts visit(2)
 
-# An error in a block: the inner try interrupts the block, the outer one interrupts map.
+# An error in a block interrupts the block and map.
 begin
-  puts try [1, 5].map { |id| try find(id) }
+  puts [1, 5].map { |id| find(id) }
 rescue e : NotFound
   puts e.message
 end
 
-# Everything is handled in the block, the outer try is not needed.
+# Everything is handled in the block, map goes on.
 puts [1, 5].map { |id| find(id) rescue "guest" }
 
 users = [2, 6].map do |id|
-  try find(id)
+  find(id)
 rescue NotFound
   "nobody"
 end
 puts users
 
-# With ! the error would become a PanicError, so try is not needed.
+# With ! the error would become a PanicError.
 puts find!(1)

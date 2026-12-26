@@ -269,7 +269,7 @@ end
 def f : Int raises B
   raise B.new
 end\n";
-    for code in ["dbg(1 / 0)", "dbg(exit(3))", "dbg(A.new)", "dbg(try f)"] {
+    for code in ["dbg(1 / 0)", "dbg(exit(3))", "dbg(A.new)", "dbg(f)"] {
         let (_, errors, stop) = debug(&format!("{class}{code}"));
         assert_eq!(errors, "", "{code}");
         assert!(stop.is_some(), "{code}");

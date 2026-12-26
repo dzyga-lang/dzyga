@@ -60,7 +60,7 @@ fn safe_dot_after_a_type() {
 #[test]
 fn safe_dot_after_a_block() {
     check_error(
-        "def f(&block : Int -> Int)\n  try block?.call(1)\nend",
+        "def f(&block : Int -> Int)\n  block?.call(1)\nend",
         "block?.call(1)",
         "a block always exists, write it with a dot: `block.call(...)`",
     );
@@ -303,7 +303,7 @@ fn bang_after_call() {
     );
     // Block.
     check_error(
-        "def f(&block : Int -> Int?)\n  try block.call!(1)\nend",
+        "def f(&block : Int -> Int?)\n  block.call!(1)\nend",
         "block.call!(1)",
         &message("block.call(...)"),
     );

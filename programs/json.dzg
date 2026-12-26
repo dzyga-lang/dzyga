@@ -55,8 +55,8 @@ class Parser
 
   def self.parse(text : String) : Json raises JsonError
     parser = Parser.new(source: chars(text))
-    result = try parser.value
-    try parser.finish
+    result = parser.value
+    parser.finish
     result
   end
 
@@ -65,15 +65,15 @@ class Parser
     char = peek
     case char
       in nil then raise error("unexpected end")
-      in "{" then try object
-      in "[" then try list
-      in "\"" then Json.text(try string)
-      in "t" then try word("true", Json.bool(true))
-      in "f" then try word("false", Json.bool(false))
-      in "n" then try word("null", Json.null)
+      in "{" then object
+      in "[" then list
+      in "\"" then Json.text(string)
+      in "t" then word("true", Json.bool(true))
+      in "f" then word("false", Json.bool(false))
+      in "n" then word("null", Json.null)
       in _
         if char == "-" || digit?(char)
-          try number
+          number
         else
           raise error("unexpected `#{char}`")
         end
@@ -95,17 +95,17 @@ class Parser
     if accept("}")
       return Json.object(fields)
     end
-    try loop do
+    loop do
       skip_spaces
       raise error("a key must be a string") if peek != "\""
-      key = try string
+      key = string
       raise error("the key `#{key}` is repeated") if fields.key?(key)
       skip_spaces
-      try expect(":")
-      fields[key] = try value
+      expect(":")
+      fields[key] = value
       skip_spaces
       break if accept("}")
-      try expect(",")
+      expect(",")
     end
     Json.object(fields)
   end
@@ -115,11 +115,11 @@ class Parser
     advance
     skip_spaces
     return Json.list(items) if accept("]")
-    try loop do
-      items << (try value)
+    loop do
+      items << value
       skip_spaces
       break if accept("]")
-      try expect(",")
+      expect(",")
     end
     Json.list(items)
   end
@@ -132,7 +132,7 @@ class Parser
       raise error("a string is not closed") if char == nil || char == "\n"
       advance
       return text if char == "\""
-      char = try escape if char == "\\"
+      char = escape if char == "\\"
       text = "#{text}#{char}"
     end
   end
@@ -286,12 +286,12 @@ ORDER = """
   }
   """
 
-order = try Parser.parse(ORDER)
+order = Parser.parse(ORDER)
 puts pretty(order)
 puts compact(order)
 
-puts "The same after printing: #{try Parser.parse(compact(order)) == order}"
-puts "The same after pretty: #{try Parser.parse(pretty(order)) == order}"
+puts "The same after printing: #{Parser.parse(compact(order)) == order}"
+puts "The same after pretty: #{Parser.parse(pretty(order)) == order}"
 
 puts dig(order, "client", "name")
 puts dig(order, "items", "1", "title")
@@ -320,7 +320,7 @@ puts "Total: #{total(order)}"
 for text in ["", "[1, 2", "{\"a\" 1}", "[1,]", "tru", "{\"a\": 1, \"a\": 2}", "\"abc", "1 2", "[-]",
   "[1,\n 2,\n x]", "\"\\q\""]
   begin
-    puts compact(try Parser.parse(text))
+    puts compact(Parser.parse(text))
   rescue e : JsonError
     puts "error at #{e.message}"
   end

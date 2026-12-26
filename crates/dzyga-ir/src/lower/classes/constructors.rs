@@ -138,7 +138,7 @@ impl Context {
     }
 }
 
-/// `super(...)` or `try super(...)`
+/// `super(...)`
 fn is_super(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Super { .. } => true,

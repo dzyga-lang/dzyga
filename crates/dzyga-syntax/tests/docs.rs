@@ -52,7 +52,7 @@ fn everything_that_is_declared() {
                   private def pin\n    end\n    # 8\n    struct Inner\n    end\n    # 9\n    \
                   def a=(x : Int)\n    end\n  end\n  # 10\n  enum Kind\n    a\n  end\n  # 11\n  \
                   error Lost\n  end\nend\n# 12\nmixin Named\n  # 13\n  abstract def name : String\n\
-                  end\n# 14\nmacro m\nend\n# 15\ndecorator d\n  around do |c|\n    try c.run\n  \
+                  end\n# 14\nmacro m\nend\n# 15\ndecorator d\n  around do |c|\n    c.run\n  \
                   end\nend\n# no\nextend Int\n  # 16\n  def twice\n  end\nend\n";
     let names = [
         "Bank",
@@ -94,7 +94,7 @@ fn which_comment_it_is() {
         &[("f", &["a\nb\n\nc"])],
     );
     check(
-        "decorator d\n  around do |c|\n    try c.run\n  end\nend\n# a\n@d\n@d\ndef f\nend\n",
+        "decorator d\n  around do |c|\n    c.run\n  end\nend\n# a\n@d\n@d\ndef f\nend\n",
         &[("f", &["a"])],
     );
     let in_quote = "macro m\n  quote\n    # a\n    def f\n    end\n  end\nend\n";

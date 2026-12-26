@@ -4,10 +4,10 @@ class User
   include Json
 end
 module Repo
-  def find(type : Type(T), id : Int) : T raises JsonError forall T { (try load(<"{\"id\": " #{$id} "}">, $type)) }
+  def find(type : Type(T), id : Int) : T raises JsonError forall T { load(<"{\"id\": " #{$id} "}">, $type) }
 end
-def load(text : String, type : Type(T)) : T raises JsonError forall T { (try JSON.parse($text, $type)) }
-def load_all(text : String, type : Type(T)) : Array(T) raises JsonError forall T { (try JSON.parse($text, type(Array(T)))) }
+def load(text : String, type : Type(T)) : T raises JsonError forall T { JSON.parse($text, $type) }
+def load_all(text : String, type : Type(T)) : Array(T) raises JsonError forall T { JSON.parse($text, type(Array(T))) }
 def none_of(type : Type(T)) : Array(T) forall T { [] }
 def pick(type : Type(T), a : T) : T forall T { $a }
 user = load!(<"{\"id\": 5, \"name\": \"Ann\"}">, User)
@@ -19,4 +19,4 @@ numbers = none_of(Int)
 ($numbers << 3)
 puts($numbers)
 puts(pick(Float, 1))
-begin { (try load(<"{\"id\": \"x\"}">, User)) } rescue $e : JsonError { puts($e.message()) }
+begin { load(<"{\"id\": \"x\"}">, User) } rescue $e : JsonError { puts($e.message()) }

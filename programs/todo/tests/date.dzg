@@ -2,13 +2,13 @@ describe Date do
   let day = Date.new(year: 2026, month: 12, day: 24)
 
   it "reads and prints" do
-    assert try Date.parse("2026-12-24") == day
-    assert (try Date.parse("2026-01-05")).to_s == "2026-01-05"
+    assert Date.parse("2026-12-24") == day
+    assert Date.parse("2026-01-05").to_s == "2026-01-05"
   end
 
   it "does not accept what does not exist" do
     for text in ["2026-02-30", "2026-13-01", "2026-1", "a-b-c", "", "2026-00-10", "1900-02-29"]
-      e = assert_raises(BadDate) { try Date.parse(text) }
+      e = assert_raises(BadDate) { Date.parse(text) }
       assert e.text == text
     end
   end
@@ -33,6 +33,6 @@ describe Date do
 
   it "knows days of the week" do
     assert day.weekday == "Thu"
-    assert (try Date.parse("2000-01-01")).weekday == "Sat"
+    assert Date.parse("2000-01-01").weekday == "Sat"
   end
 end

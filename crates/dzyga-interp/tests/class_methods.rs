@@ -57,7 +57,7 @@ fn block_and_integer_for_float() {
     check(
         "class Calc
   def self.scale(x : Float, &block : Float -> Float) : Float
-    try block.call(x)
+    block.call(x)
   end
 end
 puts Calc.scale(3) { |n| n / 2 }",
@@ -225,7 +225,7 @@ fn super_passes_the_block() {
     check(
         "class A
   def self.f(n : Int, &block : Int -> Int) : Int
-    try block.call(n)
+    block.call(n)
   end
 end
 class B < A
