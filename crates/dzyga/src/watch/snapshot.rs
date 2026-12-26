@@ -10,6 +10,7 @@ use std::time::SystemTime;
 
 use dzyga_macro::Files;
 
+use crate::project::patches::common_files;
 use crate::project::spins::{Found, find_spins};
 use crate::project::{LOCK, SPINFILE, current_folder, find_files, find_root, shown_path};
 use crate::settings;
@@ -160,6 +161,10 @@ impl Watched {
         let common = top.as_ref().or(root.as_ref());
         let lock = common.map(|root| root.join(LOCK));
         if let Some(top) = &top {
+            for (path, _) in common_files(top, &mut |path| fs::read_to_string(path)) {
+                let mark = mark(&path);
+                files.insert(path, mark);
+            }
             let spinfile = top.join(SPINFILE);
             let spinfile_mark = mark(&spinfile);
             files.insert(spinfile, spinfile_mark);

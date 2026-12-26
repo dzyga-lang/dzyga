@@ -322,6 +322,7 @@ impl Context {
             extends_at: self.extends_at.clone(),
             uses: self.uses.clone(),
             outside_text: self.outside_text.clone(),
+            originals: self.originals.clone(),
             first_input: self.first_input.or(Some(start)),
             points: self.points.clone(),
             same_files: self.same_files.clone(),

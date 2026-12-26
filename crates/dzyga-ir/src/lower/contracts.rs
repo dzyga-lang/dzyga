@@ -5,8 +5,8 @@
 
 use std::rc::Rc;
 
-use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Class, Contract, ContractKind, Def, Expr, ExprKind, Param};
+use dzyga_syntax::{Span, plain_name};
 
 use super::decorators::{BLOCK, CALL, PARAM, Wrapped};
 use super::{Builder, Context, LocalKind, Owner, Place, Signature, path, sign};
@@ -66,7 +66,7 @@ pub fn lower_contracts(
     };
     let rests = params.iter().map(|param| param.rest);
     function.wrapped = Some(Rc::new(Wrapped {
-        name: def.name.as_str().into(),
+        name: plain_name(&def.name).into(),
         signature: Rc::new(next),
         owner,
         params: names.into_iter().zip(rests).collect(),

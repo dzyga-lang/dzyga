@@ -63,6 +63,8 @@ pub enum ExprKind {
         /// of the method.
         args: Option<Vec<Arg>>,
         block: Option<BlockArg>,
+        /// `original` in a method of a `patch`: the method that was there before.
+        is_original: bool,
     },
     Index {
         target: Box<Expr>,
@@ -155,6 +157,8 @@ pub enum ExprKind {
     /// `quote ... end`, only allowed in a macro.
     Quote(Arc<Quote>),
     Extend(Box<Extend>),
+    /// `patch Http::Client, until: "1.4.0"`
+    Patch(Box<Patch>),
     /// `use TimeUnits`
     Use(TypePath),
     Lambda(Box<Lambda>),
@@ -950,6 +954,25 @@ impl TypePath {
         }
         self
     }
+}
+
+/// `patch Http::Client, until: "1.4.0"`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Patch {
+    /// The full name of the type or the module.
+    pub ty: TypePath,
+    pub until: Option<Until>,
+    /// Known when the spin is read.
+    pub is_module: bool,
+    /// Only `methods` are not empty. For a module these are its functions.
+    pub class: Class,
+}
+
+/// The version of the spin where the patch is not needed any more.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Until {
+    pub version: String,
+    pub span: Span,
 }
 
 /// `include Enumerable(Song)`

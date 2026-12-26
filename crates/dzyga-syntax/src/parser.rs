@@ -22,6 +22,7 @@ mod helpers;
 mod keyed;
 mod macros;
 mod meaning;
+pub mod patches;
 mod rust;
 mod singles;
 mod supervisors;
@@ -351,6 +352,7 @@ fn read_part(part: Part) -> Result<Read, Broken> {
         internals: Vec::new(),
         top: 1,
         in_stop: false,
+        in_patch: false,
         macros: state,
     };
     if let Some(stop) = stop {
@@ -550,6 +552,8 @@ struct Parser<'a> {
     top: usize,
     /// Whether the code was typed at a `debugger`.
     in_stop: bool,
+    /// In a method of a `patch`: `original` is there.
+    in_patch: bool,
     macros: macros::State<'a>,
 }
 
@@ -742,6 +746,7 @@ impl Parser<'_> {
             _ if self.at_shared() => self.shared_table()?,
             _ if self.at_supervisor() => self.supervisor()?,
             Some(TokenKind::Name(word)) if self.at_extension(word) => self.extension()?,
+            Some(TokenKind::Name(word)) if self.at_patch(word) => self.patch()?,
             Some(TokenKind::Keyword(Keyword::Macro)) if self.is_macro_place() => {
                 self.macro_line()?
             }
@@ -754,6 +759,7 @@ impl Parser<'_> {
                 | ExprKind::Enum(_)
                 | ExprKind::Module(_)
                 | ExprKind::Extend(_)
+                | ExprKind::Patch(_)
                 | ExprKind::Use(_)
                 | ExprKind::Decorator(_)
                 | ExprKind::Macro(_)
@@ -1906,6 +1912,9 @@ impl Parser<'_> {
                 )
         });
         let declares = name_follows && (DECLARATIONS.contains(&word) || MODIFIERS.contains(&word));
+        if declares && word == "patch" {
+            return fail(self.span(), "`patch` is only allowed directly in a file");
+        }
         let taken = word == "test"
             && !self.locals.iter().any(|name| name == word)
             && next.is_some_and(|t| t.space_before && starts_expression(&t.kind));
@@ -5646,9 +5655,10 @@ impl Parser<'_> {
             ExprKind::Name(_) | ExprKind::Call { .. } => {
                 matches!(self.tokens[self.pos - 1].kind, TokenKind::Name(_))
             }
-            ExprKind::Super { args: None, .. } => {
-                self.tokens[self.pos - 1].kind == TokenKind::Keyword(Keyword::Super)
-            }
+            ExprKind::Super { args: None, .. } => matches!(
+                self.tokens[self.pos - 1].kind,
+                TokenKind::Keyword(Keyword::Super) | TokenKind::Name(_)
+            ),
             _ => false,
         };
         let spaced = self.space_before();
@@ -6046,7 +6056,9 @@ impl Parser<'_> {
                 *list = args.list;
                 *block = args.block;
             }
-            ExprKind::Super { args: list, block } => {
+            ExprKind::Super {
+                args: list, block, ..
+            } => {
                 *list = Some(args.list);
                 *block = args.block;
             }
@@ -6085,13 +6097,15 @@ impl Parser<'_> {
     /// A call together with the block that starts here.
     fn with_block(&mut self, start: usize, callee: Expr) -> Parsed<Expr> {
         if matches!(callee.kind, ExprKind::Super { args: None, .. }) {
-            let message = "`super` with a block needs parentheses: `super(...) { ... }`";
+            let word = super_word(&callee.kind);
+            let message =
+                format!("`{word}` with a block needs parentheses: `{word}(...) {{ ... }}`");
             return fail(self.span(), message);
         }
         let mut call = self.make_call(callee)?;
         let name = match &call.kind {
             ExprKind::Call { name, .. } => name.clone(),
-            _ => "super".to_string(),
+            kind => super_word(kind).to_string(),
         };
         if let ExprKind::Call { block, .. } | ExprKind::Super { block, .. } = &mut call.kind {
             if block.is_some() {
@@ -6627,7 +6641,7 @@ impl Parser<'_> {
                 parts,
             } => return self.tagged_string(&tag, &parts),
             TokenKind::Name(name) => return self.name_or_call(start, name),
-            TokenKind::Keyword(Keyword::Super) => return self.super_call(start),
+            TokenKind::Keyword(Keyword::Super) => return self.super_call(start, false),
             // `-2` is one number: `-2.abs` gives 2.
             TokenKind::Op(Op::Minus) if self.at_negative_number() => {
                 self.pos += 1;
@@ -6689,6 +6703,10 @@ impl Parser<'_> {
         if is_debugger(&name) {
             return fail(self.span(), DEBUGGER);
         }
+        if self.in_patch && self.in_def && name == patches::ORIGINAL && !self.locals.contains(&name)
+        {
+            return self.super_call(start, true);
+        }
         self.pos += 1;
         self.no_hole(&name)?;
         self.no_try(&name)?;
@@ -6735,16 +6753,19 @@ impl Parser<'_> {
         Ok(self.expr(start, kind))
     }
 
-    fn super_call(&mut self, start: usize) -> Parsed<Expr> {
+    /// `super` and `original`.
+    fn super_call(&mut self, start: usize, is_original: bool) -> Parsed<Expr> {
         self.pos += 1;
         let kind = match self.call_args()? {
             Some(args) => ExprKind::Super {
                 args: Some(args.list),
                 block: args.block,
+                is_original,
             },
             None => ExprKind::Super {
                 args: None,
                 block: None,
+                is_original,
             },
         };
         Ok(self.expr(start, kind))
@@ -7410,6 +7431,16 @@ fn is_inherited(classes: &HashMap<&str, Vec<&Class>>, read: &GoneRead) -> bool {
         }
     }
     false
+}
+
+/// The word of this call of another method.
+fn super_word(callee: &ExprKind) -> &'static str {
+    match callee {
+        ExprKind::Super {
+            is_original: true, ..
+        } => patches::ORIGINAL,
+        _ => "super",
+    }
 }
 
 /// Whether a block can come after this. `with_block` reports `super` without parentheses.

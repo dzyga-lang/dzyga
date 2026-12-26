@@ -1,3 +1,4 @@
+use crate::parser::timers::plain_names;
 use crate::sources::without_marks;
 use crate::{Sources, Span, hide_tokens};
 
@@ -31,6 +32,7 @@ impl Error {
             text.to_string()
         };
         let message = without_marks(&self.message);
+        let message = plain_names(&message);
         format!("{name}:{line}:{col}: {message}\n{text}\n{pad}{mark}")
     }
 }

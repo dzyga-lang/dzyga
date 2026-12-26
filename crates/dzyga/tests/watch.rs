@@ -932,6 +932,71 @@ fn swap_in_a_running_program() {
     watch.end();
 }
 
+/// A changed patch is a changed method.
+#[cfg(unix)]
+#[test]
+fn swap_of_a_patch() {
+    let http = "module Http\n  def name(line : String) : String\n    line\n  end\nend\n";
+    let patch = |word: &str| {
+        format!(
+            "patch Http\n  def name(line : String) : String\n    \"{word} #{{original}}\"\n  end\nend\n"
+        )
+    };
+    let lib = "def greeting(name : String) : String\n  Http.name(name)\nend\n";
+    let files = [
+        ("app/Spinfile", "spin \"http\", path: \"../http\"\n"),
+        ("http/Spinfile", ""),
+        ("http/http.dzg", http),
+        ("app/main.dzg", GREETER),
+        ("app/lib/a.dzg", lib),
+        ("app/lib/patch.dzg", &patch("old")),
+    ];
+    let folder = save_files("patch", &files).join("app");
+    let install = Command::new(env!("CARGO_BIN_EXE_dzyga"))
+        .arg("install")
+        .current_dir(&folder)
+        .status();
+    assert!(install.unwrap().success());
+    let mut watch = Watch::start_in(folder, &["main.dzg"], Stdio::piped());
+    watch.out.expect(&["ready"]);
+    watch.say("a");
+    watch.out.expect(&["1 old a"]);
+    let program = watch.program();
+    watch.save("lib/patch.dzg", &patch("new"));
+    watch.errors.expect(&[&reloaded("lib/patch.dzg")]);
+    watch.say("b");
+    watch.out.expect(&["2 new b"]);
+    assert_eq!(watch.program(), program);
+    drop(watch.input.take());
+    watch.errors.expect(&[DONE]);
+    watch.end();
+}
+
+/// A patch of a repository is outside of the folder of the program.
+#[test]
+fn patch_of_a_repository() {
+    let http = "module Http\n  def name : Int\n    1\n  end\nend\n";
+    let patch = |n: i32| format!("patch Http\n  def name : Int\n    {n}\n  end\nend\n");
+    let lock = "format 2\n\npatch Http.name\n  | def name : Int\n  |   1\n  | end\n";
+    let files = [
+        ("http/Spinfile", ""),
+        ("http/http.dzg", http),
+        ("all/Spinfile", "members \"app\"\n"),
+        ("all/Spinfile.lock", lock),
+        ("all/patch.dzg", &patch(2)),
+        ("all/app/Spinfile", "spin \"http\", path: \"../../http\"\n"),
+        ("all/app/main.dzg", "puts Http.name\n"),
+    ];
+    let folder = save_files("common_patch", &files).join("all/app");
+    let watch = Watch::start_in(folder, &["main.dzg"], Stdio::piped());
+    watch.out.expect(&["2"]);
+    watch.errors.expect(&[DONE]);
+    watch.save("../patch.dzg", &patch(3));
+    watch.errors.expect(&[&changed("../patch.dzg"), DONE]);
+    watch.out.expect(&["3"]);
+    watch.end();
+}
+
 #[cfg(unix)]
 #[test]
 fn swap_in_an_endless_loop() {

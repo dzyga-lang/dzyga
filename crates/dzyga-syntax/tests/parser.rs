@@ -6,8 +6,8 @@ use std::rc::Rc;
 use dzyga_syntax::ast::{
     Arg, BlockArg, Borrow, Branch, Class, ClassKind, Config, Contract, Decorated, Decorator, Def,
     Enum, Expr, ExprKind, Extend, Factory, FactoryValue, Group, GroupItemKind, GroupName, Hook,
-    Include, Let, Macro, Mark, Matcher, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece,
-    Supervisor, Test, TestOptions, TestSetup, TimerCode, Type, TypeKind, TypeParam,
+    Include, Let, Macro, Mark, Matcher, Param, Patch, Pattern, PatternKind, Slot, SlotKind,
+    StrPiece, Supervisor, Test, TestOptions, TestSetup, TimerCode, Type, TypeKind, TypeParam,
 };
 use dzyga_syntax::names::{BodyNames, Names};
 use dzyga_syntax::{Known, Macros, Part, Sources, lex, parse};
@@ -65,11 +65,16 @@ fn expr(e: &Expr) -> String {
             format!("{receiver}{name}({}){block}", list(args, arg))
         }
         ExprKind::Chain(chain) => format!("{{{}}}", expr(chain)),
-        ExprKind::Super { args, block } => {
+        ExprKind::Super {
+            args,
+            block,
+            is_original,
+        } => {
             let args = args.as_ref();
             let args = args.map_or(String::new(), |args| format!("({})", list(args, arg)));
             let block = block.as_ref().map_or(String::new(), block_arg);
-            format!("super{args}{block}")
+            let word = if *is_original { "original" } else { "super" };
+            format!("{word}{args}{block}")
         }
         ExprKind::Index { target, args } => format!("{}[{}]", expr(target), list(args, expr)),
         ExprKind::Unary { op, value } => format!("({}{})", op.text(), expr(value)),
@@ -164,6 +169,7 @@ fn expr(e: &Expr) -> String {
             format!("module {}\n{}end", module.name, items(&module.body))
         }
         ExprKind::Extend(extend) => show_extend(extend),
+        ExprKind::Patch(patch) => show_patch(patch),
         ExprKind::Use(name) => format!("use {}", name.path.join("::")),
         ExprKind::Decorator(decorator) => show_decorator(decorator),
         ExprKind::Stub(stub) => {
@@ -494,6 +500,16 @@ fn show_extend(extend: &Extend) -> String {
     let text = show_class(&extend.class);
     let body = text.split_once('\n').expect("the first line is the header");
     format!("extend {}{name}\n{}", extend.ty.path.join("::"), body.1)
+}
+
+fn show_patch(patch: &Patch) -> String {
+    let until = patch.until.as_ref();
+    let until = until.map_or(String::new(), |until| {
+        format!(", until: {:?}", until.version)
+    });
+    let text = show_class(&patch.class);
+    let body = text.split_once('\n').expect("the first line is the header");
+    format!("patch {}{until}\n{}", patch.class.name, body.1)
 }
 
 /// Fields and methods on separate lines: first all fields, then all methods, then the rest.
@@ -1879,7 +1895,6 @@ fn names_what_it_cannot_do_yet() {
             "types in parentheses after the name of an actor",
         ),
         ("actor Cache\n  include Named\nend", "`include` in an actor"),
-        ("module A\n  patch Http::Url\n  end\nend", "`patch`"),
         ("private def f\nend", "`private`"),
         (
             "->((a, b)) { a }",
@@ -6643,5 +6658,77 @@ fn cut_rust_def() {
     for end in 0..=source.len() {
         let _ = parse(&source[..end]);
         let _ = parse(&source[end..]);
+    }
+}
+
+#[test]
+fn patches() {
+    let source = "# Why\npatch Http::Client, until: \"1.4.0\"\n  # What\n  private def a(b : Int) : Int raises E\n    original + original(b) + original(b) { |x| x }\n  rescue e : E\n    original.size\n  end\n\n  def self.open\n    puts \"#{original}\"\n  end\nend";
+    check(
+        source,
+        "patch Http::Client, until: \"1.4.0\"\n  private def a(b : Int) : Int raises E { begin { \
+         ((original + original($b)) + original($b) {|x| $x }) } rescue $e : E { original.size() } }\n  \
+         def self.open() { puts(<#{original}>) }\nend",
+    );
+    check(
+        "patch = 1\noriginal = 2\nuntil_now = 3\npatch + original",
+        "patch = 1; original = 2; until_now = 3; ($patch + $original)",
+    );
+}
+
+#[test]
+fn wrong_patches() {
+    let body = "\n  def a\n  end\nend";
+    for (header, at) in [
+        ("patch Http::Client, until: 1.4", "1.4"),
+        ("patch Http::Client, until: \"1.#{x}\"", "\"1.#{x}\""),
+        ("patch Http::Client, since: \"1.4.0\"", "since"),
+        ("patch Http::Client, \"1.4.0\"", "\"1.4.0\""),
+        ("patch Array(Int)", "("),
+    ] {
+        let source = format!("{header}{body}");
+        let found = parse(&source).unwrap_err().remove(0);
+        assert!(
+            source[found.span.start..].starts_with(at),
+            "{header}: {found:?}"
+        );
+        if header.contains("until") {
+            assert!(found.message.contains("until: \"1.4.0\""), "{found:?}");
+        }
+    }
+    for line in [
+        "total : Int = 0",
+        "include Cache",
+        "LIMIT = 1",
+        "private",
+        "rust def b : Int",
+        "class A\n  end",
+    ] {
+        let source = format!("patch Http::Client\n  {line}{body}");
+        let found = parse(&source).unwrap_err().remove(0);
+        assert!(
+            source[found.span.start..].starts_with(line),
+            "{line}: {found:?}"
+        );
+    }
+    let message = error("patch Http::Client\nend");
+    assert!(message.contains("no method in this patch"), "{message}");
+    let message = error("patch Http::Client\n  def a\n    original { 1 }\n  end\nend");
+    assert!(message.contains("`original(...) { ... }`"), "{message}");
+}
+
+#[test]
+fn places_of_patches() {
+    let patch = "patch Http::Url\n  def a\n  end\nend";
+    for around in ["module A", "class A", "def a", "if true", "mixin A"] {
+        let source = format!("{around}\n{patch}\nend");
+        let found = parse(&source).unwrap_err().remove(0);
+        assert_eq!(found.span.start, around.len() + 1, "{found:?}");
+        assert!(
+            found
+                .message
+                .contains("`patch` is only allowed directly in a file"),
+            "{found:?}"
+        );
     }
 }

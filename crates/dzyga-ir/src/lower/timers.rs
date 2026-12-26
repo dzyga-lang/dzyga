@@ -3,7 +3,7 @@
 
 use dzyga_syntax::Span;
 use dzyga_syntax::ast::{Arg, BlockArg, ClassKind, Def, Expr, Timer, TimerCode};
-use dzyga_syntax::is_hidden;
+use dzyga_syntax::{is_hidden, plain_name};
 
 use super::library::DURATION;
 use super::scopes::ScopeId;
@@ -24,7 +24,7 @@ impl Context {
         let Some(ty) = def.params.first().and_then(|param| param.ty.as_ref()) else {
             return;
         };
-        if !is_hidden(&def.name) {
+        if !is_hidden(plain_name(&def.name)) {
             return;
         }
         let id = match self.written(scope, ty) {

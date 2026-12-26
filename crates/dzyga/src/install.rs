@@ -7,15 +7,18 @@ use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::process;
 
+use dzyga_macro::Current;
 use dzyga_spins::{Asker, Cache, Chosen, Dynamic, Lock, Request, Update, choose};
 use dzyga_syntax::{
-    Error, Sources, Spinfile, Wanted, parse_spinfile, parse_spinspec_at, wrong_address, wrong_name,
+    Error, LockedPatch, Sources, Spinfile, Wanted, parse_spinfile, parse_spinspec_at,
+    wrong_address, wrong_name,
 };
 
 use crate::project::members::{Together, find_folders, find_top, inside};
+use crate::project::patches::read_code;
 use crate::project::spins::Found;
 use crate::project::{
-    LOCK, SPINFILE, cannot_read, find_files, find_good_spins, read_text, show_once, shown_path,
+    LOCK, SPINFILE, cannot_read, find_good_spins, read_text, show_once, shown_path,
 };
 
 pub enum Task {
@@ -103,7 +106,7 @@ pub fn add_task(args: &[OsString]) -> Result<Task, String> {
     })
 }
 
-fn texts(args: &[OsString]) -> Result<Vec<String>, String> {
+pub fn texts(args: &[OsString]) -> Result<Vec<String>, String> {
     let texts = args.iter().map(|arg| {
         let text = arg.to_str().map(String::from);
         text.ok_or_else(|| format!("the argument is not UTF-8: {arg:?}"))
@@ -126,12 +129,7 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
     let mut text = old_text.clone();
     let spinfile = parse(&shown(&place), &text)?;
     let lock_place = top.join(LOCK);
-    let old = match fs::read_to_string(&lock_place) {
-        Ok(text) => Lock::parse(&text).map(Some).map_err(io::Error::other),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    };
-    let old = old.map_err(|error| cannot_read(&shown(&lock_place), &error))?;
+    let old = read_lock(&lock_place, &shown)?;
     let has_lock = old.is_some();
     let old = old.unwrap_or_default();
 
@@ -209,7 +207,8 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
             fs::read_to_string(path)
         }
     };
-    let dynamic = check_all(&projects, &mut lock, &shown, read)?;
+    let (dynamic, patches) = check_all(&projects, &mut lock, &shown, read)?;
+    lock.patches = known_patches(&old.patches, &patches);
     let new_lock = lock.text();
     for line in skipped {
         eprintln!("dzyga: {line}");
@@ -242,7 +241,7 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
     if text != old_text {
         replace(&place, &text).map_err(|error| cannot_write(&place, error))?;
     }
-    if lock.spins.is_empty() {
+    if lock.is_empty() {
         if has_lock {
             fs::remove_file(&lock_place).map_err(|error| cannot_write(&lock_place, error))?;
         }
@@ -252,6 +251,16 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
     let out = &mut io::stdout().lock();
     let printed = out.write_all(changes(&old, &lock).as_bytes());
     printed.map(|()| 0).map_err(crate::wrong_output)
+}
+
+/// `None` if there is no such file. Reports a problem itself.
+pub fn read_lock(place: &Path, shown: &dyn Fn(&Path) -> String) -> Result<Option<Lock>, ()> {
+    let lock = match fs::read_to_string(place) {
+        Ok(text) => Lock::parse(&text).map(Some).map_err(io::Error::other),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    lock.map_err(|error| cannot_read(&shown(place), &error))
 }
 
 /// The project with this root and the members of its repository. Reports a problem itself.
@@ -291,16 +300,18 @@ fn projects(
 }
 
 /// Checks every project the way the other commands do and writes to the lock which spins are
-/// dynamic. The answer is the names and the files of these. Reports a problem itself.
+/// dynamic. The answer is the names and the files of these, and patches as each project sees them.
+/// Reports a problem itself.
 fn check_all(
     projects: &[Asker],
     lock: &mut Lock,
     shown: &dyn Fn(&Path) -> String,
     read: &mut dyn FnMut(&Path) -> io::Result<String>,
-) -> Result<BTreeMap<String, String>, ()> {
+) -> Result<(BTreeMap<String, String>, Vec<Current>), ()> {
     show_once();
     let mut together = Together::default();
     let mut dynamic = BTreeMap::new();
+    let mut patches = Vec::new();
     let mut result = Ok(());
     let mut first = None;
     for project in projects {
@@ -314,8 +325,11 @@ fn check_all(
             result = Err(());
         }
         first.get_or_insert_with(|| found.sources.clone());
-        match mark_dynamic(lock, found, shown) {
-            Ok(own) => dynamic.extend(own),
+        match mark_dynamic(lock, &found, &projects[0].folder, shown) {
+            Ok((own, current)) => {
+                dynamic.extend(own);
+                patches.push(current);
+            }
             Err(()) => result = Err(()),
         }
     }
@@ -325,12 +339,32 @@ fn check_all(
         crate::project::show(&sources, errors);
         return Err(());
     }
-    Ok(dynamic)
+    Ok((dynamic, patches))
+}
+
+/// The code of patched methods for the lock. What is already there does not change: only `dzyga patch`
+/// takes a new version of a method.
+fn known_patches(old: &[LockedPatch], projects: &[Current]) -> Vec<LockedPatch> {
+    let is_needed = |patch: &&LockedPatch| {
+        projects.iter().any(|project| {
+            project.is_broken
+                || project.lost.contains(&patch.name)
+                || project.methods.iter().any(|one| one.name == patch.name)
+        })
+    };
+    let mut patches: Vec<LockedPatch> = old.iter().filter(is_needed).cloned().collect();
+    for patch in projects.iter().flat_map(|project| &project.methods) {
+        if !patches.iter().any(|known| known.name == patch.name) {
+            patches.push(patch.clone());
+        }
+    }
+    patches.sort_by(|a, b| a.name.cmp(&b.name));
+    patches
 }
 
 /// Only one command at a time can change the project. The answer has to live until the end. `None`
 /// if the system cannot lock a folder.
-fn wait_for_others(root: &Path) -> Option<File> {
+pub fn wait_for_others(root: &Path) -> Option<File> {
     let folder = File::open(root).ok()?;
     match folder.try_lock() {
         Ok(()) => return Some(folder),
@@ -346,26 +380,14 @@ fn wait_for_others(root: &Path) -> Option<File> {
 
 /// Writes to the lock which spins are dynamic. The answer is their names and files, only of those
 /// that the lock tells about. Reports what `allow_dynamic false` does not allow and other problems
-/// itself. The code of spins is only read.
+/// itself. The code of spins is only read. `top` is the root of the repository, patches are there.
 fn mark_dynamic(
     lock: &mut Lock,
-    found: Found,
+    found: &Found,
+    top: &Path,
     shown: &dyn Fn(&Path) -> String,
-) -> Result<Vec<(String, String)>, ()> {
-    let mut sources = found.sources;
-    let first = sources.files().len();
-    for (spin, folder) in found.folders.iter().enumerate() {
-        let (files, problems) = find_files(folder, None);
-        if let Some((path, error)) = problems.first() {
-            cannot_read(&shown(path), error);
-            return Err(());
-        }
-        for path in files {
-            let name = shown(&path);
-            let text = read_text(&path, &name)?;
-            sources.add_of(Some(spin), name, text);
-        }
-    }
+) -> Result<(Vec<(String, String)>, Current), ()> {
+    let (sources, first) = read_code(found, top, shown)?;
     let files = dzyga_macro::dynamic_files(&sources, first);
     let banned = dzyga_macro::banned_dynamic(&sources, &files);
     if !banned.is_empty() {
@@ -411,7 +433,8 @@ fn mark_dynamic(
         let file = sources.files()[*file].name.clone();
         Some((name, file))
     };
-    Ok(seen.into_iter().filter_map(first_file).collect())
+    let seen = seen.into_iter().filter_map(first_file).collect();
+    Ok((seen, dzyga_macro::current_patches(&sources, first)))
 }
 
 fn parse(name: &str, text: &str) -> Result<Spinfile, ()> {
@@ -453,7 +476,7 @@ fn add_line(
 }
 
 /// Writes the whole file or nothing.
-fn replace(path: &Path, text: &str) -> io::Result<()> {
+pub fn replace(path: &Path, text: &str) -> io::Result<()> {
     // A link stays a link.
     let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let name = path.file_name().unwrap_or_default().to_string_lossy();

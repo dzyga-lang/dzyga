@@ -154,6 +154,7 @@ fn remove_checks(body: &mut [Expr]) {
             ExprKind::Def(def) => of_def(def),
             ExprKind::Class(class) => of_class(class),
             ExprKind::Extend(extend) => of_class(&mut extend.class),
+            ExprKind::Patch(patch) => of_class(&mut patch.class),
             ExprKind::Module(module) => remove_checks(&mut module.body),
             _ => {}
         }
