@@ -39,6 +39,7 @@ pub fn console() -> Result<u8, ()> {
             folder: project::current(),
             spins: Vec::new(),
             crates: Vec::new(),
+            unknown: Vec::new(),
         },
     };
     let stdin = io::stdin();

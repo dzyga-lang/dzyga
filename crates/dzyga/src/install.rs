@@ -1,20 +1,21 @@
 //! The `dzyga install` and `dzyga add` commands: the only ones that download spins.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::process;
 
-use dzyga_spins::{Cache, Chosen, Dynamic, Lock, Request, Update, choose};
+use dzyga_spins::{Asker, Cache, Chosen, Dynamic, Lock, Request, Update, choose};
 use dzyga_syntax::{
     Error, Sources, Spinfile, Wanted, parse_spinfile, parse_spinspec_at, wrong_address, wrong_name,
 };
 
+use crate::project::members::{Together, find_folders, find_top, inside};
 use crate::project::spins::Found;
 use crate::project::{
-    LOCK, SPINFILE, cannot_read, find_files, find_good_spins, read_text, shown_path,
+    LOCK, SPINFILE, cannot_read, find_files, find_good_spins, read_text, show_once, shown_path,
 };
 
 pub enum Task {
@@ -110,19 +111,21 @@ fn texts(args: &[OsString]) -> Result<Vec<String>, String> {
     texts.collect()
 }
 
-/// Does everything in the project with this root and returns the exit code. Reports a problem
-/// itself, and then `Spinfile` and `Spinfile.lock` stay as they were.
+/// Does everything in the project with this root, and in its whole repository if there is one.
+/// Returns the exit code. Reports a problem itself, and then `Spinfile` and `Spinfile.lock` stay as they were.
 pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
     let current = crate::project::current();
     let shown = |path: &Path| shown_path(path, current.as_deref());
     let fail = |problem: String| eprintln!("dzyga: {problem}");
     let place = root.join(SPINFILE);
+    let top = find_top(root, None, &mut |path| fs::read_to_string(path));
+    let top = top.as_deref().unwrap_or(root);
     // Until the end: another command would write its files over these.
-    let _alone = wait_for_others(root);
+    let _alone = wait_for_others(top);
     let old_text = read_text(&place, &shown(&place))?;
     let mut text = old_text.clone();
-    let mut spinfile = parse(&shown(&place), &text)?;
-    let lock_place = root.join(LOCK);
+    let spinfile = parse(&shown(&place), &text)?;
+    let lock_place = top.join(LOCK);
     let old = match fs::read_to_string(&lock_place) {
         Ok(text) => Lock::parse(&text).map(Some).map_err(io::Error::other),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -153,12 +156,18 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
             return Err(());
         }
         text = add_line(&old_text, &spinfile, name, version.as_deref(), address);
-        spinfile = parse(&shown(&place), &text)?;
+        parse(&shown(&place), &text)?;
     }
+    let projects = projects(top, &shown, &mut |path| {
+        if *path == place {
+            Ok(text.clone())
+        } else {
+            fs::read_to_string(path)
+        }
+    })?;
     let mut cache = Cache::find().map_err(fail)?;
     let request = Request {
-        root,
-        spins: &spinfile.spins,
+        projects: &projects,
         lock: &old,
         update,
     };
@@ -166,7 +175,12 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
     if let Update::Names(names) = &request.update
         && let Some(name) = names.iter().find(|name| lock.get(name).is_none())
     {
-        fail(format!("the project has no spin `{name}` from git"));
+        let who = if projects.len() == 1 {
+            "project"
+        } else {
+            "repository"
+        };
+        fail(format!("the {who} has no spin `{name}` from git"));
         return Err(());
     }
     if let Task::Add {
@@ -186,7 +200,7 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
 
     // Everything that the other commands would find wrong.
     let new_lock = lock.text();
-    let found = find_good_spins(root, &shown, &mut |path| {
+    let read = &mut |path: &Path| {
         if *path == place {
             Ok(text.clone())
         } else if *path == lock_place {
@@ -194,8 +208,8 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
         } else {
             fs::read_to_string(path)
         }
-    })?;
-    let dynamic = mark_dynamic(&mut lock, found, &shown)?;
+    };
+    let dynamic = check_all(&projects, &mut lock, &shown, read)?;
     let new_lock = lock.text();
     for line in skipped {
         eprintln!("dzyga: {line}");
@@ -240,6 +254,80 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
     printed.map(|()| 0).map_err(crate::wrong_output)
 }
 
+/// The project with this root and the members of its repository. Reports a problem itself.
+fn projects(
+    top: &Path,
+    shown: &dyn Fn(&Path) -> String,
+    read: &mut dyn FnMut(&Path) -> io::Result<String>,
+) -> Result<Vec<Asker>, ()> {
+    let mut open = |folder: &Path| {
+        let place = folder.join(SPINFILE);
+        let text = read(&place).map_err(|error| cannot_read(&shown(&place), &error))?;
+        let spinfile = parse(&shown(&place), &text)?;
+        Ok((text, spinfile))
+    };
+    let (text, spinfile) = open(top)?;
+    let mut folders = vec![top.to_path_buf()];
+    if let Some(members) = &spinfile.members {
+        let files = &mut |path: &Path| fs::read_to_string(path);
+        let (found, errors) = find_folders(top, members, files);
+        if !errors.is_empty() {
+            show(&shown(&top.join(SPINFILE)), &text, errors);
+            return Err(());
+        }
+        folders.extend(found);
+    }
+    let mut projects = Vec::new();
+    for folder in folders {
+        let spins = open(&folder)?.1.spins;
+        let name = inside(top, &folder);
+        projects.push(Asker {
+            name,
+            folder,
+            spins,
+        });
+    }
+    Ok(projects)
+}
+
+/// Checks every project the way the other commands do and writes to the lock which spins are
+/// dynamic. The answer is the names and the files of these. Reports a problem itself.
+fn check_all(
+    projects: &[Asker],
+    lock: &mut Lock,
+    shown: &dyn Fn(&Path) -> String,
+    read: &mut dyn FnMut(&Path) -> io::Result<String>,
+) -> Result<BTreeMap<String, String>, ()> {
+    show_once();
+    let mut together = Together::default();
+    let mut dynamic = BTreeMap::new();
+    let mut result = Ok(());
+    let mut first = None;
+    for project in projects {
+        let Ok(found) = find_good_spins(&project.folder, shown, read) else {
+            result = Err(());
+            continue;
+        };
+        let errors = together.add(&found.sources, &found.folders, &found.unknown, shown);
+        if !errors.is_empty() {
+            crate::project::show(&found.sources, errors);
+            result = Err(());
+        }
+        first.get_or_insert_with(|| found.sources.clone());
+        match mark_dynamic(lock, found, shown) {
+            Ok(own) => dynamic.extend(own),
+            Err(()) => result = Err(()),
+        }
+    }
+    result?;
+    let errors = together.end();
+    if let Some(sources) = first.filter(|_| !errors.is_empty()) {
+        crate::project::show(&sources, errors);
+        return Err(());
+    }
+    Ok(dynamic)
+}
+
 /// Only one command at a time can change the project. The answer has to live until the end. `None`
 /// if the system cannot lock a folder.
 fn wait_for_others(root: &Path) -> Option<File> {
@@ -281,9 +369,7 @@ fn mark_dynamic(
     let files = dzyga_macro::dynamic_files(&sources, first);
     let banned = dzyga_macro::banned_dynamic(&sources, &files);
     if !banned.is_empty() {
-        for error in banned {
-            eprintln!("{}", error.render(&sources));
-        }
+        crate::project::show(&sources, banned);
         return Err(());
     }
     let is_dynamic = |spin: usize| files.iter().any(|(own, _)| *own == spin);

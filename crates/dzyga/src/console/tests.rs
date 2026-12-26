@@ -28,6 +28,7 @@ fn run(lines: &[&'static str]) -> (String, String, u8) {
         folder: None,
         spins: Vec::new(),
         crates: Vec::new(),
+        unknown: Vec::new(),
     };
     let mut terminal = Terminal(lines.iter().copied().collect());
     let (mut out, mut errors) = (Vec::new(), Vec::new());

@@ -1,8 +1,8 @@
 //! Scenarios of the `spinfile` spec about the text of the file.
 
 use dzyga_syntax::{
-    Error, Origin, Sources, Style, Version, Wanted, hide_tokens, is_same_address, module_of,
-    parse_spinfile, parse_spinspec_at,
+    Error, Origin, Sources, Style, Version, Wanted, find_members, hide_tokens, is_same_address,
+    module_of, parse_spinfile, parse_spinspec_at,
 };
 
 /// All errors in the form in which the command shows them.
@@ -659,6 +659,87 @@ fn allow_dynamic_twice() {
     }
 }
 
+// Members of a repository
+
+const MEMBERS: &str = "`members \"apps/*\"`";
+
+#[test]
+fn members() {
+    let source = "dzyga \"0.1\"\nmembers \"apps/*\", # ours\n  \"tools/cli\"\nspin \"http\", path: \"../http\"\n";
+    let found = parse_spinfile(source).unwrap();
+    assert_eq!(found.spins.len(), 1);
+    let members = found.members.unwrap();
+    let paths: Vec<&str> = members.paths.iter().map(|path| &*path.text).collect();
+    assert_eq!(paths, ["apps/*", "tools/cli"]);
+    let has = |folder: &str| {
+        let parts: Vec<&str> = folder.split('/').collect();
+        members.paths.iter().any(|path| path.has(&parts))
+    };
+    for (folder, expected) in [
+        ("apps/web", true),
+        ("tools/cli", true),
+        ("apps", false),
+        ("apps/web/plugin", false),
+        ("apps/.old", false),
+        ("tools/web", false),
+        ("libs/web", false),
+    ] {
+        assert_eq!(has(folder), expected, "{folder}");
+    }
+}
+
+#[test]
+fn wrong_members() {
+    for (args, code) in [
+        ("apps", "apps"),
+        ("[\"apps/*\"]", "["),
+        ("\"#{x}\"", "\"#{x}\""),
+        ("\"apps/*\" \"tools\"", "\"tools\""),
+        ("\"apps/*\", 1", "1"),
+        ("\"apps/*\",", ","),
+        ("\"\"", "\"\""),
+    ] {
+        let source = format!("members {args}");
+        let column = source.rfind(code).unwrap() + 1;
+        check_error(&source, (1, column), code, &[MEMBERS]);
+    }
+    check_error("members", (1, 1), "members", &[MEMBERS]);
+}
+
+#[test]
+fn wrong_paths_of_members() {
+    for (path, part) in [
+        ("../apps/*", "not inside"),
+        ("apps/../../x", "not inside"),
+        ("/apps", "not inside"),
+        ("apps/", "`apps/*`"),
+        ("apps//web", "`apps/*`"),
+        ("./apps", "`apps/*`"),
+        (".", "`apps/*`"),
+        ("apps/**", "`apps/*`"),
+        ("apps/web-*", "`apps/*`"),
+    ] {
+        let code = format!("\"{path}\"");
+        check_error(&format!("members {code}"), (1, 9), &code, &[path, part]);
+    }
+}
+
+#[test]
+fn members_twice() {
+    let source = "members \"apps/*\"\nmembers \"apps/*\"";
+    check_error(source, (2, 1), "members \"apps/*\"", &["already exist"]);
+}
+
+/// Mistakes in other commands do not hide the members.
+#[test]
+fn members_of_a_broken_spinfile() {
+    let found = |source: &str| find_members(source).map(|read| read.map(|all| all.paths.len()));
+    assert_eq!(found("dzyga \"0.2\"\nmembers \"a\", \"b\"\n"), Some(Ok(2)));
+    assert_eq!(found("puts 'x\nmembers \"a\"\n"), Some(Ok(1)));
+    assert!(matches!(found("members 1"), Some(Err(_))));
+    assert_eq!(found("dzyga \"0.1\"\n# members \"a\"\n"), None);
+}
+
 // Other commands
 
 #[test]
@@ -669,7 +750,7 @@ fn other_code() {
         "def f",
         "\"0.1\"",
         "Dzyga \"0.1\"",
-        "members \"a\"",
+        "member \"a\"",
         "config App",
         "end",
     ] {
@@ -727,7 +808,12 @@ fn strange_spinfile() {
 
 #[test]
 fn own_style() {
-    let style = |source: &str| parse_spinfile(source).expect(source).format;
+    let style = |source: &str| {
+        parse_spinfile(source)
+            .expect(source)
+            .format
+            .unwrap_or_default()
+    };
     assert_eq!(style("dzyga \"0.1\""), Style::default());
     assert_eq!(style("format do\nend"), Style::default());
     let found =
