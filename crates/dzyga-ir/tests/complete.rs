@@ -69,3 +69,11 @@ fn all_methods_and_only_them() {
         }
     }
 }
+
+#[test]
+fn try_is_not_offered() {
+    let console = Console::open(&[], &Sources::default()).console.unwrap();
+    let names = console.names(None);
+    assert!(names.contains(&"rescue".to_string()), "{names:?}");
+    assert!(!names.contains(&"try".to_string()), "{names:?}");
+}

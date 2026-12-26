@@ -5148,6 +5148,8 @@ fn try_from_old_code() {
         ("x = try case n\nin 1 then 2\nend", "1:5"),
         ("x = try if a then 1 else 2 end", "1:5"),
         ("x = try super", "1:5"),
+        ("x = try @a", "1:5"),
+        ("x = try unless a then 1 else 2 end", "1:5"),
         // Methods that call a block.
         (
             "decorator d\n  around do |call|\n    try call.run\n  end\nend",

@@ -5727,7 +5727,7 @@ impl Parser<'_> {
         let is_old = name == "try"
             && !self.locals.iter().any(|local| local == name)
             && !self.is_field(name)
-            && (self.value_follows(self.pos) || self.whole_if_follows());
+            && (self.value_follows(self.pos) || self.at_op(Op::At) || self.whole_if_follows());
         if is_old {
             return self.ruby_call(self.tokens[self.pos - 1].span);
         }
