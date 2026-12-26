@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 
-use dzyga_syntax::ast::{BlockArg, Borrow, Def, Expr, ExprKind, Param, Type, TypeKind};
+use dzyga_syntax::ast::{BlockArg, Borrow, ClassKind, Def, Expr, ExprKind, Param, Type, TypeKind};
 use dzyga_syntax::{Error, Span, no_borrow};
 
 use super::classes::BUILTIN_TYPES;
@@ -999,6 +999,45 @@ impl Builder<'_> {
         in_command && place.is_some_and(|place| span.start < place.end)
     }
 
+    /// `x.hash` where the type of `x` has no own `hash` is always the built-in one. A subclass, or
+    /// what stands for `T`, can have a field with this name and any type.
+    pub fn ready_hash(&self, kind: InstrKind) -> InstrKind {
+        let inner = match &kind {
+            InstrKind::Place(read) => read,
+            kind => kind,
+        };
+        let (receiver, name) = match inner {
+            InstrKind::Method {
+                receiver,
+                name,
+                bang: false,
+                args,
+                written,
+                block: None,
+            } if args.is_empty() && written.labels.is_empty() => (*receiver, name),
+            InstrKind::Member { object, name, .. } => (*object, name),
+            _ => return kind,
+        };
+        if self.is_dynamic || &**name != "hash" {
+            return kind;
+        }
+        let is_ready = match self.f.vars[receiver].ty {
+            Ty::Param(_) | Ty::Error(None) => true,
+            Ty::Class(id) | Ty::Mixin(id) | Ty::Error(Some(id)) => {
+                let class = &self.cx.classes[id];
+                class.kind != ClassKind::Actor
+                    && class.field(name).is_none()
+                    && class.signature(name).is_none()
+            }
+            _ => false,
+        };
+        if is_ready {
+            InstrKind::Hash(receiver)
+        } else {
+            kind
+        }
+    }
+
     /// The class and the number of the `let` that the instruction reads.
     fn read_let(&self, kind: &InstrKind) -> Option<(ClassId, FieldId)> {
         let (class, field) = match kind {
@@ -1120,6 +1159,11 @@ impl Builder<'_> {
         {
             // What stands for `T` must have it too.
             self.cx.key_problem(self.f.vars[*receiver].ty);
+        }
+        if let InstrKind::Hash(value) = inner
+            && let ty @ Ty::Param(_) = self.f.vars[*value].ty
+        {
+            self.cx.key_problem(ty);
         }
         let new = match self.read_variable(inner) {
             Some(key) if self.is_sure(key) => self.cx.without_nil(new),

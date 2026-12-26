@@ -1793,6 +1793,7 @@ impl<'a> Builder<'a> {
 
     /// Code after `return`, `break`, `next` and `raise` is checked but does not get into the IR.
     fn emit_to(&mut self, target: VarId, kind: InstrKind, span: Span) {
+        let kind = self.ready_hash(kind);
         if self.f.blocks[self.f.current].end.is_none() {
             self.set_type(target, &kind, span);
             if self.is_sent(&kind) {

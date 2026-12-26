@@ -306,6 +306,66 @@ page = Page.new(hash: \"abc\")
 }
 
 #[test]
+fn field_with_the_name_hash_where_only_the_parent_is_known() {
+    let source = "class A
+  name : String
+end
+class B < A
+  hash : String = \"h\"
+end
+class C < A
+  private hash : Int = 7
+end
+def of(a : A) : Int
+  a.hash
+end
+def any(a : T) : Int forall T
+  a.hash
+end
+def maybe(a : A?) : Int?
+  a?.hash
+end
+def text(a : A) : String
+  a.hash.to_s
+end
+b = B.new(name: \"x\")
+c = C.new(name: \"x\")
+puts b.hash, of(b) == any(b), maybe(b) == of(b), text(b) == of(b).to_s
+both : Array(A) = [b, c]
+puts both.map(&:hash) == [of(b), of(c)], of(c) == 7
+puts Set[b].include?(b), {b => 1}[b]
+";
+    check(source, "h\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\n1\n");
+}
+
+#[test]
+fn field_with_the_name_hash_where_only_the_mixin_is_known() {
+    let source = "mixin Tagged
+  def tag : Int
+    self.hash
+  end
+end
+struct Page
+  include Tagged
+  hash : String
+end
+def of(a : Tagged) : Int
+  a.hash
+end
+error Bad
+  hash : String
+end
+def code(e : Error) : Int
+  e.hash
+end
+page = Page.new(hash: \"abc\")
+bad = Bad.new(message: \"m\", hash: \"q\")
+puts page.hash, page.tag == of(page), bad.hash, code(bad) == code(bad)
+";
+    check(source, "abc\ntrue\nq\ntrue\n");
+}
+
+#[test]
 fn hash_calls_itself() {
     for body in ["self.hash", "(self, 1).hash"] {
         let source = format!("class A\n  def hash : Int\n    {body}\n  end\nend\nA.new.hash");
