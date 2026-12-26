@@ -4,6 +4,7 @@
 //!
 //! What cannot be copied yet stays as it was: `check` in `dzyga-native` tells about it.
 
+mod objects;
 mod plan;
 mod splice;
 
@@ -14,7 +15,7 @@ use std::rc::Rc;
 use dzyga_syntax::{Error, Span};
 
 use self::plan::{Loaded, Shape};
-use crate::changes::{method, shown, visit};
+use crate::changes::{class as struct_of, heirs_in, method, shown, visit_with};
 use crate::structs::Use;
 use crate::types::{Unsupported, own_operator, type_name};
 use crate::{
@@ -56,6 +57,9 @@ pub fn copy_generic(program: &Program, unsupported: &[Unsupported]) -> Copied {
         growing: HashSet::new(),
         classes: BTreeMap::new(),
         named: HashMap::new(),
+        names: HashMap::new(),
+        created: BTreeSet::new(),
+        asked: Vec::new(),
         errors: Vec::new(),
     };
     while let Some(id) = copies.queue.pop() {
@@ -75,6 +79,9 @@ struct Copy {
     /// grow through it.
     caller: Option<FuncId>,
 }
+
+/// The name of a method and what stands for its `forall`.
+type Named = (Rc<str>, Rc<[Ty]>);
 
 /// A method in a class or in its copy.
 type Place = (ClassId, usize);
@@ -99,8 +106,39 @@ struct Copies<'a> {
     /// Classes where a method is another function now.
     classes: BTreeMap<ClassId, Class>,
     /// Copies of methods with their own `forall` stand in the class under new names.
-    named: HashMap<(ClassId, FuncId), usize>,
+    named: HashMap<(ClassId, Rc<str>), usize>,
+    /// These names: heirs have other functions under the same one.
+    names: HashMap<Named, Rc<str>>,
+    /// Classes whose objects the program makes.
+    created: BTreeSet<ClassId>,
+    /// What the program does with objects whose class is known only when it runs. A new class in
+    /// `created` answers all of it.
+    asked: Vec<(At, Ask)>,
     errors: Vec<Error>,
+}
+
+/// The code that needs something: its copy and the place.
+#[derive(Clone, Copy)]
+struct At {
+    id: FuncId,
+    span: Span,
+}
+
+/// What an object must be able to do.
+#[derive(Clone)]
+enum Ask {
+    /// A method of this class or of its heir.
+    Method {
+        class: ClassId,
+        name: Rc<str>,
+        count: usize,
+        written: Written,
+        forall: Option<(Params, Rc<[Ty]>)>,
+    },
+    /// `to_s` or `==` of everything inside a value of this type.
+    Inside(Ty, &'static str),
+    /// The same for the fields of the object.
+    Fields(ClassId, &'static str),
 }
 
 impl<'a> Copies<'a> {
@@ -170,10 +208,15 @@ impl<'a> Copies<'a> {
                 InstrKind::Field { object, class, .. }
                 | InstrKind::SetField { object, class, .. }
                 | InstrKind::ParentPlace { object, class, .. } => (class, Some(vars[*object].ty)),
+                InstrKind::Build { class, .. } => (class, Some(vars[instr.target].ty)),
+                InstrKind::Seed { class, .. } => {
+                    let ty = known.replace(types, Ty::Class(*class));
+                    (class, Some(ty))
+                }
                 _ => continue,
             };
-            if let Some(Ty::Struct(id)) = ty
-                && types.base(id) == *class
+            if let Some(Ty::Struct(id) | Ty::Class(id)) = ty.map(|ty| types.without_nil(ty))
+                && let Some(id) = self.program.classes.as_ancestor(id, *class)
             {
                 *class = id;
             }
@@ -183,23 +226,33 @@ impl<'a> Copies<'a> {
     fn look_at(&mut self, caller: &Caller, kind: &mut InstrKind) {
         if let Some(value) = shown(self.program, caller.function, kind) {
             let ty = caller.function.vars[value].ty;
-            for class in self.structs_inside([ty], Some("to_s")) {
-                self.operator(caller, class, |class| class.method("to_s"));
-            }
-            return;
+            return self.ask(caller, Ask::Inside(ty, "to_s"));
         }
         match kind {
             InstrKind::New(id) => {
-                let (class, args) = (
-                    &self.program.classes[*id],
-                    self.types().args(Ty::Struct(*id)),
-                );
+                let class = &self.program.classes[*id];
+                let args = self.types().args(Ty::of_class(class.kind, *id));
                 let args = args.unwrap_or_default();
                 let parts = class.params.iter().copied().zip(args.iter().copied());
-                if class.is_struct()
-                    && let Some(what) = self.wrong_type(parts)
-                {
+                if let Some(what) = self.wrong_type(parts) {
                     self.error(caller.span, &what);
+                }
+            }
+            // The object is ready only here, and its class is exact.
+            InstrKind::Ready(value) => {
+                if let Ty::Class(id) = caller.function.vars[*value].ty {
+                    self.create(caller, id);
+                }
+            }
+            InstrKind::Plain(value) => {
+                if let Ty::Class(id) = caller.function.vars[*value].ty {
+                    self.ask(caller, Ask::Fields(id, "to_s"));
+                }
+            }
+            InstrKind::SetName { object, name, .. } => {
+                if let Ty::Class(class) = caller.function.vars[*object].ty {
+                    let name = format!("{name}=").into();
+                    self.ask_method(caller, class, name, 1);
                 }
             }
             InstrKind::Variant { of, .. } => {
@@ -215,11 +268,11 @@ impl<'a> Copies<'a> {
                 func, args, block, ..
             } if block.is_none() && !Program::is_builtin(*func) => {
                 if let Some(known) = self.known_in_call(caller, *func, args) {
-                    *func = self.reach(caller, *func, known);
+                    *func = self.reach(caller.at(), *func, known);
                 }
             }
             InstrKind::Call { func, .. } if !Program::is_builtin(*func) => {
-                self.reach(caller, *func, Known::default());
+                self.reach(caller.at(), *func, Known::default());
             }
             InstrKind::Method { block: Some(_), .. } => {}
             InstrKind::Method { .. } | InstrKind::Member { .. } => {
@@ -231,9 +284,7 @@ impl<'a> Copies<'a> {
                 ..
             } => {
                 let ty = caller.function.vars[*left].ty;
-                for class in self.structs_inside([ty], Some("==")) {
-                    self.operator(caller, class, |class| class.method("=="));
-                }
+                self.ask(caller, Ask::Inside(ty, "=="));
             }
             InstrKind::Binary { op, left, .. } => {
                 let op = *op;
@@ -312,9 +363,167 @@ impl<'a> Copies<'a> {
         Some(known)
     }
 
+    /// The program makes objects of this class.
+    fn create(&mut self, caller: &Caller, id: ClassId) {
+        let program = self.program;
+        let class = &program.classes[id];
+        // There is an error about it already.
+        if !self.types().is_plain(Ty::Class(id)) || !self.created.insert(id) {
+            return;
+        }
+        let at = caller.at();
+        let mut own = class.class_methods.iter();
+        let has_new = own.any(|method| &*method.name == "new");
+        let lazy = class.fields.iter().filter_map(|field| field.lazy);
+        let defaults = class.fields.iter().filter_map(|field| field.default);
+        let defaults = defaults.filter(|_| has_new);
+        let all = class.invariants.iter().copied().chain(lazy).chain(defaults);
+        for func in all {
+            if let Some(known) = self.known_in_method(id, func) {
+                let copy = self.reach(at, func, known);
+                self.set_function(id, func, copy);
+            }
+        }
+        if has_new {
+            for field in &class.fields {
+                if let Some(setter) = class.setter(&field.name) {
+                    self.operator(at, id, setter);
+                }
+            }
+        }
+        for (at, ask) in self.asked.clone() {
+            self.answer(at, &ask, Some(id));
+        }
+    }
+
+    /// Puts a copy where the class had this function with its value of a field or `invariant`.
+    fn set_function(&mut self, id: ClassId, func: FuncId, copy: FuncId) {
+        if copy == func {
+            return;
+        }
+        let class = self.class(id);
+        let fields = class.fields.iter_mut();
+        let own = fields.flat_map(|field| [&mut field.lazy, &mut field.default]);
+        let own = own.flatten().chain(&mut class.invariants);
+        own.filter(|own| **own == func).for_each(|own| *own = copy);
+    }
+
+    fn ask(&mut self, caller: &Caller, ask: Ask) {
+        let at = caller.at();
+        self.answer(at, &ask, None);
+        self.asked.push((at, ask));
+    }
+
+    fn ask_method(&mut self, caller: &Caller, class: ClassId, name: Rc<str>, count: usize) {
+        let written = Written::default();
+        let ask = Ask::Method {
+            class,
+            name,
+            count,
+            written,
+            forall: None,
+        };
+        self.ask(caller, ask);
+    }
+
+    /// Finds the methods for this. `new` is set if only this class has been added since.
+    fn answer(&mut self, at: At, ask: &Ask, new: Option<ClassId>) {
+        let program = self.program;
+        let heirs = |copies: &Self, class: ClassId| -> Vec<ClassId> {
+            let heirs = heirs_in(program, &copies.created, class);
+            heirs
+                .filter(|id| new.is_none_or(|new| *id == new))
+                .collect()
+        };
+        match ask {
+            Ask::Method {
+                class,
+                name,
+                count,
+                written,
+                forall,
+            } => {
+                for id in heirs(self, *class) {
+                    let mut methods = program.classes[id].methods.iter();
+                    let found = methods.position(|method| method.name == *name);
+                    if let Some(found) = found {
+                        self.reach_method(at, (id, found), (*count, written), forall.clone());
+                    }
+                }
+            }
+            Ask::Inside(ty, name) => self.inside(at, [*ty], name),
+            Ask::Fields(class, name) => {
+                for id in heirs(self, *class) {
+                    let fields = program.classes[id].fields.iter();
+                    self.inside(at, fields.map(|field| field.ty), name);
+                }
+            }
+        }
+    }
+
+    fn inside(&mut self, at: At, types: impl IntoIterator<Item = Ty>, name: &str) {
+        for class in self.structs_inside(types, Some(name)) {
+            if let Some(method) = self.program.classes[class].method(name) {
+                self.operator(at, class, method);
+            }
+        }
+    }
+
+    /// `x.name(...)` or `x.name` where `x` is an object.
+    fn look_at_object(&mut self, caller: &Caller, class: ClassId, kind: &mut InstrKind) {
+        let (name, count, written) = match kind {
+            InstrKind::Method {
+                name,
+                args,
+                written,
+                ..
+            } => (name, args.len(), written.clone()),
+            InstrKind::Member { name, .. } => (name, 0, Written::default()),
+            _ => return,
+        };
+        // Its code does not matter: it is not supported yet.
+        if &**name == "hash" {
+            return;
+        }
+        let method = self.program.classes[class].method(name);
+        let mut forall = None;
+        let old = name.clone();
+        if let Some(method) = method.filter(|method| !method.forall.is_empty()) {
+            let Some(args) = given_forall(caller, self.types()) else {
+                return;
+            };
+            *name = self.name_with(&old, &args);
+            forall = Some((method.forall.clone(), args));
+        }
+        let ask = Ask::Method {
+            class,
+            name: old,
+            count,
+            written,
+            forall,
+        };
+        self.ask(caller, ask);
+    }
+
+    /// The name of a method with these types in `forall`. No program can write it.
+    fn name_with(&mut self, name: &Rc<str>, args: &Rc<[Ty]>) -> Rc<str> {
+        let next = self.names.len();
+        let new = self.names.entry((name.clone(), args.clone()));
+        new.or_insert_with(|| format!("{name} {next}").into())
+            .clone()
+    }
+
     /// `x.name(...)` or `x.name` where `x` is a struct.
     fn look_at_method(&mut self, caller: &Caller, kind: &mut InstrKind) {
         let program = self.program;
+        if let InstrKind::Method {
+            receiver: object, ..
+        }
+        | InstrKind::Member { object, .. } = kind
+            && let Ty::Class(class) = caller.function.vars[*object].ty
+        {
+            return self.look_at_object(caller, class, kind);
+        }
         let Some((id, class, Use::Method(found))) = method(program, caller.function, kind) else {
             return;
         };
@@ -323,14 +532,41 @@ impl<'a> Copies<'a> {
         if &*method.name == "hash" {
             return;
         }
-        let Some(mut known) = self.known_in_method(id, method.func) else {
-            return;
-        };
         let none = Written::default();
         let (count, written) = match &*kind {
-            InstrKind::Method { args, written, .. } => (args.len(), written),
-            _ => (0, &none),
+            InstrKind::Method { args, written, .. } => (args.len(), written.clone()),
+            _ => (0, none),
         };
+        let mut forall = None;
+        if !method.forall.is_empty() {
+            let Some(args) = given_forall(caller, self.types()) else {
+                return;
+            };
+            forall = Some((method.forall.clone(), args));
+        }
+        let place = (id, found);
+        let Some(place) = self.reach_method(caller.at(), place, (count, &written), forall) else {
+            return;
+        };
+        if place.1 != found {
+            let new: Rc<str> = self.classes[&id].methods[place.1].name.clone();
+            if let InstrKind::Method { name, .. } | InstrKind::Member { name, .. } = kind {
+                *name = new;
+            }
+        }
+    }
+
+    /// The method that such a call gets and the default values it needs. The result is where the
+    /// method is in the class after that.
+    fn reach_method(
+        &mut self,
+        at: At,
+        (id, found): Place,
+        (count, written): (usize, &Written),
+        forall: Option<(Params, Rc<[Ty]>)>,
+    ) -> Option<Place> {
+        let method = &self.program.classes[id].methods[found];
+        let mut known = self.known_in_method(id, method.func)?;
         // If the arguments are wrong, there is an error about it already.
         let given = arrange(&method.params, "", count, written).unwrap_or_default();
         let missing = given.iter().enumerate();
@@ -339,49 +575,43 @@ impl<'a> Copies<'a> {
             .map(|(param, _)| param)
             .collect();
         let mut place = (id, found);
-        if !method.forall.is_empty() {
-            let mut given = caller.from.given.iter();
-            let given = given.find(|(target, _)| *target == caller.target);
-            let Some((_, args)) = given.and_then(|(_, given)| given.forall.as_ref()) else {
-                return;
-            };
-            let args = args.iter();
-            let args = args.map(|ty| caller.known.replace(self.types(), *ty));
-            known.forall = Some((method.forall.clone(), args.collect()));
+        if let Some((_, args)) = forall {
+            // An heir has its own `T`.
+            known.forall = Some((method.forall.clone(), args));
         }
-        let func = self.reach(caller, method.func, known.clone());
+        let func = self.reach(at, method.func, known.clone());
         if func == method.func && known.forall.is_some() {
-            return;
+            return None;
         }
         if known.forall.is_some() {
-            place = self.named_method(place, func, &known);
-            let new: Rc<str> = self.classes[&id].methods[place.1].name.clone();
-            if let InstrKind::Method { name, .. } | InstrKind::Member { name, .. } = kind {
-                *name = new;
-            }
+            place = self.named_method(place, &known);
         }
         self.set_method(place, func);
         for param in missing {
             let Some(default) = method.params[param].default else {
                 continue;
             };
-            let copy = self.reach(caller, default, known.clone());
+            let copy = self.reach(at, default, known.clone());
             if copy != default {
                 let methods = &mut self.class(id).methods;
                 methods[place.1].params[param].default = Some(copy);
             }
         }
+        Some(place)
     }
 
     /// The method for one set of types in `forall`. No program can write its name.
-    fn named_method(&mut self, (id, method): Place, func: FuncId, known: &Known) -> Place {
-        if let Some(place) = self.named.get(&(id, func)) {
+    fn named_method(&mut self, (id, method): Place, known: &Known) -> Place {
+        let old = &self.program.classes[id].methods[method].name;
+        let args = known.forall.as_ref().map(|(_, args)| args.clone());
+        let name = self.name_with(old, &args.unwrap_or_default());
+        if let Some(place) = self.named.get(&(id, name.clone())) {
             return (id, *place);
         }
         let types = self.types();
         let class = self.class(id);
         let mut new = class.methods[method].clone();
-        new.name = format!("{} {func}", new.name).into();
+        new.name = name.clone();
         new.forall = Rc::default();
         new.result = known.replace(types, new.result);
         for param in &mut new.params {
@@ -390,7 +620,7 @@ impl<'a> Copies<'a> {
         }
         class.methods.push(new);
         let place = class.methods.len() - 1;
-        self.named.insert((id, func), place);
+        self.named.insert((id, name), place);
         (id, place)
     }
 
@@ -400,25 +630,27 @@ impl<'a> Copies<'a> {
         object: VarId,
         find: impl FnOnce(&'a Class) -> Option<&'a crate::Method>,
     ) {
-        if let Ty::Struct(id) = caller.function.vars[object].ty {
-            self.operator(caller, id, find);
+        let ty = caller.function.vars[object].ty;
+        if let Ty::Class(id) = ty {
+            if let Some(method) = find(&self.program.classes[id]) {
+                self.ask_method(caller, id, method.name.clone(), 1);
+            }
+        } else if let Some((id, class)) = struct_of(self.program, ty)
+            && let Some(method) = find(class)
+        {
+            self.operator(caller.at(), id, method);
         }
     }
 
-    fn operator(
-        &mut self,
-        caller: &Caller,
-        id: ClassId,
-        find: impl FnOnce(&'a Class) -> Option<&'a crate::Method>,
-    ) {
-        let class = &self.program.classes[id];
-        let Some(method) = find(class).filter(|method| method.forall.is_empty()) else {
+    /// A method that is called without its name.
+    fn operator(&mut self, at: At, id: ClassId, method: &'a crate::Method) {
+        if !method.forall.is_empty() {
             return;
-        };
-        let mut all = class.methods.iter();
+        }
+        let mut all = self.program.classes[id].methods.iter();
         let place = all.position(|one| std::ptr::eq(one, method));
         if let (Some(place), Some(known)) = (place, self.known_in_method(id, method.func)) {
-            let func = self.reach(caller, method.func, known);
+            let func = self.reach(at, method.func, known);
             self.set_method((id, place), func);
         }
     }
@@ -429,11 +661,13 @@ impl<'a> Copies<'a> {
         let Some(class) = text_class(program, &program.functions[func]) else {
             return Some(Known::default());
         };
-        let args = self.types().args(Ty::Struct(id))?;
+        // A method can be from the text of an ancestor: `class Names < Stack(String)`.
+        let id = program.classes.as_ancestor(id, class)?;
+        let ty = Ty::of_class(program.classes[id].kind, id);
+        let args = self.types().args(ty)?;
         let params = program.classes[class].params.clone();
         // `new` has told about a struct with a wrong type.
-        let is_fine = class == self.types().base(id) && self.types().is_plain(Ty::Struct(id));
-        is_fine.then(|| Known {
+        self.types().is_plain(ty).then(|| Known {
             class: Some((params, args)),
             ..Known::default()
         })
@@ -454,7 +688,7 @@ impl<'a> Copies<'a> {
 
     /// The function with these types that the program can reach. If there is no such copy, it is the
     /// function itself.
-    fn reach(&mut self, caller: &Caller, func: FuncId, known: Known) -> FuncId {
+    fn reach(&mut self, at: At, func: FuncId, known: Known) -> FuncId {
         let args = |part: &Option<(Params, Rc<[Ty]>)>| {
             let args = part.as_ref().map(|(_, args)| args.clone());
             args.unwrap_or_default()
@@ -493,8 +727,8 @@ impl<'a> Copies<'a> {
             return func;
         }
         // `Types` gives up when a type is too big.
-        let is_big = self.copy(caller.id).is_some() && has(Ty::Dynamic);
-        let error = if is_big || self.is_growing(caller, func) {
+        let is_big = self.copy(at.id).is_some() && has(Ty::Dynamic);
+        let error = if is_big || self.is_growing(at, func) {
             self.growing.insert(func);
             let name = &called.name;
             Some(format!(
@@ -505,12 +739,12 @@ impl<'a> Copies<'a> {
         };
         if let Some(what) = error {
             self.known.retain(|_, copy| *copy != next);
-            self.error(caller.span, &what);
+            self.error(at.span, &what);
             return func;
         }
         // Its code comes when its turn comes.
         self.functions.push(called.clone());
-        let maker = self.copy(caller.id).map(|_| caller.id);
+        let maker = self.copy(at.id).map(|_| at.id);
         self.made.push(Copy {
             from: func,
             known: Rc::new(known),
@@ -535,9 +769,9 @@ impl<'a> Copies<'a> {
     }
 
     /// Whether this function has already led to itself with other types too many times.
-    fn is_growing(&self, caller: &Caller, func: FuncId) -> bool {
+    fn is_growing(&self, at: At, func: FuncId) -> bool {
         let mut chain = 0;
-        let mut copy = self.copy(caller.id);
+        let mut copy = self.copy(at.id);
         while let Some(Copy { from, caller, .. }) = copy {
             chain += usize::from(*from == func);
             copy = caller.and_then(|id| self.copy(id));
@@ -555,8 +789,8 @@ impl<'a> Copies<'a> {
         let mut found = BTreeSet::new();
         let types: HashSet<Ty> = types.into_iter().collect();
         for ty in types {
-            visit(self.program, ty, |ty| {
-                let Ty::Struct(id) = ty else {
+            visit_with(self.program, &self.created, ty, |ty| {
+                let (Ty::Struct(id) | Ty::Class(id)) = ty else {
                     return true;
                 };
                 found.insert(id);
@@ -581,7 +815,11 @@ impl<'a> Copies<'a> {
         let written = written.filter(|class| class.is_struct() && class.params.is_empty());
         let fields = written.flat_map(|class| class.fields.iter().map(|field| field.ty));
         let all = vars.chain(constants).chain(fields);
-        let used = self.structs_inside(all, None);
+        let mut used = self.structs_inside(all, None);
+        for id in &self.created {
+            let line = std::iter::successors(Some(*id), |id| self.program.classes[*id].kin);
+            used.extend(line);
+        }
         let mut all = unsupported.to_vec();
         for (i, copy) in self.made.iter().enumerate() {
             let own = unsupported.iter().filter(|found| found.func == copy.from);
@@ -603,12 +841,19 @@ impl<'a> Copies<'a> {
         let program = Program {
             functions: self.functions,
             classes,
+            created: self.created,
             ..self.program.clone()
         };
+        // Only what everyone has looked at: the others are not supported yet.
+        let made = first_copy..program.functions.len();
+        let reached: HashSet<FuncId> = self.seen.iter().copied().chain(made).collect();
+        let lowered = objects::lower_objects(program, &reached, all);
+        let mut errors = self.errors;
+        errors.extend(lowered.errors);
         Copied {
-            program,
-            unsupported: all,
-            errors: self.errors,
+            program: lowered.program,
+            unsupported: lowered.unsupported,
+            errors,
             quiet: self.quiet,
             first_copy,
         }
@@ -627,6 +872,24 @@ struct Caller<'a> {
     /// The variable of the result.
     target: VarId,
     span: Span,
+}
+
+impl Caller<'_> {
+    fn at(&self) -> At {
+        At {
+            id: self.id,
+            span: self.span,
+        }
+    }
+}
+
+/// What the call gives for `forall` of a method.
+fn given_forall(caller: &Caller, types: &Types) -> Option<Rc<[Ty]>> {
+    let mut given = caller.from.given.iter();
+    let (_, given) = given.find(|(target, _)| *target == caller.target)?;
+    let (_, args) = given.forall.as_ref()?;
+    let args = args.iter().map(|ty| caller.known.replace(types, *ty));
+    Some(args.collect())
 }
 
 /// The class whose `T` the code uses.

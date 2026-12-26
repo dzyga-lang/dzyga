@@ -1,7 +1,7 @@
 //! Changes of structs that would be lost: which methods an instruction calls, which of them change
 //! the struct they are called on, and where that struct lies.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dzyga_syntax::Error;
 
@@ -9,7 +9,7 @@ use crate::borrow::{filled_by_star, passed};
 use crate::names::SELF;
 use crate::{
     BinaryOp, BlockId, Class, ClassId, ConstId, End, FieldId, FuncId, Function, InstrKind, Method,
-    OuterVar, Program, Ty, Use, VarId, Written, arrange, own_operator,
+    ObjectOp, OuterVar, Program, Ty, Use, VarId, Written, arrange, own_operator,
 };
 
 /// Where a struct before a dot lies.
@@ -116,6 +116,15 @@ pub fn calls(program: &Program, function: &Function, kind: &InstrKind) -> Vec<Fu
     }
     match kind {
         InstrKind::Call { func, .. } if !Program::is_builtin(*func) => vec![*func],
+        InstrKind::Object(ObjectOp::Invariant { func, .. }) => vec![*func],
+        // Fields can have an own `to_s`.
+        InstrKind::Plain(object) => {
+            let Ty::Class(id) = ty(object) else {
+                return Vec::new();
+            };
+            let fields = heirs(program, id).flat_map(|id| &program.classes[id].fields);
+            fields.flat_map(|field| texts(program, field.ty)).collect()
+        }
         InstrKind::Method { .. } | InstrKind::Member { .. } => {
             let Some((_, class, Use::Method(found))) = method(program, function, kind) else {
                 return Vec::new();
@@ -173,8 +182,13 @@ pub fn shown(program: &Program, function: &Function, kind: &InstrKind) -> Option
             ..
         } => {
             let is_array = matches!(function.vars[*value].ty, Ty::Array(_));
-            let is_field =
-                || matches!(method(program, function, kind), Some((_, _, Use::Field(_))));
+            let is_field = || match function.vars[*value].ty {
+                Ty::Class(id) => {
+                    let class = &program.classes[id];
+                    class.method(name).is_none() && class.field(name).is_some()
+                }
+                _ => matches!(method(program, function, kind), Some((_, _, Use::Field(_)))),
+            };
             let is_text = &**name == "to_s" && !is_field() || &**name == "join" && is_array;
             is_text.then_some(*value)
         }
@@ -196,15 +210,20 @@ pub fn equalities(program: &Program, ty: Ty) -> Vec<FuncId> {
 fn own_methods(program: &Program, ty: Ty, name: &str) -> Vec<FuncId> {
     let mut found = Vec::new();
     visit(program, ty, |ty| {
-        let Some((_, class)) = class(program, ty) else {
-            return true;
+        let (class, has_fields) = match ty {
+            // Without an own `==` two objects are equal only if this is one object.
+            Ty::Class(id) => (&program.classes[id], name != "=="),
+            ty => match class(program, ty) {
+                Some((_, class)) => (class, true),
+                None => return true,
+            },
         };
         match class.method(name) {
             Some(method) => {
                 found.push(method.func);
                 false
             }
-            None => true,
+            None => has_fields,
         }
     });
     found
@@ -231,30 +250,70 @@ pub fn parts(program: &Program, ty: Ty) -> Vec<Ty> {
 pub const MAX_SEEN: usize = 1000;
 
 /// Goes over this type and the types of everything that such a value leads to, each one once and
-/// without `?`. `see` tells whether to look inside.
+/// without `?`. `see` tells whether to look inside. For an object it gets the class it was made of.
 pub fn visit(program: &Program, ty: Ty, see: impl FnMut(Ty) -> bool) {
-    go_over(program, ty, true, see);
+    go_over(program, &program.created, ty, true, see);
+}
+
+/// The same, but these are the classes that have objects.
+pub(crate) fn visit_with(
+    program: &Program,
+    created: &BTreeSet<ClassId>,
+    ty: Ty,
+    see: impl FnMut(Ty) -> bool,
+) {
+    go_over(program, created, ty, true, see);
+}
+
+/// The classes of the objects that a value of this class can be.
+pub fn heirs(program: &Program, class: ClassId) -> impl Iterator<Item = ClassId> {
+    heirs_in(program, &program.created, class)
+}
+
+pub(crate) fn heirs_in<'a>(
+    program: &'a Program,
+    created: &'a BTreeSet<ClassId>,
+    class: ClassId,
+) -> impl Iterator<Item = ClassId> + 'a {
+    let is_heir = move |id: &ClassId| program.classes.as_ancestor(*id, class) == Some(class);
+    created.iter().copied().filter(is_heir)
 }
 
 /// The same only for what lies right in the value: elements of an array lie in another place.
 pub fn visit_value(program: &Program, ty: Ty, see: impl FnMut(Ty) -> bool) {
-    go_over(program, ty, false, see);
+    go_over(program, &BTreeSet::new(), ty, false, see);
 }
 
-fn go_over(program: &Program, ty: Ty, has_items: bool, mut see: impl FnMut(Ty) -> bool) {
-    let ty = program.types.without_nil(ty);
-    let mut seen = HashSet::from([ty]);
-    let mut queue = vec![ty];
+fn go_over(
+    program: &Program,
+    created: &BTreeSet<ClassId>,
+    ty: Ty,
+    has_items: bool,
+    mut see: impl FnMut(Ty) -> bool,
+) {
+    // Behind a class there can be an object of any its heir.
+    let exact = |ty: Ty| match ty {
+        Ty::Class(id) if has_items => heirs_in(program, created, id).map(Ty::Class).collect(),
+        ty => vec![ty],
+    };
+    let mut queue = exact(program.types.without_nil(ty));
+    let mut seen: HashSet<Ty> = queue.iter().copied().collect();
     while let Some(ty) = queue.pop() {
         if !see(ty) {
             continue;
         }
         let inside = match ty {
             Ty::Array(id) if has_items => vec![program.types.item(id)],
+            Ty::Class(id) if has_items => {
+                let fields = program.classes[id].fields.iter();
+                fields.map(|field| field.ty).collect()
+            }
             ty => parts(program, ty),
         };
-        for part in inside {
-            let part = program.types.without_nil(part);
+        let inside = inside
+            .into_iter()
+            .map(|part| program.types.without_nil(part));
+        for part in inside.flat_map(exact) {
             // `enum Tree(T)` with data of type `Tree(Array(T))` has no end.
             let has_end = seen.len() < MAX_SEEN || program.types.args(part).is_none();
             if has_end && seen.insert(part) {

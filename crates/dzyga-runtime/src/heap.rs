@@ -33,9 +33,10 @@ const MARK: usize = 1;
 /// `Object::shape` of a place without an object. A shape itself is always even.
 const FREE: usize = MARK;
 
-/// How many entries the stack of references has: every call adds at most one, and constants have
-/// one too. The rest is a reserve.
-const ROOTS: usize = 2 * MAX_CALLS;
+/// How many entries the stack of references has: every call adds at most two, one for its function
+/// and one for a bridge before it, see `copies/objects.rs` of `dzyga-ir`. Constants have an entry
+/// too. The rest is a reserve.
+const ROOTS: usize = 3 * MAX_CALLS;
 
 /// How to work with the objects of one kind. The compiler makes them too, see `llvm/heap.rs` of
 /// `dzyga-native`.

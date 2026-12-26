@@ -143,6 +143,7 @@ impl Code {
                 regions: Vec::new(),
                 blocks: Vec::new(),
                 inlined: Vec::new(),
+                is_bridge: false,
             },
         };
         for _ in 0..params {

@@ -2,6 +2,7 @@
 //! name, so names and parameters here must match `dzyga-native/src/llvm.rs`.
 
 pub mod arrays;
+pub mod classes;
 pub mod later;
 pub mod strings;
 

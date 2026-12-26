@@ -1,4 +1,4 @@
-//! Memory of arrays.
+//! Memory of arrays and objects.
 
 use super::*;
 
@@ -214,4 +214,30 @@ puts sum
     let few = memory("leaving_few", &source(1000), "241000\n");
     let many = memory("leaving_many", &source(200_000), "48200000\n");
     assert!(many <= few + 2, "{few} MB and {many} MB");
+}
+
+/// The same program with a different number of passes takes the same memory.
+#[track_caller]
+fn stays_small(name: &str, code: &str, [few, many]: [u32; 2]) {
+    let sizes = [few, many].map(|count| {
+        let source = code.replace("COUNT", &count.to_string());
+        memory(&format!("{name}_{count}"), &source, &format!("{count}\n"))
+    });
+    assert!(sizes[1] <= sizes[0] + 8, "{sizes:?} MB");
+}
+
+#[test]
+fn memory_of_objects_is_used_again() {
+    let class = "class User\n  name : String\n  tags : Array(Int)\nend\n";
+    let code = "sum = 0\nfor i in 0...COUNT\n  user = User.new(name: \"user #{i}\", tags: [i, 2])\n  \
+                sum += user.tags.size - 1\nend\nputs sum";
+    stays_small("objects", &format!("{class}{code}"), [100_000, 5_000_000]);
+}
+
+#[test]
+fn rings_are_freed() {
+    let class = "class Pair\n  writable other : Pair? = nil\n  n : Int = 1\nend\n";
+    let code = "sum = 0\nfor i in 0...COUNT\n  a = Pair.new\n  b = Pair.new(other: a)\n  a.other = b\n  \
+                sum += b.n\nend\nputs sum";
+    stays_small("rings", &format!("{class}{code}"), [100_000, 3_000_000]);
 }
