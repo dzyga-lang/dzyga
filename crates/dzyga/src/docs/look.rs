@@ -255,7 +255,7 @@ impl<'a> Docs<'a> {
         let ty = seen.types.from(span.start, span.end);
         let mut entries = self.bare(name, &around);
         if entries.is_empty() {
-            entries = self.from_use(name, file.start);
+            entries = self.used_macros(name, file.start);
         }
         found(entries, ty)
             // `puts` gives nothing useful.
@@ -475,7 +475,7 @@ impl<'a> Docs<'a> {
     }
 
     /// The macros with this name from `use` in this file.
-    fn from_use(&self, name: &str, file: usize) -> Vec<&Entry<'a>> {
+    fn used_macros(&self, name: &str, file: usize) -> Vec<&Entry<'a>> {
         let uses = self.uses.get(&file).into_iter().flatten();
         let found = uses.flat_map(|module| {
             let full = format!("{}.{name}", module.trim_start_matches("::"));

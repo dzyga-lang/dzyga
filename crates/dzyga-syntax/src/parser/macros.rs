@@ -979,14 +979,12 @@ impl Parser<'_> {
         let Macros::Known(known) = self.macros.known else {
             return None;
         };
-        if self.class_fields.is_some() && !known.types.is_empty() {
-            if let Some(id) = known
-                .types
-                .get(&self.body_path())
-                .and_then(|own| own.get(name))
-            {
-                return Some(*id);
-            }
+        if self.class_fields.is_some()
+            && !known.types.is_empty()
+            && let Some(own) = known.types.get(&self.body_path())
+            && let Some(id) = own.get(name)
+        {
+            return Some(*id);
         }
         let place = self.macros.place.and_then(|at| known.places.get(&at));
         if let Some(id) = place.and_then(|own| own.get(name)) {
