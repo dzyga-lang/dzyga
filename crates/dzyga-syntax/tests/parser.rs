@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use dzyga_syntax::ast::{
     Arg, BlockArg, Borrow, Branch, Class, ClassKind, Config, Contract, Decorated, Decorator, Def,
@@ -7,6 +9,7 @@ use dzyga_syntax::ast::{
     Include, Let, Macro, Mark, Matcher, Param, Pattern, PatternKind, Slot, SlotKind, StrPiece,
     Supervisor, Test, TestOptions, TestSetup, TimerCode, Type, TypeKind, TypeParam,
 };
+use dzyga_syntax::names::{BodyNames, Names};
 use dzyga_syntax::{Known, Macros, Part, Sources, lex, parse};
 
 /// The tree with all parentheses. `$x` is a variable, `x` is a name that the parser did not find,
@@ -162,7 +165,7 @@ fn expr(e: &Expr) -> String {
             format!("module {}\n{}end", module.name, items(&module.body))
         }
         ExprKind::Extend(extend) => show_extend(extend),
-        ExprKind::Use(name) => format!("use {}", name.name),
+        ExprKind::Use(name) => format!("use {}", name.path.join("::")),
         ExprKind::Decorator(decorator) => show_decorator(decorator),
         ExprKind::Stub(stub) => {
             let def = show_def(&stub.def);
@@ -3140,7 +3143,7 @@ fn module_inside_a_module() {
 
 #[test]
 fn errors_in_modules() {
-    let only = "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared` and modules";
+    let only = "directly in a module there can only be `def`, constants, classes, structs, actors, mixins, `enum`, `error`, `config`, `shared`, `macro` and modules";
     let cases = [
         (
             "module shop\nend",
@@ -5610,8 +5613,8 @@ fn macro_in_a_wrong_place() {
         let source = format!("{around}\n  macro m(x)\n  end\nend");
         check_error(&source, "2:3", &["`macro` is only allowed"]);
     }
-    let source = "module A\n  macro m(x)\n  end\nend";
-    check_error(source, "2:3", &["not supported yet", "`macro`"]);
+    let source = "module A\n  def f\n    macro m(x)\n    end\n  end\nend";
+    check_error(source, "3:5", &["in a module", "`macro` is only allowed"]);
     let source = "macro a()\n  quote\n    macro m(x)\n    end\n  end\nend";
     check_error(source, "3:5", &["`macro` is only allowed"]);
 }
@@ -5681,8 +5684,16 @@ fn unfinished_macro_is_not_an_error_yet() {
 /// `timestamps` with no parameters and `audited` are macros of the file.
 fn check_known(source: &str, expected: Result<usize, (&str, &[&str])>) {
     let names = ["timestamps", "audited"].into_iter().zip(0..);
+    let files = BodyNames {
+        macros: names.map(|(name, id)| (name.to_string(), id)).collect(),
+        ..BodyNames::default()
+    };
+    let names = Names {
+        bodies: HashMap::from([(Vec::new(), files)]),
+        ..Names::default()
+    };
     let known = Known {
-        files: names.map(|(name, id)| (name.to_string(), id)).collect(),
+        names: Rc::new(names),
         ..Known::default()
     };
     let mut part = Part::new(source, 0);

@@ -3925,7 +3925,11 @@ impl<'a> Builder<'a> {
     ) -> VarId {
         let (name, _) = split_bang(written);
         let module = &self.cx.scopes[scope];
-        let full_name = format!("{}.{written}", module.name);
+        // Code of a macro calls a function that is directly in a file.
+        let full_name = match &*module.name {
+            "" => written.to_string(),
+            module => format!("{module}.{written}"),
+        };
         if let Some(signature) = module.functions.get(name).cloned() {
             if let Some(message) = self.closed_function(&module.name, name, &signature) {
                 self.cx.error(span, message);

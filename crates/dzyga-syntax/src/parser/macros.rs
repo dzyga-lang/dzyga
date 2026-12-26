@@ -4,17 +4,20 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::meaning::Made;
 use super::{
     Around, Class, ClassKind, Expr, ExprKind, Parsed, Parser, ast, fail, is_assign, ruby_hint,
     starts_argument,
 };
 use crate::ast::{Macro, MacroParam, Quote};
+use crate::names::{Meaning, Names, Origins};
 use crate::{Error, Keyword, Op, Span, StrPart, Token, TokenKind};
 
 const ONLY_IN_MACRO: &str = "`quote` is only allowed in `macro`";
 const QUOTE_IN_QUOTE: &str = "`quote` inside `quote` is not allowed: put the inner one in a \
                               variable above and insert it with `$name`";
-const WRONG_PLACE: &str = "`macro` is only allowed directly in a file and in a `mixin`";
+const WRONG_PLACE: &str =
+    "`macro` is only allowed directly in a file, in a module and in a `mixin`";
 const NO_GLOBALS: &str = "there are no global variables, `$` is only allowed inside `quote`";
 const ONLY_IN_QUOTE: &str = "`$` is only allowed inside `quote`";
 /// How many times a quote is read again with another kind of a name for one of its holes.
@@ -36,14 +39,14 @@ pub enum Macros<'a> {
 /// Macros that calls can name. A macro is its number.
 #[derive(Clone, Debug, Default)]
 pub struct Known {
-    /// Declared directly in files.
-    pub files: HashMap<String, usize>,
     /// What a type or a mixin sees besides, by its full path.
     pub types: HashMap<Vec<String>, HashMap<String, usize>>,
     /// The same for groups, tests and their hooks, by the place where they start.
     pub places: HashMap<usize, Rc<HashMap<String, usize>>>,
     /// Where the declarations start and end: they are already read.
     pub declared: HashMap<usize, usize>,
+    /// Everything that the program declares, with the macros of modules and files.
+    pub names: Rc<Names>,
 }
 
 /// Where the result of a macro goes.
@@ -127,6 +130,14 @@ pub(super) struct State<'a> {
     loose: usize,
     /// The next `do` block belongs to a macro.
     pub loose_block: bool,
+    /// The names that macros wrote. `None` for the text of a file itself.
+    pub origins: Option<Origins>,
+    pub made: Made,
+    /// Where the file itself starts and its spin.
+    pub file: usize,
+    pub spin: Option<usize>,
+    /// Names from `quote` that mean something else here, and their full names.
+    pub full: Vec<(Span, String)>,
 }
 
 /// What a nested piece of code does not see. It is put back after it.
@@ -382,7 +393,6 @@ impl Parser<'_> {
     /// Whether `macro` can be declared here as a statement.
     pub(super) fn is_macro_place(&self) -> bool {
         !self.in_def
-            && !self.in_module
             && self.class_fields.is_none()
             && self.depth <= self.level
             && self.macros.outside.is_none()
@@ -964,19 +974,17 @@ impl Parser<'_> {
 
     // Calls
 
-    /// The macro that this name means here.
-    fn visible_macro(&self, name: &str) -> Option<usize> {
+    /// The macro that this name means here without `use`.
+    pub(super) fn visible_macro(&self, name: &str) -> Option<usize> {
         let Macros::Known(known) = self.macros.known else {
             return None;
         };
         if self.class_fields.is_some() && !known.types.is_empty() {
-            let path: Vec<String> = self
-                .modules
-                .iter()
-                .chain(&self.macros.types)
-                .cloned()
-                .collect();
-            if let Some(id) = known.types.get(&path).and_then(|own| own.get(name)) {
+            if let Some(id) = known
+                .types
+                .get(&self.body_path())
+                .and_then(|own| own.get(name))
+            {
                 return Some(*id);
             }
         }
@@ -984,7 +992,8 @@ impl Parser<'_> {
         if let Some(id) = place.and_then(|own| own.get(name)) {
             return Some(*id);
         }
-        known.files.get(name).copied()
+        let path = self.body_path();
+        known.names.own_macro(self.here(&path), name)
     }
 
     /// The name of a visible macro is taken: `what` cannot be called that.
@@ -1003,7 +1012,7 @@ impl Parser<'_> {
         let Some(TokenKind::Name(name)) = self.peek() else {
             return Ok(());
         };
-        if self.visible_macro(name).is_none() {
+        if self.macro_named(name, self.start()).is_none() {
             return Ok(());
         }
         fail(
@@ -1020,14 +1029,16 @@ impl Parser<'_> {
 
     /// Whether a line of a type or a module starts here that calls a macro.
     pub(super) fn at_macro_line(&self) -> bool {
-        if matches!(self.peek(), Some(TokenKind::Str { tag: Some(_), .. })) {
+        if matches!(self.peek(), Some(TokenKind::Str { tag: Some(_), .. }))
+            || self.at_full_macro_line()
+        {
             return true;
         }
         let Some(TokenKind::Name(name)) = self.peek() else {
             return false;
         };
         (self.can_be_macro(name) || self.macros.loose > 0 && ruby_hint(name).is_none())
-            && self.is_call_shaped()
+            && self.is_call_shaped(self.pos)
     }
 
     /// Whether a macro with this name is visible here, or can be if it is not known yet.
@@ -1035,19 +1046,20 @@ impl Parser<'_> {
         match self.macros.known {
             Macros::None => false,
             Macros::Any(names) => names.contains(name),
-            Macros::Known(_) => self.visible_macro(name).is_some(),
+            Macros::Known(_) => self.macro_named(name, self.start()).is_some(),
         }
     }
 
-    fn is_call_shaped(&self) -> bool {
-        let Some(next) = self.tokens.get(self.pos + 1) else {
+    /// `at` is the number of the token with the name.
+    pub(super) fn is_call_shaped(&self, at: usize) -> bool {
+        let Some(next) = self.tokens.get(at + 1) else {
             return false;
         };
         match &next.kind {
-            TokenKind::Op(Op::LParen) => !next.space_before || self.value_follows(self.pos + 1),
+            TokenKind::Op(Op::LParen) => !next.space_before || self.value_follows(at + 1),
             TokenKind::Keyword(Keyword::Do) => true,
             TokenKind::Op(Op::LBrace) => true,
-            _ => self.value_follows(self.pos + 1),
+            _ => self.value_follows(at + 1),
         }
     }
 
@@ -1078,41 +1090,109 @@ impl Parser<'_> {
         if !matches!(self.macros.known, Macros::Known(_)) {
             return Ok(None);
         }
-        let Some(id) = self.visible_macro(name) else {
+        let first = self.pos - 1;
+        let Some(id) = self.called(name, self.tokens[first].span)? else {
             return Ok(None);
         };
-        self.whole_macro_call(id, name).map(Some)
+        self.whole_macro_call(id, name, first).map(Some)
+    }
+
+    /// The macro that a call by a bare name means.
+    fn called(&self, name: &str, span: Span) -> Parsed<Option<usize>> {
+        match self.macro_named(name, span.start) {
+            Some(Meaning::Macro(id)) => Ok(Some(id)),
+            Some(Meaning::Several(names)) => {
+                let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+                let message = format!(
+                    "several `use` have macro `{name}`, write its full name: {}",
+                    names.join(" or ")
+                );
+                fail(span, message)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// `Spec.it "works" do ... end`, we are at the name. `first` is the number of the token where
+    /// the chain starts.
+    pub(super) fn full_macro_call(
+        &mut self,
+        first: usize,
+        receiver: &Expr,
+    ) -> Parsed<Option<Expr>> {
+        match self.peek().cloned() {
+            Some(TokenKind::Name(name)) => {
+                let Some(id) = self.macro_of(receiver, &name, self.span())? else {
+                    return Ok(None);
+                };
+                self.pos += 1;
+                self.whole_macro_call(id, &name, first).map(Some)
+            }
+            Some(TokenKind::Str {
+                tag: Some(tag),
+                parts,
+            }) => {
+                let whole = self.span();
+                let end = whole.start + tag.len();
+                let span = Span { end, ..whole };
+                let id = match self.macros.known {
+                    Macros::Known(_) => self.macro_of(receiver, &tag, span)?,
+                    Macros::Any(names) if names.contains(&tag) => Some(0),
+                    _ if self.macros.quote.is_some() => Some(0),
+                    _ => None,
+                };
+                let Some(id) = id else {
+                    return fail(span, no_tag(&tag));
+                };
+                self.tagged_call(id, &tag, &parts, first).map(Some)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// `sql"id = #{id}"`: a call of a macro with one argument.
     pub(super) fn tagged_string(&mut self, tag: &str, parts: &[StrPart]) -> Parsed<Expr> {
-        let whole = self.span();
+        let start = self.start();
         let name_span = Span {
-            start: whole.start,
-            end: whole.start + tag.len(),
-        };
-        let string = Span {
-            start: name_span.end,
-            end: whole.end,
+            start,
+            end: start + tag.len(),
         };
         self.note_outside(tag, name_span);
         let id = match self.macros.known {
-            Macros::Known(_) => self.visible_macro(tag),
+            Macros::Known(_) => self.called(tag, name_span)?,
             // Which macro it is will be seen later.
             Macros::Any(names) if names.contains(tag) => Some(0),
             _ if self.macros.quote.is_some() => Some(0),
             _ => None,
         };
         let Some(id) = id else {
-            return fail(
-                name_span,
-                format!(
-                    "there is no macro `{tag}`. If it is a function, a space is needed: \
-                     `{tag} \"...\"`"
-                ),
-            );
+            return fail(name_span, self.with_macros(no_tag(tag), tag));
         };
-        let is_statement = self.macros.statement_at == Some(self.pos);
+        self.tagged_call(id, tag, parts, self.pos)
+    }
+
+    /// The call itself, we are at the string. `first` is the number of the token where it starts.
+    fn tagged_call(
+        &mut self,
+        id: usize,
+        tag: &str,
+        parts: &[StrPart],
+        first: usize,
+    ) -> Parsed<Expr> {
+        let string = self.span();
+        let name_span = Span {
+            start: string.start,
+            end: string.start + tag.len(),
+        };
+        let string = Span {
+            start: name_span.end,
+            end: string.end,
+        };
+        let whole = Span {
+            start: self.tokens[first].span.start,
+            end: string.end,
+        };
+        let is_statement = self.macros.statement_at == Some(first);
         let calls = self.macros.calls.len();
         let pieces = self.string(parts)?;
         self.pos += 1;
@@ -1152,10 +1232,14 @@ impl Parser<'_> {
     }
 
     /// The name is already read.
-    fn whole_macro_call(&mut self, id: usize, name: &str) -> Parsed<Expr> {
-        let first = self.pos - 1;
-        let name_span = self.tokens[first].span;
-        if matches!(self.peek(), Some(TokenKind::Op(op)) if is_assign(*op) || *op == Op::Colon) {
+    /// `first` is the number of the token where the call starts: `Spec` in `Spec.it`.
+    fn whole_macro_call(&mut self, id: usize, name: &str, first: usize) -> Parsed<Expr> {
+        let start = self.tokens[first].span.start;
+        let name_span = self.tokens[self.pos - 1].span;
+        let is_full = first < self.pos - 1;
+        if !is_full
+            && matches!(self.peek(), Some(TokenKind::Op(op)) if is_assign(*op) || *op == Op::Colon)
+        {
             self.not_a_macro(name, name_span, "the variable")?;
             self.not_debugger(name, name_span, "the variable")?;
         }
@@ -1189,9 +1273,9 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
-        let head = self.span_from(name_span.start);
+        let head = self.span_from(start);
         let block = self.macro_block(name)?;
-        let whole = self.span_from(name_span.start);
+        let whole = self.span_from(start);
         self.macros.calls.truncate(calls);
         self.macros.calls.push(MacroCall {
             id,
@@ -1211,7 +1295,7 @@ impl Parser<'_> {
             args: Vec::new(),
             block: None,
         };
-        Ok(self.expr(name_span.start, kind))
+        Ok(self.expr(start, kind))
     }
 
     /// We are after the call.
@@ -1298,4 +1382,8 @@ impl Parser<'_> {
         let end = inside.find(is_code).map_or(start, |t| t.span.end);
         Ok(Some(Span { start, end }))
     }
+}
+
+fn no_tag(tag: &str) -> String {
+    format!("there is no macro `{tag}`. If it is a function, a space is needed: `{tag} \"...\"`")
 }

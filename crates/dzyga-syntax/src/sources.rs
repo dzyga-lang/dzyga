@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+use crate::names::Origin;
 use crate::{Error, MARK, Span, Spinfile};
 
 /// The texts of all files of the program. They stand on one ruler one after another, and `Span`
@@ -16,6 +17,20 @@ pub struct Sources {
     pub uses: Vec<usize>,
     /// Numbers of the spins that cannot have dynamic code: `allow_dynamic false`.
     pub no_dynamic: Vec<usize>,
+    /// The macros of modules: `use` and errors need them after they are gone from the program.
+    pub macros: Vec<ModuleMacro>,
+}
+
+/// A macro declared directly in a module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleMacro {
+    /// The modules around: `Spec::Matchers` is two names.
+    pub module: Vec<String>,
+    pub name: String,
+    /// Its place among the files.
+    pub name_span: Span,
+    pub is_internal: bool,
+    pub spin: Option<usize>,
 }
 
 /// A package that the program takes from another folder.
@@ -41,6 +56,7 @@ impl Default for Sources {
             spins: Vec::new(),
             uses: Vec::new(),
             no_dynamic: Vec::new(),
+            macros: Vec::new(),
         }
     }
 }
@@ -92,6 +108,10 @@ pub struct Copied {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expanded {
     pub name: String,
+    /// The number of the macro.
+    pub id: usize,
+    /// Names from `$(...)` in the result: they belong to the code of the call.
+    pub names: Vec<Span>,
     /// The place of the result in the new text.
     pub place: Span,
     /// The name and the arguments of the call in the old text.
@@ -137,9 +157,13 @@ impl Layer {
     }
 
     fn call(&self, at: usize) -> Option<&Expanded> {
+        self.call_number(at).map(|number| &self.calls[number])
+    }
+
+    fn call_number(&self, at: usize) -> Option<usize> {
         let after = self.calls.partition_point(|call| call.place.start <= at);
-        let call = &self.calls[after.checked_sub(1)?];
-        (at < call.place.end).then_some(call)
+        let number = after.checked_sub(1)?;
+        (at < self.calls[number].place.end).then_some(number)
     }
 
     fn copy(&self, at: usize) -> Option<&Copied> {
@@ -182,6 +206,33 @@ impl Expansion {
             end: self.origin + span.end,
         };
         (span, name)
+    }
+
+    /// Which macro wrote the code at this place, if one did. A part that `$` has put there belongs
+    /// to the code of the call. `at` is counted from the start of the text.
+    pub fn origin(&self, mut at: usize) -> Option<Origin> {
+        for (step, layer) in self.layers.iter().enumerate().rev() {
+            let Some(number) = layer.call_number(at) else {
+                at = layer.old_place(at);
+                continue;
+            };
+            let call = &layer.calls[number];
+            if let Some(part) = layer.copy(at) {
+                at = part.from + (at - part.start);
+            } else if call
+                .names
+                .iter()
+                .any(|name| (name.start..name.end).contains(&at))
+            {
+                at = call.head.start;
+            } else {
+                return Some(Origin {
+                    id: call.id,
+                    call: (step, number),
+                });
+            }
+        }
+        None
     }
 }
 
