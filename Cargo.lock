@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "dzyga"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dzyga-fmt",
  "dzyga-fuzz",
@@ -59,14 +59,14 @@ dependencies = [
 
 [[package]]
 name = "dzyga-fmt"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dzyga-syntax",
 ]
 
 [[package]]
 name = "dzyga-fuzz"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dzyga-interp",
  "dzyga-ir",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "dzyga-interp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dzyga-ir",
  "dzyga-runtime",
@@ -87,14 +87,14 @@ dependencies = [
 
 [[package]]
 name = "dzyga-ir"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dzyga-syntax",
 ]
 
 [[package]]
 name = "dzyga-macro"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dzyga-interp",
  "dzyga-ir",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "dzyga-native"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dzyga-ir",
  "dzyga-runtime",
@@ -113,18 +113,18 @@ dependencies = [
 
 [[package]]
 name = "dzyga-runtime"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "dzyga-spins"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dzyga-syntax",
 ]
 
 [[package]]
 name = "dzyga-syntax"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "endian-type"
