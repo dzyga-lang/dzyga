@@ -39,20 +39,38 @@ pub struct Chosen {
 }
 
 /// Chooses versions and downloads them. Takes the newest version of every spin, and an older one if
-/// the others do not agree with the newest. The error is for a person.
+/// the others do not agree with the newest. Versions from the lock file change only if there is no
+/// other way. The error is for a person.
 pub fn choose(request: &Request, cache: &mut Cache) -> Result<Chosen, String> {
     let forced = request.spins.iter().filter(|spin| spin.is_forced);
+    let is_held = |name: &String| match &request.update {
+        Update::Nothing => true,
+        Update::All => false,
+        Update::Names(names) => !names.contains(name),
+    };
+    let locked = request.lock.spins.iter().map(|spin| spin.name.clone());
     let mut search = Search {
         request,
+        held: locked.filter(is_held).collect(),
         forced: forced.map(|spin| spin.name.clone()).collect(),
         repos: Repos::new(cache, request.lock),
         broken: BTreeMap::new(),
     };
-    let mut state = State::default();
-    search.ask(&mut state, By::Project, request.root, request.spins);
-    let state = search.solve(state).map_err(|failure| match failure {
-        Failure::Stop(message) | Failure::Clash { message, .. } => message,
-    })?;
+    let state = loop {
+        let mut state = State::default();
+        search.ask(&mut state, By::Project, request.root, request.spins);
+        match search.solve(state) {
+            Ok(state) => break state,
+            Err(Failure::Stop(message)) => return Err(message),
+            Err(Failure::Clash { message, about }) => {
+                let count = search.held.len();
+                search.held.retain(|name| !about.contains(name));
+                if search.held.len() == count {
+                    return Err(message);
+                }
+            }
+        }
+    };
     let mut lock = Lock::default();
     for taken in state.taken.into_values() {
         if let Taken::Git(spin) = taken {
@@ -130,6 +148,7 @@ enum Failure {
     /// Other versions will not help.
     Stop(String),
     Clash {
+        /// Empty if one of these spins is held: then the search goes on without holding it.
         message: String,
         /// Only another version of one of these spins can help.
         about: BTreeSet<String>,
@@ -138,6 +157,8 @@ enum Failure {
 
 struct Search<'a> {
     request: &'a Request<'a>,
+    /// Spins that can only have the version from the lock file.
+    held: BTreeSet<String>,
     /// Spins that the project has chosen for everybody.
     forced: BTreeSet<String>,
     repos: Repos<'a>,
@@ -200,6 +221,7 @@ impl Search<'_> {
             return Err(self.clash(state, name));
         }
         let is_good = |version: &Version| asks.iter().all(|ask| accepts(&ask.needed, version));
+        let is_held = self.held.contains(name);
         let is_kept = match &self.request.update {
             Update::Nothing => true,
             Update::All => false,
@@ -220,6 +242,7 @@ impl Search<'_> {
         loop {
             let version = match next.take() {
                 Some(version) => version,
+                None if is_held => break,
                 None => {
                     if others.is_none() {
                         let all = self.repos.versions(name, address).map_err(Failure::Stop)?;
@@ -257,7 +280,12 @@ impl Search<'_> {
             }
         }
         match first {
-            Some(message) => Err(Failure::Clash { message, about }),
+            Some(message) => {
+                if is_held {
+                    about.insert(name.to_string());
+                }
+                Err(Failure::Clash { message, about })
+            }
             None => Err(self.clash(state, name)),
         }
     }
@@ -294,6 +322,10 @@ impl Search<'_> {
             .collect();
         // Another version of the spin itself can suit too, if one is taken already.
         about.insert(name.to_string());
+        if !about.is_disjoint(&self.held) {
+            let message = String::new();
+            return Failure::Clash { message, about };
+        }
         let message = match self.explain(state, name, &asks) {
             Ok(message) => message,
             Err(message) => return Failure::Stop(message),

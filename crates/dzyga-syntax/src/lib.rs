@@ -14,7 +14,7 @@ mod style;
 mod token;
 mod version;
 
-pub use address::{is_same_address, wrong_address};
+pub use address::{hide_tokens, is_same_address, wrong_address};
 pub use error::Error;
 pub use lexer::{Lexed, MARK, lex, lex_at};
 pub use parser::timers::{START_TIMERS, is_hidden, shown_method};

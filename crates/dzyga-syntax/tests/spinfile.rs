@@ -1,8 +1,8 @@
 //! Scenarios of the `spinfile` spec about the text of the file.
 
 use dzyga_syntax::{
-    Error, Origin, Sources, Style, Version, Wanted, is_same_address, module_of, parse_spinfile,
-    parse_spinspec_at,
+    Error, Origin, Sources, Style, Version, Wanted, hide_tokens, is_same_address, module_of,
+    parse_spinfile, parse_spinspec_at,
 };
 
 /// All errors in the form in which the command shows them.
@@ -434,7 +434,7 @@ fn versions_of_tags() {
 fn good_addresses() {
     for address in [
         "https://example.com/http.git",
-        "https://anna@example.com:8443/team/http",
+        "https://example.com:8443/team/http",
         "ssh://git@example.com:22/http",
         "git@example.com:team/http",
         "git@example.com:/srv/http.git",
@@ -470,6 +470,9 @@ fn dangerous_addresses() {
         "file://http",
         "file://server/share",
         "https://anna:secret@example.com/http",
+        "https://token@example.com/http",
+        "https://to/ken@example.com/http",
+        "ssh://git:secret@example.com/http",
         "https://example.com",
         "https:///http",
         "https://example.com/\u{e9}",
@@ -481,6 +484,22 @@ fn dangerous_addresses() {
         let source = format!("spin \"http\", git: \"{address}\"");
         check_error(&source, (1, 19), &format!("\"{address}\""), &["address"]);
     }
+}
+
+#[test]
+fn token_in_an_error() {
+    let errors = errors("spin \"http\", git: \"https://to/ken@example.com/http\" # @");
+    let [error] = &errors[..] else {
+        panic!("{errors:?}");
+    };
+    let (_, line) = error.split_once('\n').unwrap();
+    let expected = "spin \"http\", git: \"https://******@example.com/http\" # @\n                  \
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^";
+    assert_eq!(line, expected);
+    assert_eq!(
+        hide_tokens("ssh://git@a/b http://a/b"),
+        "ssh://git@a/b http://a/b"
+    );
 }
 
 #[test]

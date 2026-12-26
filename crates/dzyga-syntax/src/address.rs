@@ -13,6 +13,14 @@ pub fn wrong_address(address: &str) -> Option<String> {
         let is_right = path.len() > 1 && path.starts_with('/');
         return (!is_right).then(|| forms.to_string());
     }
+    // Even in the path: a token can have `/`.
+    if address.starts_with("https://") && address.contains('@') {
+        return Some(
+            "an address with `https` cannot have a name, a password or a token before `@`: \
+             everybody will see it. Keep them in the settings of `git`"
+                .to_string(),
+        );
+    }
     let schemes = ["https://", "ssh://"];
     let found = schemes
         .iter()
@@ -38,6 +46,24 @@ pub fn wrong_address(address: &str) -> Option<String> {
         |name: &str| name.is_empty() || name.starts_with('-') || name.contains(['%', '/', '@']);
     let is_wrong = is_strange(host) || user.is_some_and(is_strange) || path.is_empty();
     is_wrong.then(|| forms.to_string())
+}
+
+/// The same text with `*` instead of everything before `@` in addresses with `http` and `https`.
+pub fn hide_tokens(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, after) = rest.split_at(at + 3);
+        shown.push_str(before);
+        rest = after;
+        if before.ends_with("http://") || before.ends_with("https://") {
+            let end = rest.find(|c: char| c.is_whitespace() || "'\"`".contains(c));
+            let secret = rest[..end.unwrap_or(rest.len())].rfind('@').unwrap_or(0);
+            shown.extend(rest[..secret].chars().map(|_| '*'));
+            rest = &rest[secret..];
+        }
+    }
+    shown + rest
 }
 
 /// Whether the addresses look like one repository.

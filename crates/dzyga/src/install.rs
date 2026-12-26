@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::process;
@@ -117,6 +117,8 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
     let shown = |path: &Path| shown_path(path, current.as_deref());
     let fail = |problem: String| eprintln!("dzyga: {problem}");
     let place = root.join(SPINFILE);
+    // Until the end: another command would write its files over these.
+    let _alone = wait_for_others(root);
     let old_text = read_text(&place, &shown(&place))?;
     let mut text = old_text.clone();
     let mut spinfile = parse(&shown(&place), &text)?;
@@ -131,7 +133,9 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
     let old = old.unwrap_or_default();
 
     let update = match &task {
-        Task::Install(Update::Nothing) | Task::Add { .. } => Update::Nothing,
+        Task::Install(Update::Nothing) => Update::Nothing,
+        // Another spin could bring it here before, in an old version.
+        Task::Add { name, .. } => Update::Names(vec![name.clone()]),
         Task::Install(Update::All) => Update::All,
         Task::Install(Update::Names(names)) => Update::Names(names.clone()),
     };
@@ -211,6 +215,13 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
             );
         }
     }
+    if fs::read_to_string(&place).ok().as_ref() != Some(&old_text) {
+        let name = shown(&place);
+        fail(format!(
+            "`{name}` has changed while spins were downloaded, run the command again"
+        ));
+        return Err(());
+    }
     let cannot_write = |path: &Path, error: io::Error| {
         fail(format!("could not write `{}`: {error}", shown(path)));
     };
@@ -227,6 +238,22 @@ pub fn run(root: &Path, task: Task) -> Result<u8, ()> {
     let out = &mut io::stdout().lock();
     let printed = out.write_all(changes(&old, &lock).as_bytes());
     printed.map(|()| 0).map_err(crate::wrong_output)
+}
+
+/// Only one command at a time can change the project. The answer has to live until the end. `None`
+/// if the system cannot lock a folder.
+fn wait_for_others(root: &Path) -> Option<File> {
+    let folder = File::open(root).ok()?;
+    match folder.try_lock() {
+        Ok(()) => return Some(folder),
+        Err(TryLockError::WouldBlock) => {}
+        Err(TryLockError::Error(_)) => return None,
+    }
+    eprintln!(
+        "dzyga: another `dzyga install` or `dzyga add` works in this project, waiting for it"
+    );
+    folder.lock().ok()?;
+    Some(folder)
 }
 
 /// Writes to the lock which spins are dynamic. The answer is their names and files, only of those

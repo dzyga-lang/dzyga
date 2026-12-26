@@ -5,13 +5,15 @@
 
 mod common;
 
+use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use common::{LIMIT, Running, save_project};
 
@@ -778,6 +780,51 @@ fn update() {
     world.check(&["install", "--update"], "money 1.0.0 → 1.1.0\n");
 }
 
+/// `billing` 1.0.0 needs `http` 1, and 2.0.0 needs `http` 2.
+fn billing_and_http(world: &World) {
+    world.release("http", "1.2.0", &[]);
+    world.release_with("billing", "1.0.0", &[("http", "~> 1.2")]);
+}
+
+#[test]
+fn update_changes_only_named_spins() {
+    let world = World::new("update_named");
+    billing_and_http(&world);
+    let spins = [("http", ""), ("billing", "")];
+    world.app(&spins);
+    world.install("billing 1.0.0\nhttp 1.2.0\n");
+    world.release("http", "2.0.0", &[]);
+    world.release_with("billing", "2.0.0", &[("http", "~> 2.0")]);
+    // The order in the `Spinfile` does not matter.
+    for spins in [spins, [spins[1], spins[0]]] {
+        world.app(&spins);
+        world.check(
+            &["install", "--update", "http"],
+            "all spins are installed\n",
+        );
+    }
+    world.release("http", "1.3.0", &[]);
+    world.check(&["install", "--update", "http"], "http 1.2.0 → 1.3.0\n");
+    world.check(
+        &["install", "--update", "http", "billing"],
+        "billing 1.0.0 → 2.0.0\nhttp 1.3.0 → 2.0.0\n",
+    );
+}
+
+#[test]
+fn changed_condition_moves_only_what_it_has_to() {
+    let world = World::new("moves");
+    billing_and_http(&world);
+    world.release("money", "1.0.0", &[]);
+    world.app(&[("http", ""), ("billing", ""), ("money", "")]);
+    world.install("billing 1.0.0\nhttp 1.2.0\nmoney 1.0.0\n");
+    world.release("http", "2.0.0", &[]);
+    world.release_with("billing", "2.0.0", &[("http", "~> 2.0")]);
+    world.release("money", "2.0.0", &[]);
+    world.app(&[("http", "~> 2.0"), ("billing", ""), ("money", "")]);
+    world.install("billing 1.0.0 → 2.0.0\nhttp 1.2.0 → 2.0.0\n");
+}
+
 #[test]
 fn wrong_usage() {
     let world = World::new("usage");
@@ -871,6 +918,99 @@ fn add_a_spin() {
     );
     let expected = format!("{head}\n{http}{money}{log}{after}");
     assert_eq!(world.read("app/Spinfile"), expected);
+}
+
+#[test]
+fn add_what_another_spin_needs() {
+    let world = World::new("add_needed");
+    billing_and_http(&world);
+    world.app(&[("billing", "")]);
+    world.install("billing 1.0.0\nhttp 1.2.0\n");
+    world.release("http", "1.4.0", &[]);
+    world.release("http", "2.0.0", &[]);
+    let address = world.address("http");
+    // The newest one that suits `billing`.
+    world.check(&["add", "http", "--git", &address], "http 1.2.0 → 1.4.0\n");
+    let expected = world.spin("billing", "") + &world.spin("http", "~> 1.4");
+    assert_eq!(world.read("app/Spinfile"), expected);
+}
+
+/// `git` that waits for the file `go` when it starts for the first time.
+fn slow_git(world: &World) -> PathBuf {
+    let path = |name| world.path(name).display().to_string();
+    let (started, go) = (path("started"), path("go"));
+    let real = done(Command::new("sh").args(["-c", "command -v git"])).0;
+    world.script(
+        "bin/git",
+        &format!(
+            "if mkdir '{started}' 2>/dev/null; then\n  for i in $(seq 600); do\n    \
+             [ -e '{go}' ] && break\n    sleep 0.1\n  done\nfi\nexec '{}' \"$@\"",
+            real.trim()
+        ),
+    );
+    world.path("bin")
+}
+
+fn start_slow(world: &World, args: &[&str]) -> Child {
+    let mut paths = vec![slow_git(world)];
+    paths.extend(env::split_paths(&env::var_os("PATH").unwrap()));
+    let mut command = world.dzyga("app", args);
+    command
+        .env("PATH", env::join_paths(paths).unwrap())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let process = command.spawn().unwrap();
+    let start = Instant::now();
+    while !world.path("started").exists() {
+        assert!(start.elapsed() < LIMIT, "git has not started");
+        thread::sleep(Duration::from_millis(10));
+    }
+    process
+}
+
+#[test]
+fn two_spins_at_once() {
+    let world = World::new("add_at_once");
+    world.release("http", "1.2.0", &[]);
+    world.release("money", "1.0.0", &[]);
+    world.save("app/Spinfile", "dzyga \"0.1\"\n");
+    let http = world.address("http");
+    let first = start_slow(&world, &["add", "http", "--git", &http]);
+    let money = world.address("money");
+    let mut second = world.dzyga("app", &["add", "money", "--git", &money]);
+    second.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut second = second.spawn().unwrap();
+    let mut said = String::new();
+    let mut errors = BufReader::new(second.stderr.take().unwrap());
+    errors.read_line(&mut said).unwrap();
+    world.save("go", "");
+    let first = first.wait_with_output().unwrap();
+    assert_eq!(first.stdout, b"http 1.2.0\n");
+    let second = second.wait_with_output().unwrap();
+    assert_eq!(second.stdout, b"money 1.0.0\n");
+    let expected = "dzyga \"0.1\"\n".to_string()
+        + &world.spin("http", "~> 1.2")
+        + &world.spin("money", "~> 1.0");
+    assert_eq!(world.read("app/Spinfile"), expected);
+    world.install("all spins are installed\n");
+    assert!(said.contains("another `dzyga"), "{said}");
+}
+
+#[test]
+fn edit_during_a_download() {
+    let world = World::new("edit");
+    world.release("http", "1.2.0", &[]);
+    world.save("app/Spinfile", "dzyga \"0.1\"\n");
+    let http = world.address("http");
+    let process = start_slow(&world, &["add", "http", "--git", &http]);
+    world.save("app/Spinfile", "# Shop\n");
+    world.save("go", "");
+    let out = process.wait_with_output().unwrap();
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{errors}");
+    assert!(errors.contains("`Spinfile` has changed"), "{errors}");
+    assert_eq!(world.read("app/Spinfile"), "# Shop\n");
+    assert!(!world.path("app/Spinfile.lock").exists());
 }
 
 #[test]
@@ -1133,6 +1273,83 @@ fn nobody_is_asked() {
 }
 
 // Descriptions
+
+#[test]
+fn names_that_differ_in_case() {
+    let world = World::new("case");
+    world.release("http", "1.0.0", &[]);
+    let commit = world.git("http", &["rev-parse", "HEAD"]);
+    // They cannot be two files on many disks, so they are written to the common file.
+    let tags = ["v1.1.0-RC1", "v1.1.0-rc1", "vNext", "vnext"];
+    let tags: String = tags
+        .iter()
+        .map(|tag| format!("{commit} refs/tags/{tag}\n"))
+        .collect();
+    world.save("http/.git/packed-refs", &tags);
+    world.app(&[("http", "")]);
+    world.install("http 1.0.0\n");
+    world.runs("1.0.0");
+
+    let blob = world.git_with("http", &["hash-object", "-w", "--stdin"], "text");
+    for name in ["README.md", "readme.md"] {
+        let entry = format!("100644,{blob},{name}");
+        world.git("http", &["update-index", "--add", "--cacheinfo", &entry]);
+    }
+    let text = spec("http", "1.1.0");
+    let own = world.git_with("http", &["hash-object", "-w", "--stdin"], &text);
+    let entry = format!("100644,{own},http.spinspec");
+    world.git("http", &["update-index", "--cacheinfo", &entry]);
+    world.git("http", &["commit", "--quiet", "-m", "1.1.0"]);
+    world.git("http", &["tag", "v1.1.0"]);
+    world.app(&[("http", "1.1.0")]);
+    world.fails(
+        &["install"],
+        &["`README.md` and `readme.md`", "only in case"],
+    );
+}
+
+#[test]
+fn repository_with_long_hashes() {
+    let world = World::new("sha256");
+    fs::create_dir(world.path("http")).unwrap();
+    world.git("http", &["init", "--quiet", "--object-format=sha256"]);
+    world.release("http", "1.2.0", &[]);
+    world.app(&[("http", "")]);
+    world.install("http 1.2.0\n");
+    world.runs("1.2.0");
+    world.clear_cache();
+    world.install("all spins are installed\n");
+    world.runs("1.2.0");
+}
+
+#[test]
+fn token_is_not_shown() {
+    let world = World::new("token");
+    // It stands in for `git` everywhere here, so nothing gets to the network.
+    world.script(
+        "bin/git",
+        "echo \"fatal: no access to 'https://anna:secret@example.com/http'\" >&2; exit 1",
+    );
+    let run = |args: &[&str], expected: i32, words: &str| {
+        let mut command = world.dzyga("app", args);
+        let (_, errors, code) = done(command.env("PATH", world.path("bin")));
+        assert_eq!(code, expected, "{args:?}: {errors}");
+        assert!(!errors.contains("secret"), "{args:?}: {errors}");
+        assert!(errors.contains(words), "no {words:?} in {errors}");
+    };
+    let address = "https://secret@example.com/http";
+    world.save("app/main.dzg", "puts 1\n");
+    let command = format!("spin \"http\", git: \"{address}\"\n");
+    world.save("app/Spinfile", &command);
+    for args in [&["install"][..], &["run", "main.dzg"], &["check"]] {
+        run(args, 1, "before `@`");
+    }
+    world.save("app/Spinfile", "");
+    run(&["add", "http", "--git", address], 2, "before `@`");
+    // `git` can have the token in its settings.
+    world.save("app/Spinfile", &command.replace("secret@", ""));
+    run(&["install"], 1, "*@example.com/http'");
+}
 
 #[test]
 fn description_and_tag() {

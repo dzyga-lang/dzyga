@@ -1,7 +1,7 @@
 //! Downloads through the `git` command. Repositories are made by other people, so nothing from them
 //! is run, and their files are written here and not by `git`: it would call filters and follow links.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -9,7 +9,7 @@ use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use dzyga_syntax::{Version, is_same_address};
+use dzyga_syntax::{Version, hide_tokens, is_same_address};
 
 use crate::cache::{Cache, Draft};
 use crate::lock::{Dynamic, Lock, Locked, is_hash};
@@ -45,15 +45,11 @@ pub struct Repos<'a> {
     /// What was installed before: a version must not become another commit.
     lock: &'a Lock,
     draft: Option<Draft>,
-    /// By the address.
-    repos: HashMap<String, Repo>,
+    /// Versions and their commits by the address, if all of them were needed.
+    versions: HashMap<String, BTreeMap<Version, String>>,
+    /// By the address and by whether its hashes are long: these are different repositories.
+    repos: HashMap<(String, bool), PathBuf>,
     count: usize,
-}
-
-struct Repo {
-    folder: PathBuf,
-    /// The newest is the first. `None` until all tags are downloaded.
-    versions: Option<Vec<Version>>,
 }
 
 impl<'a> Repos<'a> {
@@ -62,6 +58,7 @@ impl<'a> Repos<'a> {
             cache,
             lock,
             draft: None,
+            versions: HashMap::new(),
             repos: HashMap::new(),
             count: 0,
         }
@@ -72,32 +69,26 @@ impl<'a> Repos<'a> {
         self.cache.owner(folder)
     }
 
-    /// All versions of the spin, the newest is the first.
+    /// All versions of the spin, the newest is the first. Only their list is downloaded.
     pub fn versions(&mut self, name: &str, address: &str) -> Result<Vec<Version>, String> {
-        if let Some(versions) = self.repos.get(address).and_then(|r| r.versions.as_ref()) {
-            return Ok(versions.clone());
-        }
-        let folder = self.repo(address)?;
-        let failed = |why: String| cannot_download(name, address, &why);
-        if let Err(why) = fetch(&folder, address, "v*") {
-            // `git` also fails, and does not say why, when there is nothing to take.
-            let mut list = network(&folder, "ls-remote");
+        if !self.versions.contains_key(address) {
+            let mut list = network(&self.repo(address, false)?, "ls-remote");
             list.args(["--quiet", "--tags", "--", address, "refs/tags/v*"]);
-            if !output(&mut list).map_err(&failed)?.is_empty() {
-                return Err(failed(why));
+            let list = output(&mut list).map_err(|why| cannot_download(name, address, &why))?;
+            let mut versions = BTreeMap::new();
+            for line in String::from_utf8_lossy(&list).lines() {
+                let Some((hash, tag)) = line.split_once("\trefs/tags/") else {
+                    continue;
+                };
+                // After a tag with a text there is a line with its commit.
+                let tag = tag.strip_suffix("^{}").unwrap_or(tag);
+                if let Some(version) = Version::of_tag(tag).filter(|_| is_hash(hash)) {
+                    versions.insert(version, hash.to_string());
+                }
             }
+            self.versions.insert(address.to_string(), versions);
         }
-        let args = ["for-each-ref", "--format=%(refname)", "refs/tags"];
-        let tags = output(git(&folder).args(args)).map_err(failed)?;
-        let tags = String::from_utf8_lossy(&tags).into_owned();
-        let tags = tags
-            .lines()
-            .filter_map(|tag| tag.strip_prefix("refs/tags/"));
-        let mut versions: Vec<Version> = tags.filter_map(Version::of_tag).collect();
-        versions.sort_by(|a, b| b.cmp(a));
-        let repo = self.repos.get_mut(address).expect("it was just made");
-        repo.versions = Some(versions.clone());
-        Ok(versions)
+        Ok(self.versions[address].keys().rev().cloned().collect())
     }
 
     /// Puts this version into the cache, if it is not there yet.
@@ -110,12 +101,9 @@ impl<'a> Repos<'a> {
         let known = self.lock.get(name);
         let known = known
             .filter(|spin| spin.version == *version && is_same_address(&spin.address, address));
-        let has_all = self
-            .repos
-            .get(address)
-            .is_some_and(|repo| repo.versions.is_some());
+        let listed = self.versions.get(address).and_then(|all| all.get(version));
         if let Some(known) = known
-            && !has_all
+            && listed.is_none()
             && let Some(folder) = self.cache.get(known)
         {
             let address = address.to_string();
@@ -125,37 +113,41 @@ impl<'a> Repos<'a> {
             };
             return Ok((spin, folder));
         }
-        let repo = self.repo(address).map_err(Problem::Stop)?;
-        let failed = |why: String| Problem::Stop(cannot_download(name, address, &why));
-        if !has_all {
-            fetch(&repo, address, &format!("v{version}")).map_err(failed)?;
-        }
-        let tag = format!("refs/tags/v{version}^{{commit}}");
-        let args = ["rev-parse", "--verify", "--quiet", "--end-of-options", &tag];
-        let commit = output(git(&repo).args(args))
-            .map_err(|_| Problem::Version(format!("tag `v{version}` is not a commit")))?;
-        let commit = String::from_utf8_lossy(&commit).trim().to_string();
-        if !is_hash(&commit) {
-            return Err(failed("git has answered something strange".to_string()));
-        }
-        let spin = Locked {
+        let failed = |why: &str| Problem::Stop(cannot_download(name, address, why));
+        let commit = listed.or(known.map(|known| &known.commit)).cloned();
+        let commit = commit.ok_or_else(|| failed("there is no such version"))?;
+        let mut spin = Locked {
             name: name.to_string(),
             version: version.clone(),
             address: address.to_string(),
             commit,
             dynamic: Dynamic::No,
         };
-        if let Some(known) = known.filter(|known| known.commit != spin.commit) {
-            return Err(Problem::Stop(format!(
+        let check = |commit: &str| match known.filter(|known| known.commit != commit) {
+            Some(known) => Err(Problem::Stop(format!(
                 "tag `v{version}` of `{name}` was moved to another commit: `Spinfile.lock` has {}, \
-                 and {address} has {}. If this is expected, remove `{name}` from `Spinfile.lock` \
-                 and run `dzyga install`",
-                known.commit, spin.commit
-            )));
-        }
+                 and {address} has {commit}. If this is expected, remove `{name}` from \
+                 `Spinfile.lock` and run `dzyga install`",
+                known.commit
+            ))),
+            None => Ok(()),
+        };
+        check(&spin.commit)?;
         if let Some(folder) = self.cache.get(&spin) {
             return Ok((spin, folder));
         }
+        let is_long = spin.commit.len() > 40;
+        let repo = self.repo(address, is_long).map_err(Problem::Stop)?;
+        fetch(&repo, address, &format!("v{version}")).map_err(|why| failed(&why))?;
+        let args = ["rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"];
+        let commit = output(git(&repo).args(args))
+            .map_err(|_| Problem::Version(format!("tag `v{version}` is not a commit")))?;
+        spin.commit = String::from_utf8_lossy(&commit).trim().to_string();
+        if !is_hash(&spin.commit) {
+            return Err(failed("git has answered something strange"));
+        }
+        // The tag could be moved after the list was made.
+        check(&spin.commit)?;
         let ready = self.next_folder().map_err(Problem::Stop)?;
         write_files(&repo, &spin.commit, &ready)?;
         let kept = self.cache.keep(&ready, &spin);
@@ -163,20 +155,18 @@ impl<'a> Repos<'a> {
         Ok((spin, folder))
     }
 
-    /// The own empty repository for this address.
-    fn repo(&mut self, address: &str) -> Result<PathBuf, String> {
-        if let Some(repo) = self.repos.get(address) {
-            return Ok(repo.folder.clone());
+    /// The own repository for this address.
+    fn repo(&mut self, address: &str, is_long: bool) -> Result<PathBuf, String> {
+        let key = (address.to_string(), is_long);
+        if let Some(folder) = self.repos.get(&key) {
+            return Ok(folder.clone());
         }
         let folder = self.next_folder()?;
         // The template of the user can have hooks.
         let args = ["init", "--quiet", "--bare", "--template="];
-        output(git(&folder).args(args))?;
-        let repo = Repo {
-            folder: folder.clone(),
-            versions: None,
-        };
-        self.repos.insert(address.to_string(), repo);
+        let hash = if is_long { "sha256" } else { "sha1" };
+        output(git(&folder).env("GIT_DEFAULT_HASH", hash).args(args))?;
+        self.repos.insert(key, folder.clone());
         Ok(folder)
     }
 
@@ -256,18 +246,19 @@ fn network(repo: &Path, name: &str) -> Command {
     command
 }
 
-/// Takes tags without the history before them.
-fn fetch(repo: &Path, address: &str, tags: &str) -> Result<(), String> {
+/// Takes one tag without the history before it. The name of the tag is not written to the disk: it
+/// can differ from another one only in case.
+fn fetch(repo: &Path, address: &str, tag: &str) -> Result<(), String> {
     let mut command = network(repo, "fetch");
     command
         .args(["--quiet", "--depth=1", "--no-tags"])
         .args(["--no-recurse-submodules", "--no-auto-maintenance"])
         .arg("--")
         .arg(address)
-        .arg(format!("+refs/tags/{tags}:refs/tags/{tags}"));
+        .arg(format!("refs/tags/{tag}"));
     output(&mut command).map(|_| ()).map_err(|why| {
         if why.contains("couldn't find remote ref") {
-            format!("there is no tag `{tags}` any more")
+            format!("there is no tag `{tag}` any more")
         } else {
             why
         }
@@ -301,7 +292,7 @@ fn cannot_start(error: &io::Error) -> String {
 }
 
 /// The last lines in one line. The server can write here too, so nothing in it can control the
-/// terminal.
+/// terminal. Settings of the user can add a token to an address.
 fn clean(said: &str) -> String {
     let lines = said.lines().map(|line| {
         let line = line.chars().filter(|c| !c.is_control()).collect::<String>();
@@ -310,7 +301,7 @@ fn clean(said: &str) -> String {
         line.to_string()
     });
     let lines: Vec<String> = lines.filter(|line| !line.is_empty()).collect();
-    lines[lines.len().saturating_sub(4)..].join("; ")
+    hide_tokens(&lines[lines.len().saturating_sub(4)..].join("; "))
 }
 
 /// Writes the files of the commit as they are in it: line ends are never changed. Links and
@@ -338,6 +329,13 @@ fn write_files(repo: &Path, commit: &str, to: &Path) -> Result<(), Problem> {
             _ => {}
         }
     }
+    if let Some((one, other)) = same_names(files.iter().map(|(path, _)| &**path)) {
+        return Err(Problem::Version(format!(
+            "files `{}` and `{}` differ only in case, on many disks it is one file",
+            one.display(),
+            other.display()
+        )));
+    }
     let failed = |error: &io::Error| Problem::Stop(cannot_write(error));
     let mut reader = git(repo)
         .args(["cat-file", "--batch"])
@@ -353,7 +351,7 @@ fn write_files(repo: &Path, commit: &str, to: &Path) -> Result<(), Problem> {
             let path = to.join(path);
             let text = read_file(&mut ask, &mut answer, hash)?;
             fs::create_dir_all(path.parent().expect("it is inside of a folder"))?;
-            // Never over another file: names can differ only in case.
+            // Never over another file.
             let mut file = fs::File::create_new(&path)?;
             file.write_all(&text)?;
             // The same version is used by all projects.
@@ -368,6 +366,23 @@ fn write_files(repo: &Path, commit: &str, to: &Path) -> Result<(), Problem> {
     drop(answer);
     let _ = reader.wait();
     written.map_err(|error| failed(&error))
+}
+
+/// Two files that cannot be on one disk if it does not see the case of letters.
+fn same_names<'a>(paths: impl Iterator<Item = &'a Path> + Clone) -> Option<(&'a Path, &'a Path)> {
+    let plain = |path: &Path| path.to_string_lossy().to_lowercase();
+    let mut files = HashMap::new();
+    for path in paths.clone() {
+        if let Some(other) = files.insert(plain(path), path) {
+            return Some((other, path));
+        }
+    }
+    // A file `lib` and a folder `Lib`.
+    paths.into_iter().find_map(|path| {
+        let mut folders = path.ancestors().skip(1);
+        let file = folders.find_map(|folder| files.get(&plain(folder)))?;
+        Some((*file, path))
+    })
 }
 
 /// One file from `git cat-file --batch`.
@@ -444,6 +459,18 @@ mod tests {
         ] {
             assert_eq!(safe_path(path.as_bytes()), Ok(PathBuf::from(path)));
         }
+    }
+
+    #[test]
+    fn names_in_other_case() {
+        let find = |paths: &[&'static str]| {
+            let found = same_names(paths.iter().map(|path: &&'static str| Path::new(*path)));
+            found.map(|(a, b)| (a.to_str().unwrap(), b.to_str().unwrap()))
+        };
+        assert_eq!(find(&["lib/a", "lib/b", "a", "Lib/c"]), None);
+        assert_eq!(find(&["lib/A", "lib/a"]), Some(("lib/A", "lib/a")));
+        assert_eq!(find(&["Lib/a", "lib/a"]), Some(("Lib/a", "lib/a")));
+        assert_eq!(find(&["Lib/x/a", "lib"]), Some(("lib", "Lib/x/a")));
     }
 
     #[test]
