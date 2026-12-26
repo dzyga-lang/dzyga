@@ -157,7 +157,7 @@ fn deep_nesting() {
         ),
     ] {
         for (last, counts) in [
-            ("puts t.to_s.size", &[most, most + 1][..]),
+            ("puts t.to_s.size", &[most, most + 1, 600][..]),
             ("puts t == t", &[most, most + 1, 499, 600]),
             ("puts [t]", &[most - 1, most]),
             ("puts [t].join", &[most, most + 1]),
