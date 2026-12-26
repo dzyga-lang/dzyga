@@ -606,6 +606,7 @@ impl Parser<'_> {
             | ExprKind::Table(_)
             | ExprKind::TypeName(_)
             | ExprKind::Supervisor(_)
+            | ExprKind::OnError(_)
             | ExprKind::Timer(_) => false,
             _ => true,
         }

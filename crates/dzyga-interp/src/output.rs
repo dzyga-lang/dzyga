@@ -4,11 +4,12 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use crate::debugger::Debugger;
-use crate::falls::Clock;
+use crate::falls::{Clock, Record};
 use crate::futures::Mail;
 use crate::json;
 use crate::random::Watch;
 use crate::renew::{Held, Renewer};
+use crate::run::{Reports, Stop};
 use crate::rust::Running;
 use crate::settings::{HIDDEN, Settings};
 use crate::stopping::Living;
@@ -16,7 +17,8 @@ use crate::supervisors::Team;
 use crate::test::{Example, Sequences};
 use crate::timers::Timers;
 use crate::value::{Object, Value};
-use dzyga_syntax::{Sources, Span, without_marks};
+use dzyga_ir::Program;
+use dzyga_syntax::{Error, Sources, Span, without_marks};
 
 pub struct Output<'a> {
     pub out: &'a mut dyn Write,
@@ -44,6 +46,8 @@ pub struct Output<'a> {
     pub fallen: Option<Vec<Rc<Object>>>,
     /// Messages that a part of a test or an input of the console has left after a failure.
     pub mail: Mail,
+    /// The same for errors that `on_error` has not got yet.
+    pub reports: Reports,
     /// Whom `supervisor Root` looks after.
     pub team: Team,
     pub living: Living,
@@ -131,6 +135,34 @@ impl Output<'_> {
         }
         self.record(&(line.replace('\n', "\\n") + "\n"));
         Ok(())
+    }
+
+    /// Shows the error that has stopped the program. In JSON it is always a record of the log.
+    pub fn show_stop(&mut self, program: &Program, stop: Stop) -> io::Result<Stop> {
+        let (Stop::Panic(error) | Stop::Raised(error)) = stop else {
+            return Ok(stop);
+        };
+        self.out.flush()?;
+        if self.settings.has_json_log() {
+            let at = Record::place(self.sources(), error.span);
+            let values = [("error", error.message), ("at", at)];
+            let values = values.map(|(name, text)| (name, Value::Str(text.into())));
+            let values = values.map(|(name, value)| (name, value.shown(program), value));
+            let values = values.iter();
+            let values = values.map(|(name, shown, value)| (*name, value, &**shown));
+            self.log("error", "program stopped", values)?;
+        } else {
+            let text = self.without_secrets(error).render(self.sources());
+            self.record(&(text + "\n"));
+        }
+        Ok(Stop::Shown)
+    }
+
+    pub fn without_secrets(&self, error: Error) -> Error {
+        Error {
+            message: self.settings.hide(&error.message).into_owned(),
+            ..error
+        }
     }
 
     fn record(&mut self, text: &str) {

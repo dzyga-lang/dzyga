@@ -78,7 +78,8 @@ pub enum What {
     Miss(Miss),
     /// An actor cannot start or will not start again. It goes up to the owner past any `rescue`,
     /// and those who wait for the owner get `Miss`.
-    Actor,
+    /// The error of the program is the reason, if there is one.
+    Actor(Option<Value>),
     /// Nothing catches this: Ctrl+C, no memory, a failed check. The text has no name.
     Final,
 }
@@ -92,6 +93,8 @@ pub struct Broken {
     pub text: String,
     /// What to tell about an actor that has fallen because of this instead of `text`.
     cause: Option<String>,
+    /// It is about a fall that is already in the log, so `on_error` does not get it once more.
+    pub is_told: bool,
 }
 
 impl Broken {
@@ -101,6 +104,7 @@ impl Broken {
             span,
             text,
             cause: None,
+            is_told: false,
         }
     }
 
@@ -132,8 +136,14 @@ impl Broken {
         let cause = (!is_miss).then(|| raised.title(program));
         Self {
             cause,
-            ..Self::new(What::Raised(error), span, text)
+            is_told: raised.is_told,
+            ..Self::new(What::Raised(error.clone()), span, text)
         }
+    }
+
+    /// The same error, see `is_told`.
+    pub fn told(self, is_told: bool) -> Self {
+        Self { is_told, ..self }
     }
 
     /// Whether nothing catches this, not even the one who waits for the actor where it has happened.
@@ -143,11 +153,13 @@ impl Broken {
 
     /// For another actor: the error of the program is copied together with its fields.
     pub fn copied(mut self) -> Self {
-        if let What::Raised(error) = &self.what {
-            match actors::copy(error) {
+        match &self.what {
+            What::Raised(error) => match actors::copy(error) {
                 Ok(error) => self.what = What::Raised(error),
                 Err(fault) => return fault.at(self.span),
-            }
+            },
+            What::Actor(Some(error)) => self.what = What::Actor(actors::copy(error).ok()),
+            _ => {}
         }
         self
     }
@@ -164,7 +176,7 @@ impl Broken {
             What::Code(kind) => kind.title(&self.text),
             What::Raised(Value::Error(error)) => error.title(program),
             What::Miss(miss) => format!("{}: {}", miss.name(), self.text),
-            What::Actor => format!("ActorError: {}", self.text),
+            What::Actor(_) => format!("ActorError: {}", self.text),
             What::Raised(_) | What::Final => self.text.clone(),
         }
     }
@@ -182,18 +194,40 @@ impl Broken {
             What::Code(kind) => program.code_class(kind.name())?,
             What::Miss(miss) => program.miss_class(*miss)?,
             What::Raised(error) => error.as_object().class,
-            What::Actor | What::Final => return None,
+            What::Actor(_) | What::Final => return None,
         };
         if !program.catches(by, class) {
             return None;
         }
         Some(match &self.what {
             What::Raised(error) => error.clone(),
-            What::Miss(miss) => falls::error(program, *miss, self.text.clone(), self.span),
-            _ => {
-                let error = crate::json::error(program, class, self.text.clone());
-                Raised::value(error, Some(self.span))
-            }
+            What::Miss(miss) => falls::error(program, *miss, self),
+            _ => self.of_class(program, class),
         })
+    }
+
+    fn of_class(&self, program: &Program, class: ClassId) -> Value {
+        let error = crate::json::error(program, class, self.text.clone());
+        Raised::value(error, Some(self.span))
+    }
+
+    /// The error that `on_error` gets.
+    pub fn value(&self, program: &Program) -> Value {
+        let actor_error = || {
+            let down = program.miss_class(Miss::Down);
+            let down = down.expect("the program has actors");
+            let parent = program.classes[down].parent;
+            parent.expect("errors about actors have one parent")
+        };
+        match &self.what {
+            What::Raised(error) | What::Actor(Some(error)) => error.clone(),
+            What::Miss(miss) => falls::error(program, *miss, self),
+            What::Code(kind) => {
+                let class = program.code_class(kind.name());
+                self.of_class(program, class.expect("`on_error` asks for all of them"))
+            }
+            What::Actor(None) => self.of_class(program, actor_error()),
+            What::Final => unreachable!("a failed check and Ctrl+C are not reported"),
+        }
     }
 }

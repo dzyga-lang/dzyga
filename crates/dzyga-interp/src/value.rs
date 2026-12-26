@@ -741,11 +741,21 @@ pub struct Raised {
     pub object: Rc<Object>,
     /// Where it was raised. `None` until it is raised.
     pub place: Option<Span>,
+    /// See `Broken::is_told`.
+    pub is_told: bool,
 }
 
 impl Raised {
     pub fn value(object: Rc<Object>, place: Option<Span>) -> Value {
-        Value::Error(Rc::new(Self { object, place }))
+        Self::told(object, place, false)
+    }
+
+    pub fn told(object: Rc<Object>, place: Option<Span>, is_told: bool) -> Value {
+        Value::Error(Rc::new(Self {
+            object,
+            place,
+            is_told,
+        }))
     }
 
     /// The name and `message`, or just one of them if they are the same.

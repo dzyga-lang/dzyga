@@ -1176,6 +1176,17 @@ end
     );
 }
 
+/// The text without numbers of lines: `on_error` can print the place of an error, and a new body moves
+/// it.
+fn no_places(text: &str) -> String {
+    let mut parts = text.split(".dzg:");
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |known, part| {
+        let rest = part.trim_start_matches(|c: char| c.is_ascii_digit() || c == ':');
+        known + ".dzg" + rest
+    })
+}
+
 /// Every method of an example gets another body that does the same, and the output stays the same.
 #[test]
 fn examples_with_new_bodies() {
@@ -1212,7 +1223,7 @@ fn examples_with_new_bodies() {
         for steps in [vec![], vec![Edit(&new)]] {
             let has_input = !steps.is_empty();
             let ran = run_from(&old, steps, None, (!has_input).then_some(&new[..]));
-            assert_eq!(ran.out, expected.out, "{name}");
+            assert_eq!(no_places(&ran.out), no_places(&expected.out), "{name}");
             assert_eq!(ran.stop.is_some(), expected.stop.is_some(), "{name}");
             done += ran.answers.len();
         }

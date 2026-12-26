@@ -66,11 +66,13 @@ use crate::value::{Code, Lambda, Lock, Object, Raised, Value, Variant, Walk};
 
 mod due;
 mod park;
+mod reports;
 
 pub use due::Publish;
 use due::Woken;
 pub use park::{Parked, drop_parked, miss};
 use park::{go_on_with, time_out};
+pub use reports::{Report, Reporting, Reports};
 
 /// What the program gets from outside and where it writes.
 pub struct Env<'a> {
@@ -98,6 +100,8 @@ pub enum Stop {
         code: u8,
         span: Span,
     },
+    /// The same as the first two, but the error is already in the error stream.
+    Shown,
     /// Could not write the output.
     Output(io::Error),
 }
@@ -241,7 +245,7 @@ impl Frame {
         self.rare.as_ref()?.isolated.as_ref()
     }
 
-    fn reply(&self) -> Option<&Rc<Future>> {
+    pub fn reply(&self) -> Option<&Rc<Future>> {
         self.rare.as_ref()?.reply.as_ref()
     }
 
@@ -647,6 +651,7 @@ impl Frame {
                 }
                 Steps::Start(start) => Some(start.catch(program, exit)),
                 Steps::Restart(restart) => restart.catch(exit),
+                Steps::Report(reporting) => reporting.catch(program, exit, caught),
                 Steps::Serve(serving) => {
                     if serving.is_hook {
                         exit = due::no_errors(program, serving.actor(), self.func, exit);
@@ -685,7 +690,7 @@ impl Frame {
                     // The instruction that is running now has raised it.
                     let span = function.blocks[self.block].instrs[self.next - 1].span;
                     let fault = Fault::new(ErrorKind::Panic, error.title(program));
-                    exit = Exit::Panic(fault.at(span), fall);
+                    exit = Exit::Panic(fault.at(span).told(error.is_told), fall);
                 }
                 (RegionKind::Rescue { error, handler }, Exit::Panic(broken, fall)) => {
                     let caught_by = region.catches.as_deref();
@@ -849,6 +854,7 @@ fn run_all<'a>(
 ) -> Result<(), Stop> {
     let mut input = Input::new(env.input);
     input.end_with(signal);
+    let settings = env.settings;
     let mut output = Output {
         out: env.out,
         errors: env.errors,
@@ -864,6 +870,7 @@ fn run_all<'a>(
         clock,
         fallen: None,
         mail: Mail::default(),
+        reports: Reports::default(),
         team: Team::default(),
         living: Living::default(),
         rust: Running::default(),
@@ -887,6 +894,12 @@ fn run_all<'a>(
             record.print(program, &mut output)?;
         }
     }
+    let result = match result {
+        Err(stop) if settings.has_json_log() => Err(output.show_stop(program, stop)?),
+        Err(Stop::Panic(error)) => Err(Stop::Panic(output.without_secrets(error))),
+        Err(Stop::Raised(error)) => Err(Stop::Raised(output.without_secrets(error))),
+        result => result,
+    };
     let flushed = output.out.flush();
     // `panic` and an error are more important, and `exit 0` must not hide that the output is lost.
     if matches!(result, Ok(()) | Err(Stop::Exit { .. })) {
@@ -977,6 +990,7 @@ fn go(
     let mut frames = Stack::new(first, output);
     let result = go_to_end(program, &mut frames, constants, input, output);
     output.mail = std::mem::take(&mut frames.mail);
+    output.reports = std::mem::take(&mut frames.reports);
     if let Some(watch) = &mut output.watch {
         // Endless recursion never comes to the end of a block. The list does not get smaller.
         watch.spend(frames.frames.capacity());
@@ -994,6 +1008,8 @@ fn go_to_end(
     // A new version of the code can come. Code typed at a `debugger` adds functions, and values with
     // them can stay in the program.
     let mut newer: Option<Rc<Program>> = None;
+    // Why the program has already stopped: only `on_error` works now.
+    let mut ending: Option<Stop> = None;
     loop {
         let program = newer.as_deref().unwrap_or(program);
         let halt = go_on(program, frames, constants, input, output);
@@ -1010,7 +1026,29 @@ fn go_to_end(
                 frames.stop_actors(program, Value::Nil, Some((code, span)));
                 continue;
             }
-            halt => halt?,
+            Err(stop) => {
+                if let Some(first) = ending {
+                    frames.skip_reports(output)?;
+                    return Err(first);
+                }
+                let stop = frames.report_stop(program, output, stop)?;
+                // The console starts the fallen actors first.
+                if !frames.has_reports(is_whole) || output.fallen.is_some() {
+                    return Err(stop);
+                }
+                frames.start_ending(program, is_whole);
+                ending = Some(stop);
+                continue;
+            }
+            Ok(Halt::Done(_) | Halt::Late) if ending.is_some() => {
+                if is_whole {
+                    frames.note_unanswered(program);
+                }
+                frames.print_records(program, output)?;
+                frames.skip_reports(output)?;
+                return Err(ending.expect("this is checked"));
+            }
+            Ok(halt) => halt,
         };
         match halt {
             Halt::Done(value) => {
@@ -1046,6 +1084,7 @@ fn go_to_end(
             Halt::Late => {
                 frames.give_up_stopping(program);
                 frames.print_records(program, output)?;
+                frames.skip_reports(output)?;
                 let span = Span { start: 0, end: 0 };
                 return Err(Stop::Exit { code: 1, span });
             }
@@ -1078,6 +1117,8 @@ enum FromRust {
     Aside(usize),
     /// See `Halt::Late`.
     Late,
+    /// The time of `on_error` is over.
+    ReportLate,
 }
 
 #[inline(never)]
@@ -1134,6 +1175,10 @@ fn call_rust(
         if frames.is_late() {
             return Ok(FromRust::Late);
         }
+        if frames.is_report_late() {
+            output.rust.stop(&ticket);
+            return Ok(FromRust::ReportLate);
+        }
         if frames.has_limits()
             && let Some(call) = frames.expired()
         {
@@ -1187,14 +1232,26 @@ fn go_on(
                 }
                 continue;
             }
+            if matches!(**steps, Steps::Report(_)) {
+                reports::go_on(program, frames, output)?;
+                if frames.is_empty() {
+                    return Ok(Halt::Done(Value::Nil));
+                }
+                continue;
+            }
             if matches!(**steps, Steps::Stopping(_)) {
                 let is_end = frames.is_stopping;
                 frames.note_lost(program, is_end);
+                frames.note_stopped();
                 if let Some(code) = input.signal().filter(|_| !frames.asked.is_noted()) {
                     frames.note_signal(code);
                 }
                 if frames.is_late() {
                     return Ok(Halt::Late);
+                }
+                frames.print_records(program, output)?;
+                if frames.report() {
+                    continue;
                 }
                 let next = frames.next_to_stop(program);
                 frames.print_records(program, output)?;
@@ -1227,6 +1284,9 @@ fn go_on(
             ) {
                 frames.note_lost(program, false);
                 frames.print_records(program, output)?;
+                if frames.report() {
+                    continue;
+                }
                 if frames.looks_after_idle(program) {
                     continue;
                 }
@@ -1341,6 +1401,12 @@ fn go_on(
             }
             if frames.looks_at_clock() {
                 if frames.is_late() {
+                    return Ok(Halt::Late);
+                }
+                if frames.is_report_late() {
+                    if frames.give_up_report(program) {
+                        continue;
+                    }
                     return Ok(Halt::Late);
                 }
                 if let Some(call) = frames.expired() {
@@ -1755,6 +1821,12 @@ fn go_on(
                     continue;
                 }
                 FromRust::Late => return Ok(Halt::Late),
+                FromRust::ReportLate => {
+                    if frames.give_up_report(program) {
+                        continue;
+                    }
+                    return Ok(Halt::Late);
+                }
             },
             InstrKind::ParseJson { text, ty, error } => {
                 let built = match vars[*text].inner() {
@@ -2012,8 +2084,10 @@ fn go_on(
             }
             InstrKind::RunExample(around) => {
                 output.mail = std::mem::take(&mut frames.mail);
+                output.reports = std::mem::take(&mut frames.reports);
                 let ran = run_example(program, *around, constants, input, output);
                 frames.mail = std::mem::take(&mut output.mail);
+                frames.reports = std::mem::take(&mut output.reports);
                 ran?
             }
             InstrKind::ReadFile(path) => match vars[*path].inner() {
@@ -2313,6 +2387,9 @@ pub struct Stack<'a> {
     /// The actors that have fallen together with the first call.
     fallen: Vec<Rc<Object>>,
     pub mail: Mail,
+    reports: Reports,
+    /// The error that has stopped the program, if `on_error` does not know it.
+    broken: Option<Broken>,
     /// The end of this block has already asked for a new version.
     has_asked: bool,
     /// The code has ended, and the timers whose time had come are already in the queues.
@@ -2331,6 +2408,8 @@ pub struct Stack<'a> {
     pub asked: Asked,
     /// The program has ended, and its actors stop.
     pub is_stopping: bool,
+    /// The program has stopped, only `on_error` and its messages are left.
+    is_ending: bool,
     /// When the time to stop is over.
     pub stop_until: Option<Duration>,
     /// The number of the last call of `update` that has started its block. It can already be over,
@@ -2385,6 +2464,8 @@ impl<'a> Stack<'a> {
             records: Vec::new(),
             fallen: Vec::new(),
             mail: std::mem::take(&mut output.mail),
+            reports: std::mem::take(&mut output.reports),
+            broken: None,
             has_asked: false,
             has_ended: false,
             has_looked: false,
@@ -2395,6 +2476,7 @@ impl<'a> Stack<'a> {
             living: output.living.clone(),
             asked: Asked::default(),
             is_stopping: false,
+            is_ending: false,
             spare: Vec::new(),
             stop_until: None,
             updating: None,
@@ -2414,13 +2496,6 @@ impl<'a> Stack<'a> {
         matches!(frame.and_then(Frame::as_steps), Some(Steps::Keys(keys)) if keys.is_updating())
     }
 
-    fn print_records(&mut self, program: &Program, output: &mut Output) -> io::Result<()> {
-        for record in self.records.drain(..) {
-            record.print(program, output)?;
-        }
-        Ok(())
-    }
-
     /// Records about the answers with an error that nobody will ask for.
     fn note_lost(&mut self, program: &Program, all: bool) {
         self.records.extend(self.mail.records(program, all));
@@ -2434,7 +2509,7 @@ impl<'a> Stack<'a> {
 
     /// The exit is over. Before the next command the log gets the falls, and the actors start again.
     fn start_caught(&mut self, caught: Vec<Rc<Object>>) {
-        if !caught.is_empty() || !self.records.is_empty() {
+        if !caught.is_empty() || !self.records.is_empty() || self.reports.are_waiting() {
             let restart = Restart::new(caught, None);
             self.push(Frame::steps(Steps::Restart(restart)));
         }
@@ -2442,7 +2517,9 @@ impl<'a> Stack<'a> {
 
     /// The actor whose code is running now.
     pub fn server(&self) -> Option<Rc<Object>> {
-        let mut servings = self.iter().rev().filter_map(Frame::serving);
+        // `on_error` does not belong to the actor that waits for its end.
+        let own = self.iter().rev().take_while(|frame| !frame.is_reporting());
+        let mut servings = own.filter_map(Frame::serving);
         servings.next().map(|serving| serving.actor().clone())
     }
 
@@ -2493,6 +2570,7 @@ impl<'a> Stack<'a> {
                     Steps::Serve(_)
                     | Steps::Start(_)
                     | Steps::Restart(_)
+                    | Steps::Report(_)
                     | Steps::Debug(_)
                     | Steps::Assert(_),
                 ) => return false,
@@ -2586,6 +2664,9 @@ fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), St
         };
         // The call's iterations, key lookup and `lazy` computation end together with it.
         let frame = frames.pop().expect("it is the one that was interrupted");
+        if frame.is_reporting() {
+            frames.stop_report_clock();
+        }
         if let Some(serving) = frame.serving().filter(|serving| !serving.is_timer) {
             frames.touch(program, serving.actor());
         }
@@ -2601,10 +2682,9 @@ fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), St
                     future.mark_seen();
                     frames.pop();
                 }
-                (exit, idle) = falls::fell(program, frames, serving, error.clone(), fall);
-                let text = falls::why_down(program, &future.actor);
-                let broken =
-                    Broken::miss(Miss::Down, error.span, text, Some(error.reason().into()));
+                let is_quiet = future.is_quiet.get();
+                (exit, idle) = falls::fell(program, frames, serving, error.clone(), fall, is_quiet);
+                let broken = falls::down(&error, falls::why_down(program, &future.actor));
                 future.set(Answer::Miss(Miss::Down, broken));
                 let mut fall = exit.take_fall();
                 if !is_awaited && !fall.is_held() {
@@ -2616,7 +2696,8 @@ fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), St
                 }
                 exit.add_fall(fall);
             } else {
-                (exit, idle) = falls::fell(program, frames, serving, error, fall);
+                let is_quiet = frames.is_quiet();
+                (exit, idle) = falls::fell(program, frames, serving, error, fall, is_quiet);
             }
             if !idle.is_empty() {
                 caught.extend(idle);
@@ -2675,6 +2756,12 @@ fn leave(program: &Program, frames: &mut Stack, mut exit: Exit) -> Result<(), St
     }
     caught.extend(exit.take_fall().into_actors());
     frames.fallen = caught;
+    let broken = match &exit {
+        Exit::Panic(broken, _) => Some(broken.clone()),
+        Exit::Raise(error, _) => Some(Broken::raised(program, error.clone())),
+        _ => None,
+    };
+    frames.broken = broken.filter(|broken| !broken.is_told && !broken.is_final());
     Err(match exit {
         Exit::Panic(broken, _) => Stop::Panic(broken.error(program)),
         Exit::Quit { code, span } => Stop::Exit { code, span },
@@ -2986,6 +3073,7 @@ fn send_later(program: &Program, frames: &mut Stack) -> Result<(), Stop> {
         return leave(program, frames, exit);
     }
     let future = Future::new(post, place(program, frames));
+    future.is_quiet.set(frames.is_quiet());
     let caller = frames.last_mut().expect("somebody sends the message");
     let message = Message {
         called: *called,
@@ -2999,6 +3087,7 @@ fn send_later(program: &Program, frames: &mut Stack) -> Result<(), Stop> {
             .is_some_and(|server| Rc::ptr_eq(&server, &post.actor))
     {
         future.set(futures::missed(&future, "the program is stopping".into()));
+        future.is_quiet.set(true);
         frames.mail.note_failed(future);
         return Ok(());
     }
@@ -4021,7 +4110,14 @@ fn restart(program: &Program, frames: &mut Stack) -> Result<(), Stop> {
     }
     let then = restart.then.take();
     frames.pop();
-    then.map_or(Ok(()), |exit| leave(program, frames, exit))
+    match then {
+        Some(exit) => leave(program, frames, exit),
+        None => {
+            // The fallen actors already work again, and the next command has not started yet.
+            frames.report();
+            Ok(())
+        }
+    }
 }
 
 /// Checks what comes to an ordinary function from dynamic code.
@@ -4137,6 +4233,9 @@ fn place(program: &Program, frames: &[Frame]) -> Span {
                 place: Some(span), ..
             })
             | Steps::Stopping(Stopping {
+                place: Some(span), ..
+            })
+            | Steps::Report(Reporting {
                 place: Some(span), ..
             }),
         ) = frames[place].as_steps()

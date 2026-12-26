@@ -30,6 +30,7 @@ mod macros;
 mod marks;
 mod matchers;
 mod nil;
+mod on_error;
 mod outside;
 mod patches;
 mod raises;
@@ -98,6 +99,7 @@ use macros::is_file;
 pub use macros::{MacroProgram, lower_macros};
 use marks::not_replaced;
 use nil::Chain;
+use on_error::OnError;
 use raises::{Note, Raises, Thrown};
 use scopes::{ARGS, BodyConst, Missing, Named, Scope, ScopeId, path_names};
 pub use tables::UPDATE;
@@ -407,6 +409,7 @@ fn lower_in(
         tests,
         before_worker: cx.before_worker(),
         root: cx.root(),
+        on_error: cx.on_error.map(|known| known.func),
         misses: cx.miss_classes(),
         code_errors: cx.code_errors(),
         duration: cx.known_library_class(library::DURATION),
@@ -482,6 +485,7 @@ fn lower_items(
             Item::Test(func, test, _) => lower_test(cx, func, test, None, functions),
             Item::Setup(setup) => lower_setup(cx, setup, functions),
             Item::Group(id, group) => lower_group(cx, id, group, functions),
+            Item::OnError(_, def) => on_error::lower_error_code(cx, def, functions),
             Item::TypeName(id, one) => cx.check_full_type(id, one),
             Item::OwnClass(_) | Item::Table(..) | Item::Supervisor(..) => {}
         }
@@ -570,6 +574,8 @@ enum Item<'a> {
     Table(ScopeId, ConstId, &'a SharedTable),
     /// Whether it is in the file being run.
     Supervisor(&'a Supervisor, bool),
+    /// The code of `on_error` and the number of its function.
+    OnError(FuncId, &'a Def),
     /// `type Rows = Array(Int)`: it has no code.
     TypeName(TypeNameId, &'a TypeName),
 }
@@ -585,6 +591,7 @@ impl<'a> Item<'a> {
             | Self::Const(..)
             | Self::Table(..)
             | Self::Supervisor(..)
+            | Self::OnError(..)
             | Self::Test(..)
             | Self::Setup(_)
             | Self::TypeName(..) => None,
@@ -905,6 +912,9 @@ struct Context {
     wanted: RefCell<Vec<TextId>>,
     /// The only `test_setup`.
     setup: Option<SetupInfo>,
+    on_error: Option<OnError>,
+    /// Signatures of the code of `on_error` until its types are known.
+    error_codes: HashMap<FuncId, Rc<Signature>>,
     /// Decorators by the module or the file and the name.
     decorators: HashMap<(ScopeId, String), Rc<DecoratorInfo>>,
     /// How many functions stand around the method and its signature, by the number of the outer one.
@@ -1112,6 +1122,7 @@ impl Context {
         self.find_table_types(items);
         self.find_supervised(items);
         self.want_misses();
+        self.want_errors();
         self.first_block = next_id;
     }
 
@@ -1361,6 +1372,7 @@ impl Context {
                 Item::Class(id, class) => self.fill_class(*id, class),
                 Item::Enum(id, declared) => self.fill_enum(*id, declared),
                 Item::Group(id, group) => self.fill_class(*id, &group.class),
+                Item::OnError(func, def) => self.fill_error_code(*func, def),
                 Item::Const(..)
                 | Item::Table(..)
                 | Item::Supervisor(..)
@@ -2158,6 +2170,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Factory(_)
             | ExprKind::Config(_)
             | ExprKind::Table(_)
+            | ExprKind::OnError(_)
             | ExprKind::TypeName(_)
             | ExprKind::Group(_) => {}
             ExprKind::Supervisor(_) => self.start_root(),
@@ -3099,6 +3112,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Table(_)
             | ExprKind::TypeName(_)
             | ExprKind::Supervisor(_)
+            | ExprKind::OnError(_)
             | ExprKind::Group(_) => {
                 self.statement(expr);
                 InstrKind::Nil
@@ -4391,6 +4405,7 @@ fn is_declaration(expr: &Expr) -> bool {
         | ExprKind::Table(_)
         | ExprKind::TypeName(_)
         | ExprKind::Supervisor(_)
+        | ExprKind::OnError(_)
         | ExprKind::Group(_) => true,
         ExprKind::Assign { target, .. } => matches!(target.kind, ExprKind::Const(_)),
         _ => false,

@@ -247,6 +247,7 @@ impl Merge<'_> {
             tests: Vec::new(),
             before_worker: Vec::new(),
             root: old.root.clone(),
+            on_error: new.on_error.map(|func| self.map.funcs[&func]),
             misses: [0, 1].map(|id| self.library_class(new.misses[id], old.misses[id])),
             code_errors: self.code_errors(),
             duration: self.library_class(new.duration, old.duration),
@@ -622,6 +623,9 @@ impl Merge<'_> {
             {
                 return None;
             }
+        }
+        if self.old.on_error.is_some() != self.new.on_error.is_some() {
+            return None;
         }
         if self.root()? != self.old.root {
             return None;

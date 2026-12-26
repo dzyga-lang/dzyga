@@ -10,9 +10,10 @@ use dzyga_syntax::{Error, Span};
 
 use crate::actors::State;
 use crate::falls::Record;
+use crate::fault::{Broken, What};
 use crate::futures::queue;
 use crate::keyed::ByKey;
-use crate::run::{Exit, Frame, Stack};
+use crate::run::{Exit, Frame, Report, Stack};
 use crate::value::{Object, Value};
 
 /// How long the whole stop can take.
@@ -188,8 +189,13 @@ impl Stopping {
                     error.title(program)
                 );
                 let span = error.place.expect("`raise` has recorded the place");
-                self.records
-                    .push(Record::new("actor down", name, Error { span, message }));
+                let what = What::Actor(Some(Value::Error(error)));
+                let report = Report {
+                    broken: Broken::new(what, span, message.clone()),
+                    actor: Some(actor.class),
+                };
+                let record = Record::new("actor down", name, Error { span, message });
+                self.records.push(record.with(Some(report)));
             }
             Exit::Quit { code, span } if self.sleep.is_none() => self.exit = Some((code, span)),
             exit => return Some(exit),
@@ -257,8 +263,13 @@ impl Stack<'_> {
         self.asked.code.set(Some(code));
         self.start_stop_clock();
         if !self.is_stopping {
-            let lowest = self.iter().position(|frame| frame.serving().is_some());
+            // A message and `on_error` end first.
+            let ends = |frame: &Frame| frame.serving().is_some() || frame.is_reporting();
+            let lowest = self.iter().position(ends);
             self.asked.until.set(Some(lowest.unwrap_or(self.len())));
+        }
+        if self.iter().any(Frame::is_reporting) {
+            self.start_report_clock();
         }
     }
 
@@ -285,14 +296,17 @@ impl Stack<'_> {
         self.stop_until.is_some_and(|until| until <= self.now())
     }
 
-    /// The top call is `Steps::Stopping`.
-    pub fn next_to_stop(&mut self, program: &Program) -> Next {
+    /// The top call is `Steps::Stopping`: its last step has ended.
+    pub fn note_stopped(&mut self) {
         let stopping = self.stopping();
         stopping.current = None;
         let records = std::mem::take(&mut stopping.records);
-        let is_sleep = stopping.sleep.is_some();
         self.records.extend(records);
-        if is_sleep {
+    }
+
+    /// The top call is `Steps::Stopping`.
+    pub fn next_to_stop(&mut self, program: &Program) -> Next {
+        if self.stopping().sleep.is_some() {
             return self.next_to_sleep(program);
         }
         if let Some(actor) = self.mail.next() {
@@ -360,7 +374,7 @@ impl Stack<'_> {
         frame.as_stopping().expect("this is the call of the stop")
     }
 
-    fn note_unanswered(&mut self, program: &Program) {
+    pub fn note_unanswered(&mut self, program: &Program) {
         let records = self.mail.unanswered(program);
         self.records.extend(records);
     }

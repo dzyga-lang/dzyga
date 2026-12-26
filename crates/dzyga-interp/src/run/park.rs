@@ -76,7 +76,7 @@ impl Stack<'_> {
 
     /// Whether it is time to look at the clock.
     pub(super) fn looks_at_clock(&mut self) -> bool {
-        if self.limits.is_empty() && self.stop_until.is_none() {
+        if self.limits.is_empty() && self.stop_until.is_none() && !self.reports.has_limit() {
             return false;
         }
         self.passes = self.passes.wrapping_add(1);
@@ -127,7 +127,7 @@ impl Frame {
 
     /// Whether this call can be put aside. An actor that is only starting cannot, and neither can an
     /// exit on its way: it knows its place on the stack.
-    fn can_park(&self) -> bool {
+    pub(super) fn can_park(&self) -> bool {
         let is_constant = matches!(self.pending(), Some(Pending::Constant(_)));
         let is_free = match self.as_steps() {
             Some(
@@ -135,7 +135,8 @@ impl Frame {
                 | Steps::Restart(_)
                 | Steps::Debug(_)
                 | Steps::Finish(_)
-                | Steps::Stopping(_),
+                | Steps::Stopping(_)
+                | Steps::Report(_),
             ) => false,
             Some(Steps::Guard(guard)) => !guard.holds_exit(),
             // Whoever waits would see the table before the write, and then lose its own one.
@@ -209,6 +210,7 @@ pub(super) fn time_out(program: &Program, frames: &mut Stack, call: usize) -> Re
             let span = place(program, frames);
             let future = Future::new(post, span);
             let broken = Broken::miss(Miss::Late, span, text, None);
+            future.is_quiet.set(frames.is_quiet());
             future.set(Answer::Miss(Miss::Late, broken));
             frames.mail.note_failed(future.clone());
             let caller = frames.last_mut().expect("somebody sends the message");
@@ -243,7 +245,7 @@ pub fn miss(
     broken: Broken,
 ) -> Exit {
     if frames.takes(program, actor, miss) {
-        Exit::raise(falls::error(program, miss, broken.text, broken.span))
+        Exit::raise(falls::error(program, miss, &broken))
     } else {
         Exit::panic(broken)
     }
@@ -258,6 +260,7 @@ fn stand_in(
 ) -> (Frame, Rc<Future>) {
     let span = place(program, frames);
     let future = Future::of(actor.clone(), name, Limit::default(), span);
+    future.is_quiet.set(frames.is_quiet());
     frames.mail.add(&future);
     let top = frames.len() - 1;
     let place = frames.iter().rposition(Frame::is_own_code).unwrap_or(top);
@@ -269,7 +272,7 @@ fn stand_in(
 
 /// Puts these calls aside. The lowest one serves an actor, and the code that has called it is on the
 /// top of the stack.
-fn park(program: &Program, frames: &mut Stack, above: Vec<Frame>) {
+pub(super) fn park(program: &Program, frames: &mut Stack, above: Vec<Frame>) {
     // The messages from the lowest one, each with the number of its first call.
     let mut parts: Vec<(usize, Vec<Frame>)> = Vec::new();
     let bottom = frames.len();
