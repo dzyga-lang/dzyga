@@ -134,8 +134,8 @@ fn lines() {
 /// Only `\n` and `\r\n` end a line.
 #[test]
 fn only_the_line_break_is_removed() {
-    with_input("puts [try gets()]", "a\r\r\n", "[\"a\r\"]\n");
-    with_input("puts [try gets]", "a\r", "[\"a\r\"]\n");
+    with_input("puts [try gets()]", "a\r\r\n", "[\"a\\r\"]\n");
+    with_input("puts [try gets]", "a\r", "[\"a\\r\"]\n");
     with_input("puts [try gets, try gets]", "\r\n", "[\"\", nil]\n");
     with_input(
         "puts [try gets, try gets]",

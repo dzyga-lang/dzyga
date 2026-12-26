@@ -427,6 +427,13 @@ impl Program {
                     var(text),
                     crate::types::type_name(&self.classes, &self.enums, &self.types, *ty)
                 ),
+                InstrKind::Rust {
+                    function: rust,
+                    args,
+                    ..
+                } => {
+                    write!(f, "rust {}({})", rust.name, list(function, args))
+                }
                 InstrKind::Stub { func, code, .. } => {
                     write!(f, "stub {func} with {}", var(code))
                 }

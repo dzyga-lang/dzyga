@@ -138,6 +138,12 @@ fn instr(ids: &mut dyn Ids, kind: &mut InstrKind) {
             ids.ty(ty);
             ids.class(error);
         }
+        InstrKind::Rust { ty, error, .. } => {
+            ids.ty(ty);
+            if let Some(error) = error {
+                ids.class(error);
+            }
+        }
         InstrKind::Gets { error } => ids.class(error),
         InstrKind::HasSlot { slot, .. }
         | InstrKind::Slot { slot, .. }

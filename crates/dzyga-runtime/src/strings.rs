@@ -151,6 +151,7 @@ pub fn quoted(text: &str) -> String {
     for (i, c) in text.char_indices() {
         match c {
             '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),

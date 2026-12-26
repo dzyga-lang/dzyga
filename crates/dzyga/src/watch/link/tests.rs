@@ -17,6 +17,7 @@ fn bundle() -> Bundle {
         files: Files::ready(texts.collect()),
         folder: None,
         spins: Vec::new(),
+        crates: Vec::new(),
     };
     Bundle::new(&project, 1)
 }

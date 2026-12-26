@@ -57,7 +57,7 @@ struct Text {
     body: OnceLock<Vec<Expr>>,
 }
 
-static TEXTS: [Text; 8] = [
+static TEXTS: [Text; 9] = [
     Text {
         names: &["Comparable"],
         kind: Some(Library::Comparable),
@@ -98,6 +98,12 @@ static TEXTS: [Text; 8] = [
         names: &CODE_ERRORS,
         kind: None,
         code: include_str!("../std/code_errors.dzg"),
+        body: OnceLock::new(),
+    },
+    Text {
+        names: &["RustError"],
+        kind: None,
+        code: include_str!("../std/rust_error.dzg"),
         body: OnceLock::new(),
     },
     Text {

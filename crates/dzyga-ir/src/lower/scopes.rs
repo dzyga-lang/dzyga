@@ -314,6 +314,7 @@ impl Context {
             self.error(span, message);
         }
         self.check_args(name, span, what);
+        self.check_rust_error(name, span);
     }
 
     /// The names `ARGS` and `Kernel` are taken in any body.

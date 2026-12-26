@@ -59,6 +59,19 @@ fn character_by_index() {
     ]);
 }
 
+/// Scenarios "Возврат каретки", "Возврат каретки внутри строки" and "Строка с возвратом каретки без
+/// массива"
+#[test]
+fn carriage_return() {
+    check(r#"puts "a\r\nb".lines.size, "\r\n".size"#, "2\n2\n");
+    shows(&[
+        (r#""a\rb""#, r#""a\rb""#),
+        (r#""a\r\nb".gsub("\r\n", "\n")"#, r#""a\nb""#),
+        ("\"\"\"\n  a\\rb\n  \"\"\"", r#""a\rb\n""#),
+    ]);
+    check(r#"puts "a\rb""#, "a\rb\n");
+}
+
 #[test]
 fn part_of_a_string() {
     shows(&[
@@ -139,6 +152,7 @@ fn lines_of_a_text() {
     shows(&[
         (r#""a\n\nb\n".lines"#, r#"["a", "", "b"]"#),
         (r#""a".lines"#, r#"["a"]"#),
+        (r#""a\r\nb".lines"#, r#"["a", "b"]"#),
         // The strings of a file with such line breaks.
         ("\"\"\"\r\n  a\r\n  b\r\n  \"\"\".lines", r#"["a", "b"]"#),
         (r#""".lines"#, "[]"),

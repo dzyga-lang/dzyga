@@ -8,6 +8,8 @@ const ENVIRONMENTS: [&str; 3] = ["development", "test", "production"];
 const LIST: &str = "write the environments like this: `environments :development, :test, \
                     :production`, their names have only small letters, digits and `_`";
 
+const RUST: &str = "write the folder of the Rust crate like this: `rust \"rust\"`";
+
 const SPIN: &str = "write a spin like this: `spin \"http\", path: \"../http\"`";
 
 /// Modules of the language besides its types. A spin cannot have such a module.
@@ -25,6 +27,7 @@ const TAKEN: &[&str] = &[
     "ActorTimeout",
     "Duration",
     "InputError",
+    "RustError",
 ];
 
 /// What `Spinfile` says about the project.
@@ -34,6 +37,15 @@ pub struct Spinfile {
     /// How `dzyga fmt` writes the code.
     pub format: Style,
     pub spins: Vec<Needed>,
+    pub rust: Option<RustFolder>,
+}
+
+/// `rust "rust"`: the folder with `Cargo.toml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RustFolder {
+    pub path: String,
+    /// Where `"rust"` is.
+    pub span: Span,
 }
 
 /// `spin "http", path: "../http"`
@@ -63,6 +75,7 @@ impl Default for Spinfile {
             environments: ENVIRONMENTS.map(String::from).to_vec(),
             format: Style::default(),
             spins: Vec::new(),
+            rust: None,
         }
     }
 }
@@ -87,6 +100,7 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
     let mut environments = None;
     let mut format = None;
     let mut spins: Vec<Needed> = Vec::new();
+    let mut rust = None;
     while let Some(line) = next_line(&mut rest) {
         let (word, args) = line.split_first().expect("empty lines are skipped");
         let read = match &word.kind {
@@ -105,6 +119,12 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
             TokenKind::Name(name) if name == "spin" => read_spin(line, &spins).map(|spin| {
                 spins.push(spin);
             }),
+            TokenKind::Name(name) if name == "rust" && rust.is_some() => {
+                fail(whole(line), "`rust` in `Spinfile` already exists")
+            }
+            TokenKind::Name(name) if name == "rust" => {
+                read_rust(line).map(|folder| rust = Some(folder))
+            }
             _ => command(line, has_version).map(|()| has_version = true),
         };
         read.map_err(|error| vec![error])?;
@@ -114,6 +134,7 @@ pub fn parse_spinfile_at(source: &str, start: usize) -> Result<Spinfile, Vec<Err
         environments: environments.unwrap_or(default.environments),
         format: format.unwrap_or(default.format),
         spins,
+        rust,
     })
 }
 
@@ -245,6 +266,26 @@ fn read_spin(line: &[Token], known: &[Needed]) -> Result<Needed, Error> {
     })
 }
 
+fn read_rust(line: &[Token]) -> Result<RustFolder, Error> {
+    let (word, args) = line.split_first().expect("empty lines are skipped");
+    let Some((folder, extra)) = args.split_first() else {
+        return fail(word.span, RUST);
+    };
+    let Some(path) = plain_text(folder).filter(|path| !path.is_empty()) else {
+        return fail(whole(args), RUST);
+    };
+    // Point at the extra value, not at the comma before it.
+    let extra = match extra {
+        [comma, more @ ..] if comma.kind == TokenKind::Op(Op::Comma) && !more.is_empty() => more,
+        _ => extra,
+    };
+    if !extra.is_empty() {
+        return fail(whole(extra), RUST);
+    }
+    let span = folder.span;
+    Ok(RustFolder { path, span })
+}
+
 /// Different names always give different modules.
 fn wrong_name(name: &str) -> Option<String> {
     let is_word = |word: &str| {
@@ -269,7 +310,7 @@ fn wrong_name(name: &str) -> Option<String> {
     })
 }
 
-/// Checks a command that is not `environments`, `format` or `spin`. Only the language version
+/// Checks a command that is not `environments`, `format`, `rust` or `spin`. Only the language version
 /// can be correct.
 fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
     let (word, args) = line.split_first().expect("empty lines are skipped");
@@ -280,7 +321,7 @@ fn command(line: &[Token], has_version: bool) -> Result<(), Error> {
     if name != "dzyga" {
         let message = format!(
             "`Spinfile` can only have the language version, `dzyga \"{VERSION}\"`, \
-             `environments`, `spin` and `format`"
+             `environments`, `spin`, `format` and `rust`"
         );
         return fail(whole(line), message);
     }
