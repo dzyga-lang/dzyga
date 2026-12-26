@@ -87,8 +87,7 @@ impl Helper<'_> {
 
     fn names(&self, before: &str) -> Vec<String> {
         let mut names = self.ir.names(self.stopped.as_deref());
-        let macros = self.macros.macros().iter();
-        names.extend(macros.map(|known| known.name.clone()));
+        names.extend(self.macros.bare_names(self.around().stop));
         let (own, in_def) = own_names(before);
         names.extend(own);
         if !in_def {
@@ -110,7 +109,12 @@ impl Helper<'_> {
             let names = self
                 .ir
                 .names_of_type(&path, is_path, self.stopped.as_deref());
-            if let Some(names) = names {
+            if let Some(mut names) = names {
+                if !is_path {
+                    names.extend(self.macros.names_after(&path, self.around().stop));
+                    names.sort_unstable();
+                    names.dedup();
+                }
                 return names;
             }
         }

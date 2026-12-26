@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::meaning::Made;
+use super::meaning::{Made, WORDS_FOR_MACROS};
 use super::{
     Around, Class, ClassKind, Expr, ExprKind, Parsed, Parser, ast, fail, is_assign, ruby_hint,
     starts_argument,
@@ -1024,7 +1024,9 @@ impl Parser<'_> {
     /// Whether a `do` block after this call can have any code.
     pub(super) fn takes_loose_block(&self, name: &str) -> bool {
         self.macros.loose > 0
-            || matches!(self.macros.known, Macros::Any(names) if names.contains(name))
+            || matches!(self.macros.known, Macros::Any(names)
+                // `Spec.it "works" do` in a file where `it` is a word.
+                if names.contains(name) || is_word(name))
     }
 
     /// Whether a line of a type or a module starts here that calls a macro.
@@ -1137,7 +1139,7 @@ impl Parser<'_> {
                 let span = Span { end, ..whole };
                 let id = match self.macros.known {
                     Macros::Known(_) => self.macro_of(receiver, &tag, span)?,
-                    Macros::Any(names) if names.contains(&tag) => Some(0),
+                    Macros::Any(names) if names.contains(&tag) || is_word(&tag) => Some(0),
                     _ if self.macros.quote.is_some() => Some(0),
                     _ => None,
                 };
@@ -1382,6 +1384,10 @@ impl Parser<'_> {
         let end = inside.find(is_code).map_or(start, |t| t.span.end);
         Ok(Some(Span { start, end }))
     }
+}
+
+fn is_word(name: &str) -> bool {
+    WORDS_FOR_MACROS.contains(&name)
 }
 
 fn no_tag(tag: &str) -> String {

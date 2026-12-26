@@ -1346,3 +1346,188 @@ fn macro_of_a_spin_goes_through_its_own_use() {
     ];
     check_run("own_use", &files, "8\n1\n");
 }
+
+// Console and examples
+
+/// Types this in the console of the program.
+fn console(folder: &Path, input: &str) -> (String, Vec<String>) {
+    let (out, errors, code) = run_with(folder, &["console"], input);
+    assert_eq!(code, 0, "{errors}");
+    let errors = errors.lines().filter(|line| line.starts_with("(console "));
+    (out, errors.map(String::from).collect())
+}
+
+#[test]
+fn use_in_the_console() {
+    let folder = save("console", &[]);
+    let input = "Spec.twice(4)\ntwice(4)\nuse Spec\ntwice(4)\nuse Spec\ntwice(5)\n";
+    let (out, errors) = console(&folder, input);
+    assert_eq!(out, "=> 8\n=> 8\n=> 10\n");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let is_right = errors[0].starts_with("(console 2):1:1: ") && errors[0].contains("`use Spec`");
+    assert!(is_right, "{errors:?}");
+}
+
+#[test]
+fn use_of_a_file_is_not_for_the_console() {
+    let folder = save(
+        "console_file",
+        &[("app/a.dzg", "use Spec\ndef f : Int\n  twice(4)\nend\n")],
+    );
+    let (out, errors) = console(&folder, "f\ntwice(4)\nuse Nope\n1\n");
+    assert_eq!(out, "=> 8\n=> 1\n");
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors[1].starts_with("(console 3):1:5: "), "{errors:?}");
+}
+
+#[test]
+fn example_in_a_comment() {
+    let main = "use Spec\n\n# Makes it bigger.\n#\n#   twice(4)  # => 8\n\
+                def f : Int\n  twice(1)\nend\n";
+    let folder = save("example", &[("app/main.dzg", main)]);
+    let (out, errors, code) = run_with(&folder, &["test", "main.dzg"], "");
+    assert_eq!((errors.as_str(), code), ("", 0), "{out}");
+    assert!(out.contains("Tests: 1, all passed"), "{out}");
+}
+
+#[test]
+fn dynamic_file() {
+    let main = "# dynamic\nuse Spec\nputs twice(4), Spec.twice(5)\n";
+    check_run("dynamic", &[("app/main.dzg", main)], "8\n10\n");
+}
+
+#[test]
+fn use_at_a_debugger() {
+    let main = "use Spec\ndef f(x : Int) : Int\n  debugger\n  x\nend\nputs f(3)\n";
+    let folder = save("debugger", &[("app/main.dzg", main)]);
+    let input = "use Spec\ntwice(x)\nSpec.twice(x + 1)\ncontinue\n";
+    let (out, errors, code) = run_with(&folder, &["run", "main.dzg"], input);
+    assert_eq!((out.as_str(), code), ("3\n", 0), "{errors}");
+    for part in ["(debug 1):1:1: ", "=> 6", "=> 8"] {
+        assert!(errors.contains(part), "no {part:?} in {errors}");
+    }
+}
+
+// Commands
+
+const TESTS: &str = "\
+use Spec
+
+Spec.describe Int do
+  it \"works\" do
+    assert twice(2) == 4
+  end
+end
+";
+
+#[test]
+fn expand() {
+    let main = "use Spec\nit \"works\" do\n  assert 1 == 1\nend\nputs Spec.twice(4)\n";
+    let expected = "use Spec\ntest \"works\" do\n  assert 1 == 1\nend\nputs (4 * 2)\n";
+    let folder = save("expand", &[("app/main.dzg", main)]);
+    check(&folder, &["expand", "main.dzg"], expected);
+}
+
+#[test]
+fn full_names_in_expand() {
+    let spec = spec_with(
+        "  class Query\n  end\n  macro show\n    quote\n      puts format(1)\n      \
+         q = Query.new\n    end\n  end\n",
+    );
+    let files = [
+        ("spec/spec.dzg", &*spec),
+        ("app/main.dzg", "use Spec\nshow()\n"),
+    ];
+    let folder = save("expand_names", &files);
+    let (out, errors, code) = run_with(&folder, &["expand", "main.dzg"], "");
+    assert_eq!((errors.as_str(), code), ("", 0));
+    assert!(out.contains("puts ::Spec.format(1)"), "{out}");
+    assert!(out.contains("q = ::Spec::Query.new"), "{out}");
+}
+
+#[test]
+fn fmt() {
+    let ugly = "use   Spec\nSpec.describe   Account do\nit \"works\" do\nassert   true\nend\nend\n";
+    let good =
+        "use Spec\nSpec.describe Account do\n  it \"works\" do\n    assert true\n  end\nend\n";
+    let folder = save("fmt", &[("app/main.dzg", ugly)]);
+    let (_, errors, code) = run_with(&folder, &["fmt"], "");
+    assert_eq!((errors.as_str(), code), ("", 0));
+    let text = || fs::read_to_string(folder.join("main.dzg")).unwrap();
+    assert_eq!(text(), good);
+    // Without `use` the block is still code of the macro.
+    fs::write(folder.join("main.dzg"), ugly.replace("use   Spec\n", "")).unwrap();
+    assert_eq!(run_with(&folder, &["fmt"], "").2, 0);
+    assert_eq!(text(), good.replace("use Spec\n", ""));
+}
+
+#[test]
+fn fmt_of_words_next_to_macros() {
+    // The spin has macros with these names, but this file does not use them.
+    let spec = spec_with(
+        "  macro stub(x)\n    quote\n      $x\n    end\n  end\n  macro matcher(x)\n    quote\n      \
+         $x\n    end\n  end\n",
+    );
+    let text = "matcher have_size(size : Int)\n  match do |list|\n    \
+                list.size == size\n  end\nend\n\ntest \"own\" do\n  \
+                stub Http.get(url : String) : String\n    \"a\"\n  end\nend\n";
+    let files = [("spec/spec.dzg", &*spec), ("app/a.dzg", text)];
+    let folder = save("fmt_words", &files);
+    let (_, errors, code) = run_with(&folder, &["fmt"], "");
+    assert_eq!((errors.as_str(), code), ("", 0));
+    assert_eq!(fs::read_to_string(folder.join("a.dzg")).unwrap(), text);
+}
+
+#[test]
+fn doc() {
+    let spec = spec_with(
+        "  # Nobody sees it.\n  internal macro hidden(x)\n    quote\n      $x\n    end\n  end\n",
+    );
+    let folder = save("doc", &[("spec/spec.dzg", &spec)]);
+    let expected = "Spec.it(name, &body)\n\nMakes one test.\n\nFile:     ../spec/spec.dzg:9\n";
+    check(&folder, &["doc", "Spec.it"], expected);
+    let (out, ..) = run_with(&folder, &["doc", "Spec"], "");
+    let at = |text: &str| {
+        out.find(text)
+            .unwrap_or_else(|| panic!("no {text:?} in {out}"))
+    };
+    assert!(at("describe(name, &body)") < at("it(name, &body)\n  Makes one test."));
+    assert!(at("twice(x)") < at("format(x : Int) : String"));
+    assert!(!out.contains("hidden"), "{out}");
+}
+
+#[test]
+fn doc_for_export() {
+    let spec = spec_with("  internal macro hidden(x)\n    quote\n      $x\n    end\n  end\n");
+    let spin = save("doc_export", &[("spec/spec.dzg", &spec)]);
+    let spin = spin.parent().unwrap().join("spec");
+    let (json, errors, code) = run_with(&spin, &["doc", "--json"], "");
+    assert_eq!((errors.as_str(), code), ("", 0));
+    let it = "\"name\":\"Spec.it\",\"kind\":\"macro\",\"in\":\"Spec\",\"signature\":\"Spec.it(name, &body)\"";
+    assert!(json.contains(it), "{json}");
+    assert_eq!(run_with(&spin, &["doc", "--html", "-o", "site"], "").2, 0);
+    let html = fs::read_to_string(spin.join("site/Spec.html")).unwrap();
+    for text in ["Makes one test.", "twice", "format"] {
+        assert!(html.contains(text), "no {text:?} in {html}");
+    }
+    assert!(!json.contains("hidden") && !html.contains("hidden"));
+}
+
+#[cfg(unix)]
+#[test]
+fn build() {
+    let main = "use Spec\ndef f : Int\n  Spec.twice(4)\nend\nputs f, twice(5)\n";
+    let folder = save("build", &[("app/main.dzg", main)]);
+    check(&folder, &["check", "main.dzg"], "");
+    check(&folder, &["run", "main.dzg"], "8\n10\n");
+    let (_, errors, code) = run_with(&folder, &["build", "-o", "program", "main.dzg"], "");
+    assert_eq!((errors.as_str(), code), ("", 0));
+    let out = Command::new(folder.join("program")).output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "8\n10\n");
+}
+
+#[test]
+fn describe_and_it_of_a_spin() {
+    let folder = save("rspec", &[("app/int_test.dzg", TESTS)]);
+    check_tests(&folder, "int_test.dzg", &["works"]);
+}

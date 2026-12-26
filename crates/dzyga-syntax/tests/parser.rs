@@ -5398,6 +5398,7 @@ fn wrong_header_of_an_extension() {
         "1:1",
         &["missing `end` for `extend`"],
     );
+    let capital = "the name of an extension or a module starts with a capital letter";
     check_error("use units", "1:5", &[capital, "`use TimeUnits`"]);
     check_error("use A, B", "1:6", &["on its own line"]);
 }
@@ -5605,6 +5606,27 @@ fn macro_declaration() {
     ] {
         check_error(source, place, &[words]);
     }
+}
+
+#[test]
+fn macro_in_a_module() {
+    let source = "module Spec\n  macro twice(x)\n    quote\n      $x * 2\n    end\n  end\nend";
+    let body = parse(source).unwrap();
+    let ExprKind::Module(spec) = &body[0].kind else {
+        panic!("{:?}", body[0]);
+    };
+    let [twice] = spec.body.as_slice() else {
+        panic!("{:?}", spec.body);
+    };
+    assert!(matches!(&twice.kind, ExprKind::Macro(one) if one.name == "twice"));
+
+    let with_internal = |around: &str| {
+        format!(
+            "{around}\n  internal macro named_test(name, &body)\n    quote\n    end\n  end\nend"
+        )
+    };
+    check_internal(&with_internal("module Spec"), &["Spec.named_test"]);
+    check_error(&with_internal("mixin Spec"), "2:3", &["`internal`"]);
 }
 
 #[test]

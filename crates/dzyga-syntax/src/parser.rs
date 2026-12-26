@@ -191,6 +191,49 @@ pub fn macro_names(source: &str) -> HashSet<String> {
     pairs.collect()
 }
 
+/// Whether the text can have `use` with a module.
+pub fn has_use(source: &str) -> bool {
+    source
+        .lines()
+        .any(|line| line.trim_start().starts_with("use "))
+}
+
+/// Reads a text when it is not known yet which macros it sees, `macros` are the names of all of
+/// them. A word of tests that some package has made a macro can still be the word here: it is more
+/// likely a macro if `is_used`.
+pub fn read_unsure<'a>(
+    macros: &HashSet<String>,
+    is_used: bool,
+    part: impl Fn() -> Part<'a>,
+) -> Result<Read, Broken> {
+    let read = |names: &HashSet<String>| {
+        let part = part();
+        let macros = if macros.is_empty() {
+            Macros::None
+        } else {
+            Macros::Any(names)
+        };
+        Part { macros, ..part }.read()
+    };
+    let is_word = |name: &&String| WORDS_FOR_MACROS.contains(&name.as_str());
+    if !macros.iter().any(|name| is_word(&name)) {
+        return read(macros);
+    }
+    let others: HashSet<String> = macros
+        .iter()
+        .filter(|name| !is_word(name))
+        .cloned()
+        .collect();
+    let (first, second) = if is_used {
+        (macros, &others)
+    } else {
+        (&others, macros)
+    };
+    read(first).or_else(|broken| {
+        read(second).map_err(|other| if other.unfinished { other } else { broken })
+    })
+}
+
 /// A text to parse and what is known about it.
 pub struct Part<'a> {
     pub source: &'a str,

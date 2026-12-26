@@ -9,10 +9,10 @@ use std::sync::Arc;
 use dzyga_interp::{Asked, Code, MacroEnv, STOPPED, Stop, TextParts, Value, run_macro};
 use dzyga_ir::{MacroProgram, lower_macros};
 use dzyga_syntax::ast::{self, ExprKind, Macro, Quote, StrPiece};
-use dzyga_syntax::names::{Origins, name_places};
+use dzyga_syntax::names::{self, Found, Origins, name_places};
 use dzyga_syntax::{
     Broken, CallPlace, Error, Expanded, Expansion, Known, Layer, MARK, MacroCall, Macros,
-    ModuleMacro, Part, Sources, Span, Tree, macro_names,
+    ModuleMacro, Part, Sources, Span, Tree, macro_names, read_unsure,
 };
 
 use crate::Env;
@@ -181,6 +181,46 @@ impl Expander {
         self.declared.wrong_uses(trees, sources, false)
     }
 
+    /// The modules around the macro with this number and whether only its package sees it. A macro of
+    /// a mixin or of a file has none.
+    pub fn module_of(&self, id: usize) -> Option<(String, bool)> {
+        let home = &self.known.names.homes[id];
+        let is_there = !home.in_mixin && !home.path.is_empty();
+        is_there.then(|| (home.path.join("::"), home.is_internal))
+    }
+
+    /// The macros that can be called after `Shop.` in the console or at a `debugger`.
+    pub fn names_after(&self, path: &[&str], stop: Option<&ast::Stop>) -> Vec<String> {
+        let names = &self.known.names;
+        let spin = stop.and_then(|stop| stop.spin);
+        let place = names::Place {
+            path: stop.map_or(&[], |stop| &stop.modules),
+            spin,
+            file: INPUTS,
+        };
+        let path: Vec<String> = path.iter().map(ToString::to_string).collect();
+        let Found::Here(module) = names.path(place, &path) else {
+            return Vec::new();
+        };
+        let body = names.bodies.get(&module).filter(|_| !module.is_empty());
+        let macros = body.into_iter().flat_map(|body| &body.macros);
+        let open = macros.filter(|(_, id)| !names.is_closed(**id, spin));
+        open.map(|(name, _)| name.clone()).collect()
+    }
+
+    /// The macros that can be called by the bare name there. The ones of mixins are here too.
+    pub fn bare_names(&self, stop: Option<&ast::Stop>) -> Vec<String> {
+        let names = &self.known.names;
+        let file = stop.map_or(INPUTS, |stop| stop.file);
+        let modules = stop.map_or(&[][..], |stop| &stop.modules);
+        let used = names.used.get(&file).into_iter().flatten();
+        let own = self.macros().iter().zip(&names.homes).filter(|(_, home)| {
+            home.in_mixin || home.path.is_empty() || modules.starts_with(&home.path)
+        });
+        let own = own.map(|(own, _)| own.name.clone());
+        own.chain(used.map(|(name, _)| name.clone())).collect()
+    }
+
     /// The macros of modules with their full names.
     pub fn of_modules(&self) -> Vec<ModuleMacro> {
         self.declared.of_modules()
@@ -190,14 +230,15 @@ impl Expander {
     pub fn parse_input(&self, text: &str, start: usize, around: Around) -> Result<Tree, Broken> {
         let mut names = macro_names(text);
         names.extend(self.declared.macros.iter().map(|known| known.name.clone()));
-        let mut part = Part::new(text, start);
-        part.locals = around.vars;
-        part.stop = around.stop;
-        part.file = INPUTS;
-        if !names.is_empty() {
-            part.macros = Macros::Any(&names);
-        }
-        part.read().map(|read| read.tree)
+        let part = || {
+            let mut part = Part::new(text, start);
+            part.locals = around.vars;
+            part.stop = around.stop;
+            part.file = INPUTS;
+            part
+        };
+        let is_used = self.known.names.used.contains_key(&INPUTS) || around.stop.is_some();
+        read_unsure(&names, is_used, part).map(|read| read.tree)
     }
 
     /// Remembers the macros of this input and expands calls in it. It is the last text of

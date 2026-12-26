@@ -13,10 +13,7 @@ mod spins;
 use std::collections::HashSet;
 use std::io::Write;
 
-use dzyga_syntax::{
-    Broken, Error, Macros, Part, Read, SourceFile, Sources, Tree, WORDS_FOR_MACROS, check_from,
-    macro_names,
-};
+use dzyga_syntax::{Error, Part, Sources, Tree, check_from, has_use, macro_names, read_unsure};
 
 pub use expand::{Around, Expander};
 pub use files::{Asked, Files, Text};
@@ -89,11 +86,8 @@ fn read(sources: &Sources, first: usize, errors: &mut Vec<Error>) -> Vec<Group> 
             trees: Vec::new(),
         };
         for file in files {
-            let mut part = Part::new(&file.text, file.start);
-            if !names.is_empty() {
-                part.macros = Macros::Any(&names);
-            }
-            match first_read(file, part, &names) {
+            let part = || Part::new(&file.text, file.start);
+            match read_unsure(&names, has_use(&file.text), part) {
                 Ok(read) => {
                     group.files.push(number);
                     group.trees.push(read.tree);
@@ -105,21 +99,6 @@ fn read(sources: &Sources, first: usize, errors: &mut Vec<Error>) -> Vec<Group> 
         groups.push(group);
     }
     groups
-}
-
-/// Reads a file when it is not known yet which macros it sees. A word of tests that some package has
-/// made a macro can still be the word here.
-fn first_read(file: &SourceFile, part: Part, names: &HashSet<String>) -> Result<Read, Broken> {
-    part.read().or_else(|broken| {
-        let mut others = names.clone();
-        others.retain(|name| !WORDS_FOR_MACROS.contains(&name.as_str()));
-        if others.len() == names.len() {
-            return Err(broken);
-        }
-        let mut part = Part::new(&file.text, file.start);
-        part.macros = Macros::Any(&others);
-        part.read().map_err(|_| broken)
-    })
 }
 
 /// Files of spins that have dynamic code, by the numbers of the spins. Nothing is run. A file that

@@ -513,7 +513,9 @@ impl Parser<'_> {
         }
         match self.macros.known {
             Macros::None => false,
-            Macros::Any(names) => names.contains(name) || self.is_loose(),
+            Macros::Any(names) => {
+                names.contains(name) || WORDS_FOR_MACROS.contains(&&**name) || self.is_loose()
+            }
             Macros::Known(_) => {
                 self.is_loose() || {
                     let receiver = path_expr(self.home_path(path), self.span());
