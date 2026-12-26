@@ -4,6 +4,7 @@
 //! parameter of every function is how many calls are around it, see `MAX_CALLS`.
 
 mod arrays;
+mod classes;
 mod constants;
 mod contracts;
 mod deep;
@@ -25,7 +26,8 @@ use std::rc::Rc;
 
 use dzyga_ir::changes::Place;
 use dzyga_ir::{
-    BinaryOp, BlockId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty, VarId,
+    BinaryOp, BlockId, ClassId, ConstId, End, FuncId, Function, Instr, InstrKind, Program, Ty,
+    VarId,
 };
 use dzyga_syntax::{Error, Sources, Span};
 
@@ -103,7 +105,9 @@ declare void @dzyga_array_add(ptr, ptr, ptr, ptr)
 declare void @dzyga_array_numbers(ptr, ptr, i64, i64, i64, i1 zeroext)
 declare void @dzyga_check_spread(ptr, i64)
 declare void @dzyga_check_parts(ptr, i64, i64)
-declare void @dzyga_show_later(ptr, ptr, ptr, ptr, i64)
+declare ptr @dzyga_box(ptr, ptr, i64)
+declare ptr @dzyga_object(ptr, ptr, i64, i32, i32)
+declare void @dzyga_show_later(ptr, ptr, ptr, ptr, i64, ptr)
 declare void @dzyga_show_waiting(ptr, ptr, i32)
 declare void @dzyga_equal_later(ptr, ptr, ptr, ptr, ptr, i64)
 declare void @dzyga_equal_deep(ptr, ptr, ptr, i64)
@@ -116,6 +120,8 @@ declare void @dzyga_panic_deep(ptr) #0
 declare void @dzyga_panic_int(ptr, ptr, i64, i64, i64) #0
 declare void @dzyga_panic_float(ptr, ptr, i64, double, double) #0
 declare void @dzyga_panic_ready(ptr, ptr, i64) #0
+declare void @dzyga_panic_invariant(ptr, ptr, ptr, i64, ptr, i64) #0
+declare void @dzyga_panic_field(ptr, ptr, ptr, ptr, i64, ptr, i64) #0
 declare void @dzyga_panic_neg(ptr, i64) #0
 declare void @dzyga_panic_abs(ptr, i64) #0
 declare void @dzyga_panic_shift(ptr, i64, i64) #0
@@ -180,6 +186,7 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         references: HashMap::new(),
         marked: HashSet::new(),
         own,
+        objects: HashMap::new(),
     };
     module.globals();
     let mut bodies = BTreeMap::new();
@@ -203,6 +210,7 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         if heap.is_empty() { "" } else { "ptr %heap, " }
     )
     .unwrap();
+    let classes = module.class_names();
     let code = [&module.helpers, &bodies, &module.slow];
     let prints_symbols = code.iter().any(|code| code.contains("_symbol(i64 "));
     let symbols = if prints_symbols {
@@ -211,7 +219,7 @@ pub fn write(program: &Program, functions: &[FuncId], sources: &Sources) -> Resu
         String::new()
     };
     Ok(format!(
-        "{DECLARED}\n{}\n{}\n{}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n{heap}  ret void\n}}\n\n!0 = !{{!\"branch_weights\", i32 1, i32 2000}}\n",
+        "{DECLARED}\n{}\n{classes}{}\n{}\n{}\n{}\n{}\ndefine void @dzyga_main() {{\n{heap}  ret void\n}}\n\n!0 = !{{!\"branch_weights\", i32 1, i32 2000}}\n",
         module.layouts, module.constants, symbols, module.helpers, bodies, module.slow
     ))
 }
@@ -264,6 +272,8 @@ struct Module<'a> {
     marked: HashSet<String>,
     /// Arrays that lie on the stack of each function, see `arrays::on_stack`.
     own: HashMap<FuncId, HashSet<VarId>>,
+    /// Where the fields of objects are.
+    objects: HashMap<ClassId, Rc<classes::Shape>>,
 }
 
 /// The text for a constant in quotes.
@@ -360,6 +370,8 @@ struct Code<'a, 'm> {
     references: Vec<(String, Spot)>,
     /// Variables that are always the same string from the text of the program.
     literals: HashMap<VarId, String>,
+    /// The site that the next call gets instead of its own place.
+    blame: Option<String>,
 }
 
 fn llvm(ty: Ty) -> Cow<'static, str> {
@@ -370,14 +382,13 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
         Ty::Float => "double",
         Ty::Bool => "i1",
         Ty::Never | Ty::Nil => "void",
-        Ty::Array(_) | Ty::Text => "ptr",
+        Ty::Array(_) | Ty::Class(_) | Ty::Text => "ptr",
         Ty::Optional(id) => return format!("%o{id}").into(),
         Ty::Enum(id) => return format!("%e{id}").into(),
         Ty::Tuple(id) => return format!("%t{id}").into(),
         Ty::Range => "%range",
         Ty::Unknown
         | Ty::Dynamic
-        | Ty::Class(_)
         | Ty::Mixin(_)
         | Ty::Error(_)
         | Ty::Hash(_)
@@ -392,12 +403,12 @@ fn llvm(ty: Ty) -> Cow<'static, str> {
     name.into()
 }
 
-/// Whether it is a number, a `Bool`, a symbol or the address of a string or of an array: such values
-/// are not in memory.
+/// Whether it is a number, a `Bool`, a symbol or the address of a string, an array or an object: such
+/// values are not in memory.
 fn is_stored(ty: Ty) -> bool {
     matches!(
         ty,
-        Ty::Int | Ty::Float | Ty::Bool | Ty::Symbol | Ty::Text | Ty::Array(_)
+        Ty::Int | Ty::Float | Ty::Bool | Ty::Symbol | Ty::Text | Ty::Array(_) | Ty::Class(_)
     )
 }
 
@@ -446,6 +457,7 @@ impl<'a, 'm> Code<'a, 'm> {
             compared_frame: 0,
             references: Vec::new(),
             literals: HashMap::new(),
+            blame: None,
         }
     }
 
@@ -612,8 +624,19 @@ impl<'a, 'm> Code<'a, 'm> {
 
     /// The place of an operation in this code.
     fn site(&mut self, span: Span) -> String {
+        if self.function.is_bridge {
+            return "ptr %site".into();
+        }
         let from = self.function.inlined.get(self.place.0);
         self.module.site_in(span, from.and_then(|from| from.method))
+    }
+
+    /// The same without the name of a method of the library. A bridge blames its caller.
+    fn site_of(&mut self, span: Span) -> String {
+        match self.function.is_bridge {
+            true => "ptr %site".into(),
+            false => self.module.site(span),
+        }
     }
 
     /// If `condition` is true, calls this function of the runtime, which ends the program.
@@ -735,6 +758,12 @@ impl<'a, 'm> Code<'a, 'm> {
             InstrKind::Bool(_) | InstrKind::Int(_) | InstrKind::Float(_) | InstrKind::Unary(..) => {
                 self.number(target, kind, span)
             }
+            InstrKind::New(class) if !self.module.program.classes[*class].is_struct() => {
+                self.with_object(target, kind, span)
+            }
+            InstrKind::Same(..) | InstrKind::Plain(_) | InstrKind::Object(_) => {
+                self.with_object(target, kind, span)
+            }
             InstrKind::New(_)
             | InstrKind::Field { .. }
             | InstrKind::SetField { .. }
@@ -783,6 +812,9 @@ impl<'a, 'm> Code<'a, 'm> {
             | InstrKind::Text(id)
             | InstrKind::Bound(id)
             | InstrKind::Old(id)
+            | InstrKind::Plain(id)
+            | InstrKind::Ready(id)
+            | InstrKind::Field { object: id, .. }
             | InstrKind::Data { value: id, .. }
             | InstrKind::Part { value: id, .. }
             | InstrKind::CheckTuple { value: id, .. }
@@ -799,7 +831,9 @@ impl<'a, 'm> Code<'a, 'm> {
             | InstrKind::InRange { value: id, .. }
             | InstrKind::IsVariant { value: id, .. }
             | InstrKind::IsClass { value: id, .. } => self.stored[*id] == Ty::Never,
-            InstrKind::Binary { left, right, .. } => never(left) || never(right),
+            InstrKind::Binary { left, right, .. } | InstrKind::Same(left, right) => {
+                never(left) || never(right)
+            }
             InstrKind::SetName { object, value, .. } => never(object) || never(value),
             InstrKind::Spread(spread) => spread.args.iter().any(never),
             InstrKind::Call { args, .. }

@@ -417,11 +417,6 @@ fn growing_type() {
 fn not_supported_yet() {
     for (name, source, place) in [
         (
-            "class",
-            "class Stack(T)\n  items : Array(T) = []\nend\nStack(Int).new",
-            "4:1",
-        ),
-        (
             "block",
             "def f(x : T, &block : T -> T) : T forall T\n  block.call(x)\nend\nputs f({1 => 2}) { |x| x }",
             "4:8",

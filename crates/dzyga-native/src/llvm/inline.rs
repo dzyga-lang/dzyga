@@ -31,9 +31,7 @@ impl Code<'_, '_> {
                 self.line(&format!("call void @dzyga_sort_{ty}({items})"));
             }
             Inline::Empty(name) => {
-                let reason = ErrorKind::Empty.title(&no_elements(name));
-                let reason = self.module.text(&reason);
-                self.panic_if("true", "dzyga_panic_ready", &reason, span);
+                self.no_elements("true", name, span);
             }
             Inline::Last(range) => {
                 let range = self.range_args(*range);
@@ -43,9 +41,16 @@ impl Code<'_, '_> {
         }
     }
 
+    /// The `EmptyError` of the method `name`.
+    pub fn no_elements(&mut self, condition: &str, name: &str, span: Span) {
+        let reason = ErrorKind::Empty.title(&no_elements(name));
+        let reason = self.module.text(&reason);
+        self.panic_if(condition, "dzyga_panic_ready", &reason, span);
+    }
+
     fn check_items(&mut self, name: &str, items: VarId, count: Option<VarId>, span: Span) {
         self.flush();
-        let site = self.module.site(span);
+        let site = self.site_of(span);
         let name = self.module.text(name);
         if let Some(count) = count {
             let count = self.load(count);

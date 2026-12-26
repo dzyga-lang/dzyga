@@ -36,7 +36,7 @@ impl Code<'_, '_> {
                 let ty = self.ty(*value);
                 if self.is_lazy(*value) {
                     // It is a part of this text.
-                } else if self.module.traits(ty).has_arrays {
+                } else if self.module.traits(ty).is_shared {
                     self.array_text(target, *value, span);
                 } else if in_memory(ty) {
                     self.write_value(*value, ty, &format!("%v{target}"));
@@ -55,7 +55,7 @@ impl Code<'_, '_> {
             InstrKind::Panic(text) => {
                 self.flush();
                 self.add_text(*text, span);
-                let site = self.module.site(span);
+                let site = self.site_of(span);
                 self.line(&format!("call void @dzyga_panic({site})"));
                 return true;
             }
@@ -126,7 +126,7 @@ impl Code<'_, '_> {
                     let text = self.module.text(&text);
                     self.line(&format!("call void @dzyga_text({text})"));
                 }
-                Piece::Value(id, ty) if self.module.traits(ty).has_arrays => {
+                Piece::Value(id, ty) if self.module.traits(ty).is_shared => {
                     self.add_array_text(id);
                 }
                 Piece::Value(id, Ty::Text) => {
@@ -146,7 +146,7 @@ impl Code<'_, '_> {
         let value = self.value(&format!("load {}, ptr {pointer}", llvm(ty)));
         // Only a symbol by itself has no colon, and a string by itself has no quotes.
         match ty {
-            Ty::Array(_) => self.show_whole(ty, &value, span),
+            Ty::Array(_) | Ty::Class(_) => self.show_whole(ty, &value, span),
             Ty::Text => self.line(&format!("call void @dzyga_text_string(ptr {value})")),
             Ty::Symbol => self.line(&format!("call void @text_symbol(i64 {value})")),
             ty => self.line(&add_value(ty, &value)),

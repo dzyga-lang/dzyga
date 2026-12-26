@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use dzyga_ir::{BinaryOp, ClassId, FuncId, InstrKind, Ty, VarId};
+use dzyga_ir::{BinaryOp, FuncId, InstrKind, Ty, VarId};
 use dzyga_runtime::MAX_CALLS;
 use dzyga_syntax::Span;
 
@@ -58,21 +58,28 @@ impl Module<'_> {
         }
     }
 
-    /// The function that calls an own `to_s`.
-    pub fn own_to_s(&mut self, id: ClassId, func: FuncId) -> String {
+    /// The function that calls an own `to_s`. It gets the place of the value.
+    pub fn own_to_s(&mut self, ty: Ty, func: FuncId) -> String {
+        let (Ty::Struct(id) | Ty::Class(id)) = ty else {
+            unreachable!("only these have methods");
+        };
         let name = format!("@to_s{id}");
         if !self.marked.insert(name.clone()) {
             return name;
         }
         // Making the text takes a call too.
         let limit = MAX_CALLS - 1;
+        // A bridge is not a call.
+        let inside = 2 - usize::from(self.program.functions[func].is_bridge);
         let mut body = format!(
             "  %deep = icmp ugt i32 %calls, {limit}\n  br i1 %deep, label %bad, label %good\nbad:\n  \
              call void @dzyga_panic_deep(ptr %site)\n  unreachable\ngood:\n  \
-             %inside = add nuw i32 %calls, 2\n"
+             %inside = add nuw i32 %calls, {inside}\n"
         );
-        let ty = Ty::Struct(id);
-        let mut args = if self.passing(func, 0) == Passing::Value {
+        let mut args = if let Ty::Class(_) = ty {
+            body += "  %object = load ptr, ptr %x\n";
+            "ptr %object, ".to_string()
+        } else if self.passing(func, 0) == Passing::Value {
             let value = self.small_value(ty, "%x", "x", &mut body);
             format!("{} {value}, ", llvm(ty))
         } else {
@@ -103,7 +110,7 @@ impl Code<'_, '_> {
         // Showing goes as deep as the values are nested, and an own `to_s` can call us again.
         let depth = self.module.size(ty).depth as u64 + 2;
         self.compared_frame = self.compared_frame.max(EQUAL_FRAME * depth);
-        let (heap, site) = (self.heap(), self.module.site(span));
+        let (heap, site) = (self.heap(), self.site_of(span));
         let calls = self.calls();
         format!("{heap}{site}, i32 {calls}, ")
     }
@@ -117,7 +124,7 @@ impl Code<'_, '_> {
     }
 
     /// Makes a string from the line that is ready.
-    fn text_done(&mut self) -> String {
+    pub fn text_done(&mut self) -> String {
         let heap = self.heap().trim_end_matches(", ");
         self.value(&format!("call ptr @dzyga_text_done({heap})"))
     }
@@ -135,7 +142,7 @@ impl Code<'_, '_> {
         };
         let text = if let Some((id, func)) = own {
             let (args, pointer) = (self.show_args(ty, span), self.pointer(value));
-            let to_s = self.module.own_to_s(id, func);
+            let to_s = self.module.own_to_s(Ty::Struct(id), func);
             self.value(&format!("call ptr {to_s}({args}ptr {pointer})"))
         } else if ty == Ty::Text && self.stored[value] == Ty::Text {
             self.load(value)
@@ -191,7 +198,7 @@ impl Code<'_, '_> {
                 target: text, args, ..
             } if self.ty(*text) == Ty::Text => {
                 self.flush();
-                let (heap, site) = (self.heap(), self.module.site(span));
+                let (heap, site) = (self.heap(), self.site_of(span));
                 let text = self.load(*text);
                 let (name, place) = match self.ty(args[0]) {
                     Ty::Range => ("slice", self.range_args(args[0])),
@@ -234,7 +241,7 @@ impl Code<'_, '_> {
     pub fn strings(&mut self, op: BinaryOp, left: VarId, right: VarId, span: Span) -> String {
         if op == BinaryOp::Mul {
             self.flush();
-            let (heap, site) = (self.heap(), self.module.site(span));
+            let (heap, site) = (self.heap(), self.site_of(span));
             let (text, count) = (self.load(left), self.load(right));
             return self.value(&format!(
                 "call ptr @dzyga_string_repeat({heap}{site}, ptr {text}, i64 {count})"
@@ -337,7 +344,7 @@ impl Code<'_, '_> {
                 let heap = self.heap();
                 let (name, start, rest) = match name {
                     "ljust" | "rjust" => {
-                        let site = self.module.site(span);
+                        let site = self.site_of(span);
                         let (width, fill) = (self.load(args[0]), arg(self, 1));
                         let is_left = name == "ljust";
                         let rest = format!(", i1 zeroext {is_left}, i64 {width}, {fill}");

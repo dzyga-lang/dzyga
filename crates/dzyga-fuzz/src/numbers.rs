@@ -343,6 +343,102 @@ def in_bunch(b : Bunch) : Array(Int)
   in :some(_, more) then more[0]
 end";
 
+/// Classes whose heirs change methods, fields and the output, and an `enum` that contains itself. An
+/// object can be its own friend.
+const OBJECTS: &str = "\
+class Animal
+  writable n : Int = 1
+  writable friend : Animal? = nil
+  items : Array(Int) = []
+  lazy size : Int = n +% items.size
+
+  def voice(k : Int = n) : Int
+    k +% items.size
+  end
+
+  def grow(k : Int) : Animal
+    items << k if items.size < 9
+    n = n +% voice(k)
+    self
+  end
+
+  def info : String
+    \"#{n}/#{voice}/#{size}\"
+  end
+
+  def +(other : Animal) : Int
+    n +% other.voice(2)
+  end
+end
+class Dog < Animal
+  tail : Float = 0.5
+
+  def n=(value : Int)
+    super(value % 1000)
+  end
+
+  def voice(k : Int = n +% 1) : Int
+    super(k) +% 1
+  end
+
+  def to_s : String
+    items << n if items.size < 9
+    \"dog #{n} #{tail} #{super}\"
+  end
+end
+class Puppy < Dog
+  old : Int
+
+  def self.new(n : Int, old : Int = n % 7) : Puppy
+    super(n: n, old: old, tail: 1.5)
+  end
+
+  def items : Array(Int)
+    [old]
+  end
+end
+class Safe < Animal
+  private level : Int = 0
+  invariant level < 20
+
+  def voice(k : Int = 3) : Int
+    level += (k % 3).abs
+    k
+  end
+
+  def ==(other : Animal) : Bool
+    n == other.n
+  end
+
+  def hash : Int
+    n
+  end
+end
+enum Tree
+  leaf
+  one(of : Animal?)
+  two(left : Tree, right : Tree, n : Int)
+end
+def weight(t : Tree) : Int
+  in :leaf then 0
+  in :one(nil) then 1
+  in :one(a) if a != nil then a.n
+  in :two(left, :leaf, n) then weight(left) +% n
+  in :two(left, right, _) then weight(left) +% weight(right)
+  in _ then 2
+end
+def zoo(*all : Animal) : Array(Animal)
+  all
+end
+def kind(a : Animal?) : Int
+  case a
+  in puppy : Puppy then puppy.old
+  in dog : Dog then dog.voice
+  in _ : Animal then 3
+  in nil then 4
+  end
+end";
+
 #[derive(Clone)]
 struct Var {
     name: String,
@@ -398,6 +494,11 @@ struct Gen {
     nests: Vec<String>,
     /// Whether the program has `NESTS`.
     owners: bool,
+    /// Variables of types `Animal` and `Tree` from `OBJECTS`.
+    animals: Vec<String>,
+    trees: Vec<String>,
+    /// Whether the program has `OBJECTS`.
+    objects: bool,
     funcs: Vec<Func>,
     names: usize,
     /// Any numbers at all: such a program soon ends with a `panic`.
@@ -433,6 +534,9 @@ pub fn generate(rng: Rng) -> String {
         rows: Vec::new(),
         nests: Vec::new(),
         owners: false,
+        animals: Vec::new(),
+        trees: Vec::new(),
+        objects: false,
         funcs: Vec::new(),
         names: 0,
         wild: false,
@@ -481,6 +585,10 @@ impl Gen {
         if self.owners {
             self.line(NESTS);
         }
+        self.objects = self.rng.percent(60);
+        if self.objects {
+            self.line(OBJECTS);
+        }
         for _ in 0..self.rng.below(6) {
             self.function();
         }
@@ -523,9 +631,13 @@ impl Gen {
         for array in self.arrays.clone() {
             self.line(&format!("puts {array}, {array}.sort.first(3)"));
         }
-        for name in [&self.shared, &self.rows, &self.nests]
-            .map(Clone::clone)
-            .concat()
+        let objects = [&self.animals, &self.trees];
+        let arrays = [&self.shared, &self.rows, &self.nests];
+        for name in [
+            arrays.map(Clone::clone).concat(),
+            objects.map(Clone::clone).concat(),
+        ]
+        .concat()
         {
             self.line(&format!("puts {name}, \"#{{{name}}}\""));
         }
@@ -602,6 +714,7 @@ impl Gen {
         let arrays = std::mem::take(&mut self.arrays);
         let strings = std::mem::take(&mut self.texts);
         let owners = [&mut self.shared, &mut self.rows, &mut self.nests].map(std::mem::take);
+        let objects = [&mut self.animals, &mut self.trees].map(std::mem::take);
         let mut optional = false;
         if recursive {
             texts.push(format!("{} : Int", params[0].0));
@@ -640,6 +753,11 @@ impl Gen {
             let (name, value) = (self.name("q"), self.shape(1));
             texts.push(format!("{name} : Shape = {value}"));
             self.shapes.push(name);
+        }
+        if self.objects && self.rng.percent(30) {
+            let (name, value) = (self.name("q"), self.animal());
+            texts.push(format!("{name} : Animal = {value}"));
+            self.animals.push(name);
         }
         let head = match result {
             Some(ty) => format!("def {name}({}) : {}", texts.join(", "), ty.name()),
@@ -691,6 +809,7 @@ impl Gen {
         self.arrays = arrays;
         self.texts = strings;
         [self.shared, self.rows, self.nests] = owners;
+        [self.animals, self.trees] = objects;
         (self.cost, self.times, self.budget) = (0, 1, MAIN_BUDGET);
     }
 
@@ -739,6 +858,7 @@ impl Gen {
         let arrays = self.arrays.len();
         let strings = self.texts.len();
         let owners = [self.shared.len(), self.rows.len(), self.nests.len()];
+        let objects = [self.animals.len(), self.trees.len()];
         self.indent += 1;
         self.block(count);
         self.indent -= 1;
@@ -751,6 +871,8 @@ impl Gen {
         self.shared.truncate(owners[0]);
         self.rows.truncate(owners[1]);
         self.nests.truncate(owners[2]);
+        self.animals.truncate(objects[0]);
+        self.trees.truncate(objects[1]);
     }
 
     fn statement(&mut self) {
@@ -761,6 +883,9 @@ impl Gen {
         }
         if self.owners && self.rng.percent(35) {
             return self.with_owners();
+        }
+        if self.objects && self.rng.percent(35) {
+            return self.with_objects();
         }
         if self.nils && self.rng.percent(20) {
             return self.with_nil();
@@ -1791,6 +1916,89 @@ impl Gen {
                 let items = self.shared_items(2);
                 let value = self.small(Ty::Int, 1);
                 self.line(&format!("{items} << {value} if {items}.size < 30"));
+            }
+        }
+    }
+
+    fn animal(&mut self) -> String {
+        if !self.animals.is_empty() && self.rng.percent(60) {
+            return self.rng.pick(&self.animals).clone();
+        }
+        let n = self.small(Ty::Int, 0);
+        match self.rng.below(5) {
+            0 => format!("Animal.new(n: {n})"),
+            1 => format!("Animal.new(n: {n}, items: [{n}, 2], friend: Safe.new)"),
+            2 => format!("Dog.new(n: {n})"),
+            3 => format!("Puppy.new({n})"),
+            _ => format!("Safe.new(n: {n})"),
+        }
+    }
+
+    fn tree(&mut self) -> String {
+        if !self.trees.is_empty() && self.rng.percent(60) {
+            return self.rng.pick(&self.trees).clone();
+        }
+        match self.rng.below(3) {
+            0 => "Tree.leaf".into(),
+            1 => format!("Tree.one({})", self.animal()),
+            _ => "Tree.two(Tree.leaf, Tree.one(nil), 3)".into(),
+        }
+    }
+
+    /// A statement with objects.
+    fn with_objects(&mut self) {
+        self.cost += 40 * self.times;
+        let (a, b) = (self.animal(), self.animal());
+        let n = self.small(Ty::Int, 0);
+        match self.rng.below(12) {
+            0..=2 => {
+                let name = self.name("animal");
+                self.line(&format!("{name} : Animal = {a}"));
+                self.animals.push(name);
+            }
+            3 if !self.animals.is_empty() => {
+                let name = self.rng.pick(&self.animals).clone();
+                self.line(&format!("{name} = {b}"));
+            }
+            4 => self.line(&format!("puts {a}.grow({n}), {a}.info")),
+            5 if !self.animals.is_empty() => {
+                let name = self.rng.pick(&self.animals).clone();
+                self.line(&format!("{name}.friend = {b}"));
+                self.line(&format!("puts {name}, {name}.friend?.info"));
+            }
+            6 if !self.animals.is_empty() => {
+                let name = self.rng.pick(&self.animals).clone();
+                let op = self.rng.pick(&["=", "+="]);
+                let value = self.small(Ty::Int, 1);
+                self.line(&format!("{name}.n {op} {value}"));
+            }
+            7 => self.line(&format!(
+                "puts {a} == {b}, zoo({a}, {b}) == zoo({b}, {a}), {a} + {b}"
+            )),
+            8 => self.line(&format!(
+                "puts kind({a}), kind({b}.friend), {a}.voice, {b}.voice({n})"
+            )),
+            9 => {
+                let (name, left, right) = (self.name("tree"), self.tree(), self.tree());
+                let is_small = self.trees.len() < 6 && self.loops == 0;
+                let value = match is_small {
+                    true => format!("Tree.two({left}, {right}, {n})"),
+                    false => left,
+                };
+                self.line(&format!("{name} = {value}"));
+                self.trees.push(name);
+            }
+            10 => {
+                let (left, right) = (self.tree(), self.tree());
+                self.line(&format!("puts {left}, {left} == {right}, weight({right})"));
+            }
+            _ => {
+                let name = self.name("i");
+                self.line(&format!("for {name} in zoo({a}, {b}, Puppy.new({n}))"));
+                self.line(&format!(
+                    "  puts {name}.info, {name}.items.size, ({name}, 1)"
+                ));
+                self.line("end");
             }
         }
     }

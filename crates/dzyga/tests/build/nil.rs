@@ -1039,6 +1039,67 @@ true
     assert_eq!(same_done("nil_big_structs", source), expected);
 }
 
+/// The same methods where the elements are objects, structs and arrays.
+#[test]
+fn methods_with_a_bang_of_all_elements() {
+    let source = "\
+class User
+  name : String
+  tags : Array(String) = []
+  boss : User? = nil
+  def <=>(other : User) : Int
+    name.size <=> other.name.size
+  end
+  def boss! : User
+    boss ?? panic(\"no boss of #{name}\")
+  end
+  def save! : Int
+    tags << \"saved\"
+    tags.size
+  end
+  def self.make!(name : String) : User
+    User.new(name: name)
+  end
+end
+class Admin < User
+  def save! : Int
+    super + 10
+  end
+end
+a = User.make!(\"Anya\")
+b = Admin.new(name: \"Bo\", boss: a)
+all : Array(User) = [a, b]
+all.first!.tags << \"x\"
+puts all.first!.tags, all.last!.name, all.max!.name, all.min!.name
+puts a.save!, b.save!, b.boss!.name
+(1..20000).each { |i| all << User.new(name: \"n#{i}\") if i % 5000 == 0 }
+puts all.max!.name, all.last!.name, all.map(&:save!).max!, all.map(&:name).first!
+puts \"12\".to_i! + all.size
+none : Array(User) = []
+maybe : Array(User?) = [nil, a]
+puts maybe.first! == nil
+rows = [[1], [2]]
+rows.last! << 5
+last = rows.last!
+last << 6
+rows << [9]
+puts rows, last, rows.last!.last!, [1.5].last! + 1, [\"a\", \"b\"].last!, [true].last!, [:x].last!
+opt : Array(Int?) = [1, nil]
+puts opt.last! == nil
+struct P
+  x : Int
+  s : String
+end
+ps = [P.new(x: 1, s: \"a\")]
+p = ps.last!
+p.x = 9
+puts ps, p, ps.last!.x";
+    let output = same_done("nil_bang_elements", source);
+    let end = "[[1], [2, 5, 6], [9]]\n[2, 5, 6]\n9\n2.5\nb\ntrue\nx\ntrue\n[P(x: 1, s: \"a\")]\n\
+               P(x: 9, s: \"a\")\n1\n";
+    assert!(output.ends_with(end), "{output}");
+}
+
 /// Methods of the library with `!`, and own names with it.
 #[test]
 fn names_with_a_bang() {
@@ -1096,6 +1157,7 @@ b
     for (i, (code, place, reason)) in [
         ("find!(2)", "19:15", "no money".into()),
         ("puts none.first!", "30:6", empty("first!")),
+        ("puts none.last!", "30:6", empty("last!")),
         ("puts none.max!", "30:6", empty("max!")),
         ("puts none.min!", "30:6", empty("min!")),
         ("puts (3...3).first!", "30:6", empty("first!")),
@@ -1199,7 +1261,6 @@ fn constants_that_change_or_are_not_ready() {
 #[test]
 fn other_types_are_not_supported() {
     for (i, (before, ty)) in [
-        ("class User\nend\n", "User"),
         ("", "Array(Hash(Int, Int))"),
         ("", "(Int, Hash(Int, Int))"),
         ("", "Hash(Int, Int)"),
